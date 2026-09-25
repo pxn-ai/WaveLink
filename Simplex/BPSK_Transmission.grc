@@ -1,6 +1,6 @@
 options:
   parameters:
-    author: Barry Duggan
+    author: ''
     catch_exceptions: 'True'
     category: '[GRC Hier Blocks]'
     cmake_opt: ''
@@ -62,7 +62,7 @@ blocks:
     bus_sink: false
     bus_source: false
     bus_structure: null
-    coordinate: [728, 176.0]
+    coordinate: [768, 156.0]
     rotation: 0
     state: true
 - name: hdr
@@ -75,7 +75,7 @@ blocks:
     bus_sink: false
     bus_source: false
     bus_structure: null
-    coordinate: [448, 12.0]
+    coordinate: [488, 12.0]
     rotation: 0
     state: true
 - name: payload_size
@@ -99,7 +99,7 @@ blocks:
     bus_sink: false
     bus_source: false
     bus_structure: null
-    coordinate: [224, 152.0]
+    coordinate: [232, 156.0]
     rotation: 0
     state: true
 - name: preamble_size
@@ -123,7 +123,7 @@ blocks:
     bus_sink: false
     bus_source: false
     bus_structure: null
-    coordinate: [624, 176.0]
+    coordinate: [648, 156.0]
     rotation: 0
     state: enabled
 - name: sps
@@ -156,7 +156,7 @@ blocks:
     bus_sink: false
     bus_source: false
     bus_structure: null
-    coordinate: [760, 16.0]
+    coordinate: [1056, 16.0]
     rotation: 0
     state: true
 - name: blocks_file_source_0
@@ -196,7 +196,7 @@ blocks:
     bus_sink: false
     bus_source: false
     bus_structure: null
-    coordinate: [856, 704.0]
+    coordinate: [880, 704.0]
     rotation: 0
     state: true
 - name: blocks_stream_to_tagged_stream_0_0_0
@@ -356,7 +356,7 @@ blocks:
     bus_sink: false
     bus_source: false
     bus_structure: null
-    coordinate: [632, 680.0]
+    coordinate: [632, 788.0]
     rotation: 0
     state: enabled
 - name: digital_crc32_bb_0
@@ -374,7 +374,7 @@ blocks:
     bus_sink: false
     bus_source: false
     bus_structure: null
-    coordinate: [512, 416.0]
+    coordinate: [512, 452.0]
     rotation: 0
     state: enabled
 - name: digital_protocol_formatter_bb_0
@@ -453,7 +453,7 @@ blocks:
     bus_sink: false
     bus_source: false
     bus_structure: null
-    coordinate: [1048, 644.0]
+    coordinate: [1232, 636.0]
     rotation: 0
     state: enabled
 - name: pdu_pdu_to_tagged_stream_0
@@ -492,7 +492,7 @@ blocks:
     bus_sink: false
     bus_source: false
     bus_structure: null
-    coordinate: [48, 240.0]
+    coordinate: [24, 232.0]
     rotation: 0
     state: enabled
 - name: qtgui_time_sink_x_0
@@ -589,7 +589,7 @@ blocks:
     bus_sink: false
     bus_source: false
     bus_structure: null
-    coordinate: [1056, 512.0]
+    coordinate: [1184, 500.0]
     rotation: 0
     state: enabled
 - name: snippet_0
@@ -618,7 +618,7 @@ blocks:
     bus_sink: false
     bus_source: false
     bus_structure: null
-    coordinate: [1040, 432.0]
+    coordinate: [1224, 416.0]
     rotation: 0
     state: true
 - name: virtual_sink_2_0
@@ -657,7 +657,7 @@ blocks:
     bus_sink: false
     bus_source: false
     bus_structure: null
-    coordinate: [200, 720.0]
+    coordinate: [184, 744.0]
     rotation: 0
     state: true
 - name: zeromq_pub_sink_0
@@ -679,7 +679,7 @@ blocks:
     bus_sink: false
     bus_source: false
     bus_structure: null
-    coordinate: [1232, 856.0]
+    coordinate: [1328, 848.0]
     rotation: 0
     state: disabled
 
