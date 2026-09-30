@@ -29,7 +29,7 @@ import threading
 
 class bpsk_duplex_node(gr.top_block):
 
-    def __init__(self, rx_freq=4.1e9, tx_freq=4.0e9):
+    def __init__(self, rx_freq=4.11e9, tx_freq=4.1e9):
         gr.top_block.__init__(self, "BPSK Duplex Node", catch_exceptions=True)
         self.flowgraph_started = threading.Event()
 
@@ -217,10 +217,10 @@ class bpsk_duplex_node(gr.top_block):
 def argument_parser():
     parser = ArgumentParser()
     parser.add_argument(
-        "-r", "--rx-freq", dest="rx_freq", type=eng_float, default=eng_notation.num_to_str(float(4.1e9)),
+        "-r", "--rx-freq", dest="rx_freq", type=eng_float, default=eng_notation.num_to_str(float(4.11e9)),
         help="Set RX Freq (Hz) [default=%(default)r]")
     parser.add_argument(
-        "-t", "--tx-freq", dest="tx_freq", type=eng_float, default=eng_notation.num_to_str(float(4.0e9)),
+        "-t", "--tx-freq", dest="tx_freq", type=eng_float, default=eng_notation.num_to_str(float(4.1e9)),
         help="Set TX Freq (Hz) [default=%(default)r]")
     return parser
 
