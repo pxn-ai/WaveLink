@@ -106,7 +106,7 @@ blocks:
   id: variable
   parameters:
     comment: ''
-    value: 2e6
+    value: 1e6
   states:
     bus_sink: false
     bus_source: false
@@ -537,7 +537,7 @@ blocks:
     affinity: ''
     alias: ''
     attenuation1: '20.0'
-    bandwidth: '20000000'
+    bandwidth: int(samp_rate)
     buffer_size: '4096'
     comment: ''
     cyclic: 'False'
@@ -562,7 +562,7 @@ blocks:
   parameters:
     affinity: ''
     alias: ''
-    bandwidth: '20000000'
+    bandwidth: int(samp_rate)
     bbdc: 'True'
     buffer_size: '4096'
     comment: ''
@@ -627,7 +627,7 @@ blocks:
     label: RX Freq (Hz)
     short_id: r
     type: eng_float
-    value: 2.4e9
+    value: 2.6e9
   states:
     bus_sink: false
     bus_source: false
@@ -869,13 +869,13 @@ blocks:
     bus_sink: false
     bus_source: false
     bus_structure: null
-    coordinate: [688, 1832.0]
+    coordinate: [672, 1832.0]
     rotation: 0
     state: enabled
 - name: zeromq_sub_source_0
   id: zeromq_sub_source
   parameters:
-    address: '"tcp://172.20.10.4:5601"'
+    address: '"tcp://172.20.10.2:5601"'
     affinity: ''
     alias: ''
     bind: 'False'
