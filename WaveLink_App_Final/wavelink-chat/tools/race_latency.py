@@ -16,8 +16,10 @@ this station hears, the age of its updates over the last few seconds, split into
            clocks' sync (it can be negative)
 
 built + lead + rx is measured on each PC's own clock, so unlike the age it doesn't depend on the
-clock sync.  Next to it, this station's transmit settings and counters (/api/radio): the transmit
-lead and its margin, what the TX buffers hold, late bursts, TX underruns, RX overflows, the cycle.
+clock sync.  Next to it, this station's transmit side (/api/radio): the transmit lead (how early a
+slot is handed to the flowgraph) with its floor and spare, the slowest burst's way to the Burst Combiner
+over the last 5 s (all bursts, and small ones like a car update), what the TX buffers hold, late bursts,
+TX underruns, RX overflows, the cycle.  Start WaveLink with and without --low-latency to compare.
 
 Every printout is also written to a CSV file, one row per car, to compare stations afterwards.
 Needs only Python 3 (no packages).  Ctrl+C to stop.
@@ -34,7 +36,8 @@ import urllib.request
 COLS = ["time", "station", "room", "car_seat", "car_station", "rate", "age_med", "age_p90", "built_med",
         "lead_med", "lead_p90", "rx_med", "rest_med", "sum_med", "lost", "seqs", "my_built_med", "my_lead_med",
         "my_lead_p90", "tx_lead_setting_ms", "tx_margin_ms", "tx_buffered_ms", "rx_queued_ms", "tx_late",
-        "tx_underruns", "rx_overflows", "cycle_ms", "clock_synced", "clock_rtt_ms"]
+        "tx_underruns", "rx_overflows", "cycle_ms", "clock_synced", "clock_rtt_ms", "tx_buffer",
+        "tx_lead_floor_ms", "tx_lead_spare_ms", "tx_transit_ms", "tx_transit_small_ms", "tx_lead_jumps"]
 
 
 def get(url: str, timeout: float = 3.0):
@@ -118,10 +121,12 @@ def main():
             print(f"\n{now}  station {me} ({names.get(str(me), '?')}) · race {rid} · last {a.window:g} s · "
                   f"cycle {plan.get('cycle_ms', '?')} ms · {clock}")
             print(f"  my car: built {ms(tx.get('built_med'))} ms + lead {ms(tx.get('lead_med'))} ms "
-                  f"(p90 {ms(tx.get('lead_p90'))})  ·  TX lead setting {r.get('tx_lead_ms', '?')} ms, "
-                  f"margin {r.get('tx_margin_ms', '?')} ms, TX buffers {r.get('tx_buffered_ms', '?')} ms  ·  "
-                  f"late {r.get('tx_late', 0)}, underruns {r.get('tx_underruns', 0)}, "
-                  f"RX overflows {r.get('rx_overflow_chunks', 0)}")
+                  f"(p90 {ms(tx.get('lead_p90'))})")
+            print(f"  TX: lead {r.get('tx_lead_ms', '?')} ms (floor {r.get('tx_lead_floor_ms', '?')}, spare "
+                  f"{r.get('tx_lead_spare_ms', '?')}) · slowest burst to the combiner {r.get('tx_transit_ms', '?')} ms "
+                  f"(small ones {r.get('tx_transit_small_ms', '?')}) · buffers {r.get('tx_buffered_ms', '?')} ms "
+                  f"({r.get('tx_buffer', '?')} samples each) · late {r.get('tx_late', 0)} · underruns "
+                  f"{r.get('tx_underruns', 0)} · RX overflows {r.get('rx_overflow_chunks', 0)}")
             print("  car  from          updates/s   age med  p90  =  built + lead +  rx  + rest   lost")
             for seat, v in sorted(st.get("rx", {}).items(), key=lambda kv: int(kv[0])):
                 w = v.get("win") or {}
@@ -143,7 +148,10 @@ def main():
                     tx_buffered_ms=r.get("tx_buffered_ms"), rx_queued_ms=r.get("rx_queued_ms"),
                     tx_late=r.get("tx_late"), tx_underruns=r.get("tx_underruns"),
                     rx_overflows=r.get("rx_overflow_chunks"), cycle_ms=plan.get("cycle_ms"),
-                    clock_synced=clk.get("synced"), clock_rtt_ms=clk.get("rtt_ms")))
+                    clock_synced=clk.get("synced"), clock_rtt_ms=clk.get("rtt_ms"), tx_buffer=r.get("tx_buffer"),
+                    tx_lead_floor_ms=r.get("tx_lead_floor_ms"), tx_lead_spare_ms=r.get("tx_lead_spare_ms"),
+                    tx_transit_ms=r.get("tx_transit_ms"), tx_transit_small_ms=r.get("tx_transit_small_ms"),
+                    tx_lead_jumps=r.get("tx_lead_jumps")))
             fh.flush()
             time.sleep(a.every)
     except KeyboardInterrupt:

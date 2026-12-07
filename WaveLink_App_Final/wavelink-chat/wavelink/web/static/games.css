@@ -33,28 +33,28 @@
 .gc-ghost:hover { background: rgba(255,255,255,.08); }
 .gc-body { flex: 1; min-height: 0; position: relative; display: flex; flex-direction: column; }
 
-/* ------------------------------------------------------------------ home: two posters */
-.gc-home { flex: 1; display: grid; grid-template-columns: 1fr 1fr; min-height: 0; }
+/* ------------------------------------------------------------------ home: posters (UNO, Slot Rush, Code Lyoko) */
+.gc-home { flex: 1; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); min-height: 0; }
 .poster { position: relative; overflow: hidden; display: flex; flex-direction: column; justify-content: flex-end;
-  padding: clamp(18px, 4vw, 44px); min-height: 0; isolation: isolate; }
+  padding: clamp(16px, 2.2vw, 34px); min-height: 0; isolation: isolate; }
 .poster h2 { margin: 0 0 6px; font-weight: 400; line-height: .95; }
-.poster .tag { margin: 0 0 18px; max-width: 34ch; opacity: .85; }
-.poster .pick { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
-.poster .pick label { display: inline-flex; align-items: center; gap: 8px; padding: 7px 12px 7px 8px;
-  border-radius: 999px; cursor: pointer; user-select: none; border: 1px solid transparent; }
+.poster .tag { margin: 0 0 14px; max-width: 34ch; font-size: 14px; opacity: .86; }
+.poster .pick { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.poster .pick label { display: inline-flex; align-items: center; gap: 7px; padding: 6px 11px 6px 8px;
+  border-radius: 999px; cursor: pointer; user-select: none; border: 1px solid transparent; font-size: 14px; }
 .poster .pick input { appearance: none; width: 18px; height: 18px; border-radius: 50%; margin: 0;
   border: 2px solid currentColor; display: grid; place-items: center; }
 .poster .pick input:checked::after { content: ""; width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
-.poster .pick .none { opacity: .7; font-size: 14px; }
-.poster .row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
-.poster .go { border: 0; border-radius: 999px; padding: 10px 22px; font-weight: 700; }
+.poster .pick .none { opacity: .7; font-size: 13.5px; }
+.poster .row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.poster .go { border: 0; border-radius: 999px; padding: 10px 20px; font-weight: 700; }
 .poster .go:disabled { opacity: .45; cursor: not-allowed; }
-.poster .hint { font-size: 13px; opacity: .7; }
+.poster .hint { font-size: 12.5px; opacity: .72; }
 .laps { display: inline-flex; border-radius: 999px; overflow: hidden; }
-.laps button { border: 0; padding: 7px 12px; background: transparent; color: inherit; }
-.biomes { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; font-family: "Chakra Petch", var(--ui); }
+.laps button { border: 0; padding: 7px 11px; background: transparent; color: inherit; }
+.biomes { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 10px; font-family: "Chakra Petch", var(--ui); }
 .biomes button { border: 1px solid rgba(63, 230, 255, .32); background: rgba(13, 15, 21, .62); color: inherit;
-  border-radius: 999px; padding: 5px 11px; font-size: 12.5px; line-height: 1.25; }
+  border-radius: 999px; padding: 5px 10px; font-size: 12px; line-height: 1.25; }
 .biomes button[aria-pressed="true"] { border-color: var(--sodium); background: rgba(255, 171, 64, .2);
   color: var(--sodium-hot); box-shadow: 0 0 14px rgba(255, 171, 64, .25); }
 
@@ -63,8 +63,8 @@
     radial-gradient(120% 70% at 50% 18%, rgba(255, 200, 140, .22), transparent 60%),
     repeating-linear-gradient(115deg, rgba(255,255,255,.018) 0 2px, transparent 2px 5px),
     linear-gradient(180deg, var(--plum-700), var(--plum-900) 70%, var(--plum-950));
-  color: var(--ivory); border-right: 3px solid var(--brass-500); }
-.poster.p-uno h2 { font-family: "Cardface", var(--ui); font-size: clamp(64px, 9vw, 132px); color: var(--brass-200);
+  color: var(--ivory); border-right: 2px solid var(--brass-500); }
+.poster.p-uno h2 { font-family: "Cardface", var(--ui); font-size: clamp(54px, 6.2vw, 108px); color: var(--brass-200);
   text-shadow: 0 3px 0 var(--brass-700), 0 10px 30px rgba(0,0,0,.45); }
 .poster.p-uno .pick label { background: rgba(0,0,0,.22); border-color: rgba(220, 184, 102, .35); }
 .poster.p-uno .pick label:has(input:checked) { border-color: var(--brass-400); background: rgba(196, 154, 63, .18); }
@@ -73,9 +73,9 @@
 .poster.p-uno .fan .card { position: absolute; left: -48px; top: 0; transform-origin: 50% 240%; }
 
 /* race poster: rain over a night street, sodium lamps, one neon sign */
-.poster.p-race { background: var(--asphalt); color: #e9eef7; }
+.poster.p-race { background: var(--asphalt); color: #e9eef7; border-right: 2px solid rgba(63, 230, 255, .25); }
 .poster.p-race canvas.bg { position: absolute; inset: 0; width: 100%; height: 100%; z-index: -1; }
-.poster.p-race h2 { font-family: "Chakra Petch", var(--ui); font-weight: 700; font-size: clamp(46px, 6.4vw, 96px);
+.poster.p-race h2 { font-family: "Chakra Petch", var(--ui); font-weight: 700; font-size: clamp(38px, 4.6vw, 78px);
   text-transform: none; color: #fff; text-shadow: 0 0 18px rgba(63, 230, 255, .55), 0 0 2px #fff; }
 .poster.p-race h2 em { font-style: normal; color: var(--sodium); text-shadow: 0 0 22px rgba(255, 171, 64, .6); }
 .poster.p-race .tag, .poster.p-race .pick, .poster.p-race .row { font-family: "Chakra Petch", var(--ui); }
@@ -84,6 +84,29 @@
 .poster.p-race .go { background: var(--sodium); color: #1a1006; box-shadow: 0 0 24px rgba(255, 171, 64, .45); }
 .poster.p-race .laps { border: 1px solid rgba(255, 171, 64, .5); }
 .poster.p-race .laps button[aria-pressed="true"] { background: var(--sodium); color: #1a1006; }
+
+/* Code Lyoko poster: Supercomputer deep navy, digital cyan & X.A.N.A. crimson */
+.poster.p-lyoko { background: #050c19; color: #e9f7ff; }
+.poster.p-lyoko canvas.bg { position: absolute; inset: 0; width: 100%; height: 100%; z-index: -1; }
+.poster.p-lyoko h2 { font-family: "Chakra Petch", var(--ui); font-weight: 700; font-size: clamp(38px, 4.6vw, 78px);
+  color: #fff; text-shadow: 0 0 18px rgba(0, 229, 255, .55), 0 0 2px #fff; }
+.poster.p-lyoko h2 em { font-style: normal; color: #00e5ff; text-shadow: 0 0 22px rgba(0, 229, 255, .7); }
+.poster.p-lyoko .tag, .poster.p-lyoko .pick, .poster.p-lyoko .row { font-family: "Chakra Petch", var(--ui); }
+.poster.p-lyoko .pick label { background: rgba(5, 12, 26, .68); border-color: rgba(0, 229, 255, .32); }
+.poster.p-lyoko .pick label:has(input:checked) { border-color: #00e5ff; color: #00e5ff; }
+.poster.p-lyoko .go { background: linear-gradient(135deg, #00e5ff, #3b82f6); color: #03101d;
+  box-shadow: 0 0 24px rgba(0, 229, 255, .42); }
+.ly-opts { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; font-family: "Chakra Petch", var(--ui); }
+.ly-modes, .ly-chars, .ly-sectors { display: flex; flex-wrap: wrap; gap: 5px; }
+.ly-opts button { border: 1px solid rgba(0, 229, 255, .32); background: rgba(6, 13, 28, .72); color: #e9f7ff;
+  border-radius: 999px; padding: 4px 10px; font-size: 12px; line-height: 1.25; display: inline-flex; align-items: center; gap: 5px; }
+.ly-opts button i { width: 8px; height: 8px; border-radius: 50%; background: var(--wc, #00e5ff); box-shadow: 0 0 8px var(--wc, #00e5ff); }
+.ly-opts button[aria-pressed="true"] { border-color: #00e5ff; background: rgba(0, 229, 255, .22); color: #fff;
+  box-shadow: 0 0 12px rgba(0, 229, 255, .3); }
+.ly-modes button[data-lymode="1"][aria-pressed="true"],
+.ly-modes button[data-lobby-lymode="1"][aria-pressed="true"] {
+  border-color: #ff385c; background: rgba(255, 56, 92, .24); box-shadow: 0 0 12px rgba(255, 56, 92, .32);
+}
 
 /* invitations and open rooms, floating over the posters */
 .gc-dock { position: absolute; left: 50%; top: 62px; transform: translateX(-50%); z-index: 4; display: flex;
@@ -136,9 +159,19 @@
 .lobby.race li { background: rgba(255,255,255,.04); }
 .lobby.race li.joined { color: var(--neon-cyan); }
 .lobby.race .primary { background: var(--sodium); color: #1a1006; }
+.lobby.lyoko { background: rgba(6, 13, 28, .9); border: 1px solid rgba(0, 229, 255, .42); font-family: "Chakra Petch", var(--ui);
+  box-shadow: 0 0 42px rgba(0, 229, 255, .18), 0 30px 80px rgba(0,0,0,.65); }
+.lobby.lyoko h3 { font-weight: 700; color: #00e5ff; text-shadow: 0 0 12px rgba(0, 229, 255, .4); }
+.lobby.lyoko li { background: rgba(0, 229, 255, .06); }
+.lobby.lyoko li.joined { color: #9cf2ff; }
+.lobby.lyoko .primary { background: linear-gradient(135deg, #00e5ff, #3b82f6); color: #03101d; }
+.ly-wtag { display: inline-block; margin-left: 8px; padding: 1px 8px; border-radius: 999px; font-size: 11px;
+  font-weight: 700; border: 1px solid var(--wc, #00e5ff); color: #fff; background: rgba(0,0,0,.35); }
+.lobby-lyopts { margin-bottom: 12px; }
 .lobby-bg { position: absolute; inset: 0; }
 .lobby-bg.uno { background: radial-gradient(90% 70% at 50% 30%, var(--plum-700), var(--plum-950)); }
 .lobby-bg.race { background: var(--asphalt); }
+.lobby-bg.lyoko { background: #050c19; }
 .lobby-bg canvas { width: 100%; height: 100%; display: block; }
 
 /* ------------------------------------------------------------------ UNO table */
@@ -373,15 +406,111 @@
 .race-results .primary { background: var(--sodium); color: #1a1006; border: 0; border-radius: 999px; padding: 9px 20px; font-weight: 700; }
 .race-results .acts { display: flex; gap: 10px; align-items: center; }
 
+/* ------------------------------------------------------------------ Code Lyoko 3D */
+.lyoko-room { flex: 1; position: relative; background: #040914; min-height: 0; overflow: hidden;
+  font-family: "Chakra Petch", var(--ui); color: #e8f6ff; }
+.lyoko-room canvas.ly-world { position: absolute; inset: 0; width: 100%; height: 100%; display: block;
+  touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+.lyoko-touch { display: none; }
+.lyoko-room .gc-bar { position: absolute; left: 0; right: 0; top: 0; background: linear-gradient(180deg, rgba(4,9,20,.78), transparent); }
+.lyoko-room .gc-bar .gc-title { font-weight: 700; }
+.ly-hud { position: absolute; inset: 0; pointer-events: none; z-index: 2; }
+.ly-tl { position: absolute; left: 18px; top: 58px; display: flex; flex-direction: column; gap: 6px; min-width: 196px; }
+.ly-card { background: rgba(5, 13, 28, .76); border: 1px solid rgba(0, 229, 255, .36); border-radius: 12px;
+  padding: 8px 12px; backdrop-filter: blur(4px); box-shadow: 0 6px 20px rgba(0,0,0,.35); }
+.ly-wname { display: flex; align-items: center; justify-content: space-between; font-size: 13px; font-weight: 700; letter-spacing: .04em; color: #00e5ff; }
+.ly-lpbar { height: 10px; border-radius: 999px; background: rgba(255,255,255,.12); overflow: hidden; margin: 5px 0 3px; }
+.ly-lpbar i { display: block; height: 100%; background: linear-gradient(90deg, #00e5ff, #34d399); transition: width .12s; }
+.ly-lpbar.low i { background: linear-gradient(90deg, #ef4444, #f97316); }
+.ly-lptxt { font-size: 12px; opacity: .9; font-variant-numeric: tabular-nums; display: flex; justify-content: space-between; }
+.ly-skill { font-size: 12px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.ly-skill .ready { color: #34d399; font-weight: 700; }
+.ly-skill .cd { color: #f59e0b; font-variant-numeric: tabular-nums; }
+.ly-veh { font-size: 11.5px; color: #38bdf8; font-weight: 700; letter-spacing: .04em; }
+
+.ly-tc { position: absolute; left: 50%; top: 56px; transform: translateX(-50%); display: flex; flex-direction: column;
+  align-items: center; gap: 5px; text-align: center; }
+.ly-pill { display: inline-flex; align-items: center; gap: 10px; padding: 6px 14px; border-radius: 999px;
+  background: rgba(5, 13, 28, .8); border: 1px solid rgba(0, 229, 255, .4); font-size: 13px; font-weight: 700; }
+.ly-pill .t-red { color: #ff4769; text-shadow: 0 0 10px rgba(255, 71, 105, .6); }
+.ly-pill .t-cyan { color: #00e5ff; text-shadow: 0 0 10px rgba(0, 229, 255, .6); }
+.ly-towerbar { width: 210px; height: 7px; border-radius: 999px; background: rgba(255,255,255,.15); overflow: hidden; }
+.ly-towerbar i { display: block; height: 100%; background: #00e5ff; transition: width .15s; }
+.ly-towerbar.xana i { background: linear-gradient(90deg, #ff2a4b, #ff7849); }
+.ly-codebar { width: 220px; padding: 5px 10px; border-radius: 10px; background: rgba(0, 14, 30, .88);
+  border: 1px solid #00e5ff; font-size: 12px; font-weight: 700; color: #9ef4ff; }
+.ly-codebar[hidden] { display: none; }
+.ly-codebar div { height: 6px; margin-top: 4px; border-radius: 999px; background: rgba(255,255,255,.15); overflow: hidden; }
+.ly-codebar div i { display: block; height: 100%; background: #fff; box-shadow: 0 0 10px #00e5ff; }
+
+.ly-tr { position: absolute; right: 16px; top: 58px; display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
+.ly-board { display: flex; flex-direction: column; gap: 3px; min-width: 186px; }
+.ly-board .row { display: flex; align-items: center; gap: 7px; padding: 4px 10px; border-radius: 8px;
+  background: rgba(5, 13, 28, .78); border: 1px solid rgba(255,255,255,.1); font-size: 12.5px; pointer-events: auto; }
+.ly-board .row.me { border-color: #00e5ff; }
+.ly-board .row.followed { border-color: #00e5ff; box-shadow: 0 0 12px rgba(0, 229, 255, .35); }
+.ly-board .row .sw { width: 9px; height: 9px; border-radius: 50%; flex-shrink: 0; }
+.ly-board .row .nm { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 11ch; }
+.ly-board .row .sc { font-weight: 700; font-variant-numeric: tabular-nums; color: #9cf2ff; }
+.ly-radar { width: 124px; height: 124px; border-radius: 50%; border: 1px solid rgba(0, 229, 255, .5);
+  background: rgba(3, 10, 22, .75); box-shadow: 0 0 18px rgba(0, 229, 255, .18); }
+
+.ly-cross { position: absolute; left: 50%; top: 50%; width: 22px; height: 22px; transform: translate(-50%, -50%);
+  pointer-events: none; opacity: .82; }
+.ly-cross::before, .ly-cross::after { content: ""; position: absolute; background: #00e5ff; box-shadow: 0 0 6px #00e5ff; }
+.ly-cross::before { left: 10px; top: 0; width: 2px; height: 22px; }
+.ly-cross::after { top: 10px; left: 0; height: 2px; width: 22px; }
+.ly-cross.hit::before, .ly-cross.hit::after { background: #ff4769; box-shadow: 0 0 10px #ff4769; }
+.ly-keys { position: absolute; left: 18px; bottom: 14px; font-size: 12px; opacity: .78;
+  background: rgba(4, 9, 20, .62); padding: 5px 10px; border-radius: 8px; }
+.ly-banner { position: absolute; left: 50%; top: 24%; transform: translateX(-50%); font-size: clamp(22px, 3vw, 38px);
+  font-weight: 700; text-align: center; text-shadow: 0 0 22px rgba(0, 229, 255, .85), 0 2px 6px #000;
+  pointer-events: none; }
+.ly-banner[hidden] { display: none; }
+.ly-flash { position: absolute; inset: 0; pointer-events: none; z-index: 6; opacity: 0;
+  background: radial-gradient(circle, #fff 0%, #9ff8ff 45%, rgba(0, 229, 255, .35) 100%);
+  transition: opacity .35s ease-out; }
+.ly-flash.on { opacity: .92; transition: opacity .08s ease-in; }
+
+.ly-spec-bar { position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%); pointer-events: auto;
+  display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px; padding: 6px 10px;
+  border-radius: 999px; background: rgba(5, 13, 28, .85); border: 1px solid rgba(0, 229, 255, .38); z-index: 3; }
+.ly-spec-bar button { border: 1px solid rgba(255,255,255,.22); background: transparent; color: #e8f6ff;
+  border-radius: 999px; padding: 5px 12px; font-size: 12.5px; font-weight: 700; }
+.ly-spec-bar button[aria-pressed="true"] { background: #00e5ff; color: #03101d; border-color: #00e5ff; }
+.ly-spec-hint { font-size: 12px; opacity: .75; padding: 0 6px; }
+
+.ly-modal { position: absolute; inset: 0; display: grid; place-items: center; background: rgba(3, 8, 18, .66);
+  z-index: 5; pointer-events: auto; }
+.ly-modal[hidden] { display: none; }
+.ly-modal .box { background: linear-gradient(180deg, #0b1830, #050b17); border: 1px solid rgba(0, 229, 255, .45);
+  border-radius: 20px; padding: 22px 26px; min-width: min(440px, 92vw); text-align: center;
+  box-shadow: 0 0 40px rgba(0, 229, 255, .2), 0 30px 80px rgba(0,0,0,.7); }
+.ly-modal h3 { margin: 0 0 4px; font-size: 30px; color: #00e5ff; }
+.ly-modal p.sub { margin: 0 0 14px; opacity: .82; }
+.ly-modal table { width: 100%; border-collapse: collapse; margin-bottom: 16px; }
+.ly-modal th, .ly-modal td { padding: 6px 8px; border-bottom: 1px solid rgba(0, 229, 255, .15); text-align: left; font-size: 13.5px; }
+.ly-modal td:last-child, .ly-modal th:last-child { text-align: right; font-weight: 700; }
+.ly-modal .acts { display: flex; justify-content: center; gap: 10px; flex-wrap: wrap; }
+.ly-modal .primary { border: 0; border-radius: 999px; padding: 10px 22px; font-weight: 700;
+  background: linear-gradient(135deg, #00e5ff, #3b82f6); color: #03101d; }
+
 /* gamepad button badge in the chat sidebar */
 #gcBtn { position: relative; }
 #gcBtn .dot { position: absolute; top: 6px; right: 6px; width: 9px; height: 9px; border-radius: 50%; background: var(--warn);
   box-shadow: 0 0 0 2px var(--side); }
 
+@media (max-width: 1079px) {
+  .gc-home { grid-template-columns: 1fr 1fr; grid-template-rows: auto auto; overflow-y: auto; }
+  .poster.p-lyoko { grid-column: 1 / -1; min-height: 360px; border-top: 2px solid rgba(0, 229, 255, .25); }
+}
+
 @media (max-width: 760px) {
-  .gc-home { grid-template-columns: 1fr; grid-template-rows: auto auto; overflow-y: auto; }
-  .poster { min-height: max(400px, 48vh); }
+  .gc-home { grid-template-columns: 1fr; grid-template-rows: auto auto auto; overflow-y: auto; }
+  .poster { min-height: max(390px, 46vh); }
   .poster.p-uno { border-right: 0; border-bottom: 3px solid var(--brass-500); }
+  .poster.p-race { border-right: 0; border-bottom: 2px solid rgba(63, 230, 255, .25); }
+  .poster.p-lyoko { grid-column: auto; border-top: 0; }
   .seat.left { left: 1%; } .seat.right { right: 1%; }
   .uno-scores { display: none; }
   .hud .board:not(.spec-board) { display: none; }
@@ -786,4 +915,109 @@
   .race-room:not(.is-spec) .hud .times { top: calc(122px + env(safe-area-inset-top, 0px)); }
   .race-room:not(.is-spec) .hud canvas.mini { width: 108px; height: 74px; }
   .rt-pedal { min-height: 60px; }
+}
+
+@media (hover: none) and (pointer: coarse) {
+  /* ---------------- Code Lyoko mobile touch controls & HUD ---------------- */
+  .ly-keys { display: none; }
+  .ly-tl { left: max(10px, env(safe-area-inset-left, 0px)); top: calc(54px + env(safe-area-inset-top, 0px)); min-width: 148px; }
+  .ly-card { padding: 6px 9px; }
+  .ly-tr { right: max(10px, env(safe-area-inset-right, 0px)); top: calc(54px + env(safe-area-inset-top, 0px)); }
+  .ly-radar { width: 90px; height: 90px; }
+  .ly-board { display: none; }
+  .lyoko-room.is-spec .ly-board { display: flex; min-width: 144px; }
+  .ly-tc { top: calc(52px + env(safe-area-inset-top, 0px)); }
+  .ly-pill { font-size: 11.5px; padding: 4px 10px; gap: 6px; }
+  .ly-towerbar { width: 146px; }
+  .ly-spec-bar { bottom: max(12px, env(safe-area-inset-bottom, 0px)); padding: 5px 8px; max-width: calc(100% - 20px); }
+  .ly-spec-bar button { min-width: 44px; min-height: 44px; }
+
+  .lyoko-touch {
+    display: block;
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    z-index: 3;
+  }
+  .lyoko-touch[hidden] { display: none; }
+  .lyoko-touch *, .ly-spec-bar, .ly-spec-bar button {
+    touch-action: none;
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+  }
+  .lt-joy {
+    pointer-events: auto;
+    position: absolute;
+    left: max(14px, env(safe-area-inset-left, 0px));
+    bottom: max(16px, env(safe-area-inset-bottom, 0px));
+    width: 126px;
+    height: 126px;
+    border-radius: 50%;
+    border: 2px solid rgba(0, 229, 255, .42);
+    background: rgba(5, 13, 28, .55);
+    backdrop-filter: blur(4px);
+    display: grid;
+    place-items: center;
+  }
+  .lt-knob {
+    width: 52px;
+    height: 52px;
+    border-radius: 50%;
+    background: radial-gradient(circle at 35% 35%, #9ef8ff, #00e5ff);
+    border: 2px solid #fff;
+    box-shadow: 0 0 16px rgba(0, 229, 255, .55);
+    transform: translate3d(0, 0, 0);
+  }
+  .lt-look {
+    pointer-events: auto;
+    position: absolute;
+    right: 0;
+    top: 28%;
+    bottom: 0;
+    left: 44%;
+    background: transparent;
+  }
+  .lt-btns {
+    pointer-events: auto;
+    position: absolute;
+    right: max(14px, env(safe-area-inset-right, 0px));
+    bottom: max(14px, env(safe-area-inset-bottom, 0px));
+    display: grid;
+    grid-template-columns: repeat(2, minmax(58px, auto));
+    gap: 8px;
+    align-items: end;
+    justify-items: end;
+  }
+  .lt-btn {
+    min-width: 58px;
+    min-height: 48px;
+    padding: 6px 12px;
+    border-radius: 16px;
+    border: 1px solid rgba(0, 229, 255, .48);
+    background: rgba(5, 13, 28, .76);
+    color: #e8f6ff;
+    font-size: 12.5px;
+    font-weight: 700;
+    backdrop-filter: blur(4px);
+  }
+  .lt-btn.lt-fire {
+    grid-column: 2;
+    min-width: 72px;
+    min-height: 62px;
+    border-radius: 50%;
+    border-color: #00e5ff;
+    background: rgba(0, 229, 255, .28);
+    color: #fff;
+    box-shadow: 0 0 18px rgba(0, 229, 255, .36);
+  }
+  .lt-btn.active { background: rgba(0, 229, 255, .62); color: #020c18; }
+  .lt-btn.lt-code {
+    grid-column: 1 / span 2;
+    width: 100%;
+    min-height: 44px;
+    border-color: #fff;
+    background: linear-gradient(135deg, rgba(0, 229, 255, .42), rgba(59, 130, 246, .42));
+  }
+  .lt-btn.lt-code[hidden] { display: none; }
 }
