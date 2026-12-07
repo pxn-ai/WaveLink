@@ -31,6 +31,11 @@ assert HEAD.size == 28 and EVENT.size == 13
 D_BIAS = 4096
 REPEATS = 4                       # each event is sent in 1 + REPEATS packets
 MAX_EVENTS = 6                    # per packet
+# Latency trailer (optional, after the events; older stations ignore it): how old the state already was
+# when the sender's time slot was built, and how long that slot took from being built to leaving the
+# antenna, both in ms and measured by the sender.  The receiver adds its own part of the age.
+LAT = struct.Struct(">BHH")
+LAT_MARK = 0xA7
 
 EV_MISSILE, EV_MINE, EV_EMP, EV_HIT, EV_FINISH, EV_BLOCK = 1, 2, 3, 4, 5, 6
 EV_NAMES = {EV_MISSILE: "missile", EV_MINE: "mine", EV_EMP: "emp", EV_HIT: "hit",
@@ -44,8 +49,13 @@ def _i16(v: float) -> int:
     return max(-32768, min(32767, int(round(v))))
 
 
-def pack_state(rid: bytes, seat: int, seq: int, s: dict, events=()) -> bytes:
-    """s: dict with t (ms), x, y (px), h (rad), vx, vy (px/s), w (rad/s), d (px), fl, it."""
+def _u16(v: float) -> int:
+    return max(0, min(65535, int(round(v))))
+
+
+def pack_state(rid: bytes, seat: int, seq: int, s: dict, events=(), lat=None) -> bytes:
+    """s: dict with t (ms), x, y (px), h (rad), vx, vy (px/s), w (rad/s), d (px), fl, it.
+    lat: (built, lead) in ms for the latency trailer, or None."""
     d = max(0, min((1 << 24) - 1, int(round(s.get("d", 0))) + D_BIAS))
     events = list(events)[:MAX_EVENTS]
     head = HEAD.pack(KIND_STATE, rid, seat & 0xFF, seq & 0xFF, int(s.get("t", 0)),
@@ -59,7 +69,8 @@ def pack_state(rid: bytes, seat: int, seq: int, s: dict, events=()) -> bytes:
                                _i16(2 * e.get("y", 0)), int(e.get("a", 0)) & 0xFFFF,
                                int(e.get("b", 0)) & 0xFF)
                     for e in events)
-    return head + body
+    tail = LAT.pack(LAT_MARK, _u16(lat[0]), _u16(lat[1])) if lat is not None else b""
+    return head + body + tail
 
 
 def unpack_state(b: bytes) -> dict | None:
@@ -75,6 +86,9 @@ def unpack_state(b: bytes) -> dict | None:
         k, eid, et, ex, ey, a, bb = EVENT.unpack_from(b, off)
         out["ev"].append(dict(k=EV_NAMES.get(k, str(k)), id=eid, t=et, x=ex / 2, y=ey / 2, a=a, b=bb))
         off += EVENT.size
+    if off + LAT.size <= len(b) and b[off] == LAT_MARK:
+        _, built, lead = LAT.unpack_from(b, off)
+        out["lat"] = (built, lead)
     return out
 
 

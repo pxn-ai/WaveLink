@@ -335,6 +335,7 @@ class Tdma:
         self.routes: dict[int, dict] = {}    # dst -> {relay, since, why}
         self.dgrams: dict[int, collections.deque] = collections.defaultdict(collections.deque)
         self.sources: list = []              # fn() -> [(dst, payload, commit)] called when a slot is built
+        self.slot_ctx: dict | None = None    # for those sources: k (their first burst's start), tx_now, fs
         self.beacon: bytes | None = None
         self.want_ms = IDLE_MS
         self._want_hi_t = 0.0
@@ -780,6 +781,9 @@ class Tdma:
         hmcs = mac.control_mcs()
         hdr = self._header_body(n, k0, budget=self._max_body(k_end - k0, hmcs))
         h_len = self._blen(len(hdr), hmcs)
+        # (slot sources' first burst on the broadcast code starts right after the header: with the
+        #  transmit sample count now, a game state can carry how long its slot takes to reach the air)
+        self.slot_ctx = dict(k=k0 + h_len, tx_now=self.radio.tx_count(), fs=self.fs)
         work = self._collect_work(now)             # code -> list of candidate makers
         codes = sorted(set([BROADCAST_CODE] + [c for c, lst in work.items() if lst]))
         bo = self._slot_bo(len(codes))

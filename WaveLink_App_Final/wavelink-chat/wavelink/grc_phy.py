@@ -611,6 +611,23 @@ class GrcPhyRadio:
         d = b.reg["despreader"].demod
         return d.buf_start + d.buf.size + b.rx_off
 
+    def tx_buffered_s(self) -> float:
+        """How long a burst waits in the transmit chain's buffers after the combiner made it (chips made
+        that the DAC has not played yet; latency measurements)."""
+        if self.simulated:
+            return 0.0
+        try:
+            return self.reg["combiner"].ahead_chips() * self.cfg.sps / self.cfg.samp_rate
+        except Exception:
+            return 0.0
+
+    def rx_queued_s(self) -> float:
+        """Receive samples waiting for the despreader, in seconds (latency measurements)."""
+        try:
+            return self.reg["despreader"].q_samples / self.cfg.samp_rate
+        except Exception:
+            return 0.0
+
     def tx_rx_guess(self) -> int:
         """The TX -> RX offset D before the station has heard itself: the transmit samples the chain holds
         ahead of the antenna (the combiner's lead over the sample clock) plus the receive samples not yet
@@ -876,6 +893,8 @@ class GrcPhyRadio:
         out["tx_timed"] = c.timed
         m = c.lead_margin_s()
         out["tx_lead_ms"] = round(self._lead_s * 1e3)
+        out["tx_buffered_ms"] = round(self.tx_buffered_s() * 1e3, 1)
+        out["rx_queued_ms"] = round(self.rx_queued_s() * 1e3, 1)
         if m is not None:
             out["tx_margin_ms"] = round(m * 1e3, 1)
         dec = b.reg.get("ldpc_decoder")

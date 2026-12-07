@@ -533,6 +533,10 @@ def main():
                                f"lost {v['lost']}/{v['seqs']}" for s, v in sorted(st["rx"].items()))
                 print(f"  station {addr}: sent {st['tx']} (slot P={st['P'] * 1e3:.0f} ms, "
                       f"air {st['air'] * 1e3:.1f} ms, skipped {st['skipped']}) heard {rx}")
+                ms = lambda v: "-" if v is None else f"{v * 1e3:.0f}"  # noqa: E731
+                for s, v in sorted(st["rx"].items()):
+                    print(f"    car{s} age {ms(v['age_med'])} ms = built {ms(v['built_med'])} + lead "
+                          f"{ms(v['lead_med'])} + rx {ms(v['rx_med'])} + rest {ms(v['rest_med'])} (medians)")
             print(f"  simulator: {r['load']:.1f} s of CPU per second of air on average (one PC computes "
                   f"every receiver; above 1 the air runs slower than real time)")
             print(f"  events: {r['events']} sent, missing {len(r['missing'])} {r['missing'][:5]}, "

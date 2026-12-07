@@ -167,7 +167,11 @@ def make_handler(node):
                 return self._json({"t": node.hub.host_now(q.get("r", [None])[0])})
             if p == "/api/gc/stats":
                 q = urllib.parse.parse_qs(u.query)
-                return self._json(node.hub.race_stats(q.get("r", [""])[0]))
+                try:
+                    w = float(q.get("w", ["0"])[0]) or None
+                except ValueError:
+                    w = None
+                return self._json(node.hub.race_stats(q.get("r", [""])[0], w))
             self._err("not found", 404)
 
         def _sse(self):

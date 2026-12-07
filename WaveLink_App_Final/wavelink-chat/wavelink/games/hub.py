@@ -114,6 +114,32 @@ def _is_num(x) -> bool:
     return isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x)
 
 
+def _med_p90(xs) -> tuple:
+    """Median and 90th percentile (rounded to the ms), or (None, None) for no values."""
+    xs = sorted(xs)
+    if not xs:
+        return None, None
+    return round(xs[len(xs) // 2], 3), round(xs[int(0.9 * (len(xs) - 1))], 3)
+
+
+def _lat_split(lat, age: bool = False) -> dict:
+    """Medians and 90th percentiles of received states' (t, age, built, lead, rx, rest) entries."""
+    out = {}
+    for i, name in enumerate(("age", "built", "lead", "rx", "rest"), start=1):
+        if name == "age" and not age:
+            continue
+        med, p90 = _med_p90([x[i] for x in lat if x[i] is not None])
+        out[name + "_med"], out[name + "_p90"] = med, p90
+    return out
+
+
+def _tx_split(txl) -> dict:
+    """Our own car states sent: (t, built, lead) entries -> medians and 90th percentiles."""
+    b_med, b_p90 = _med_p90([x[1] for x in txl])
+    l_med, l_p90 = _med_p90([x[2] for x in txl])
+    return dict(n=len(txl), built_med=b_med, built_p90=b_p90, lead_med=l_med, lead_p90=l_p90)
+
+
 def _clean_label(x, limit: int = 32) -> str:
     if not isinstance(x, str):
         return ""
@@ -618,7 +644,7 @@ class GameHub:
                     self.clocks.setdefault(src, Clock()).add(t1, r1, t2, r2, t3, r3, t4, r4)
                 self.stats["pongs_rx"] += 1
         elif k == R.KIND_STATE:
-            self._on_race_state(src, payload)
+            self._on_race_state(src, payload, frame)
 
     # ================================================================ hub thread
     def _poll_interval(self) -> float:
@@ -1448,10 +1474,12 @@ class GameHub:
         events' repeat counts and the sequence number advance only if the packet goes out (commit)."""
         out = []
         now = self.mono()
+        lead_s = self._slot_lead()
         for rid, rt in list(self.rt.items()):
             room = self.rooms.get(rid)
             if not room or room["g"] != "race" or rt.get("seat") is None or "plock" not in rt:
                 continue
+            clock = (self.host_now(rid) - room["t0"]) if "t0" in room else None   # (before the plock)
             if room["state"] != "playing" and not (room["state"] == "over" and rt.get("over_at")
                                                    and now - rt["over_at"] < 2.0):
                 continue
@@ -1461,9 +1489,12 @@ class GameHub:
                     continue                             # browser not posting (tab closed?)
                 items = list(rt["events"])[:R.MAX_EVENTS]
                 seq = (rt["seq"] + 1) & 0xFF
-                pkt = R.pack_state(bytes.fromhex(rid), rt["seat"], seq, st, [it[0] for it in items])
+                lat = None
+                if lead_s is not None and clock is not None and _is_num(st.get("t")):
+                    lat = (max(0.0, clock * 1000.0 - st["t"]), lead_s * 1000.0)
+                pkt = R.pack_state(bytes.fromhex(rid), rt["seat"], seq, st, [it[0] for it in items], lat)
 
-            def commit(rt=rt, items=items, seq=seq):
+            def commit(rt=rt, items=items, seq=seq, lat=lat):
                 with rt["plock"]:
                     for it in items:
                         it[1] -= 1
@@ -1472,8 +1503,50 @@ class GameHub:
                 rt["tx"] = rt.get("tx", 0) + 1
                 rt["P"] = self.node.mac.tdma.cycle_s or rt.get("P")
                 self.stats["race_tx"] += 1
+                if lat is not None:
+                    rt.setdefault("txlat", collections.deque(maxlen=2000)).append(
+                        (self.mono(), lat[0] / 1e3, lat[1] / 1e3))
             out.append((BROADCAST_ADDR, self.node.crypto.seal(pkt, self.addr, BROADCAST_ADDR), commit))
         return out
+
+    def _slot_lead(self) -> float | None:
+        """For the slot being built: how long its first burst on the broadcast code takes to leave the
+        antenna (the time until the combiner makes it, plus the transmit chain's buffers), or None."""
+        ctx = getattr(getattr(self.node.mac, "tdma", None), "slot_ctx", None)
+        if not ctx:
+            return None
+        lead = (ctx["k"] - ctx["tx_now"]) / ctx["fs"]
+        tb = getattr(self.node.radio, "tx_buffered_s", None)
+        if tb is not None:
+            try:
+                lead += tb()
+            except Exception:
+                pass
+        return max(0.0, lead)
+
+    def _rx_delay(self, frame) -> float | None:
+        """Our part of a received state's age: from its burst reaching our receive chain until now (the
+        samples received since its preamble, plus those still waiting for the despreader), or None."""
+        si = getattr(frame, "sample_index", None) if frame is not None else None
+        radio = self.node.radio
+        if si is None or not hasattr(radio, "rx_count"):
+            return None
+        try:
+            q = radio.rx_queued_s() if hasattr(radio, "rx_queued_s") else 0.0
+            return max(0.0, (radio.rx_count() - si) / radio.cfg.samp_rate + q)
+        except Exception:
+            return None
+
+    def _note_lat(self, st: dict, p: dict, age: float, rx_s: float | None):
+        """Split a received state's age (s): built (old when the sender's slot was built), lead (that slot
+        reaching the air), rx (our receive chain), rest (receive radio buffers, clock-sync error).
+        Kept with the time it arrived, for statistics over the last few seconds."""
+        built = lead = rest = None
+        if p.get("lat") is not None:
+            built, lead = p["lat"][0] / 1e3, p["lat"][1] / 1e3
+            if rx_s is not None:
+                rest = age - built - lead - rx_s
+        st.setdefault("lat", collections.deque(maxlen=2000)).append((self.mono(), age, built, lead, rx_s, rest))
 
     def _race_slots(self, now: float):
         """Put the newest car state on the air in this station's slot.  A radio with timed
@@ -1541,10 +1614,11 @@ class GameHub:
             rt["tx"] += 1
             self.stats["race_tx"] += 1
 
-    def _on_race_state(self, src: int, payload: bytes):
+    def _on_race_state(self, src: int, payload: bytes, frame=None):
         p = R.unpack_state(payload)
         if p is None:
             return
+        rx_s = self._rx_delay(frame)
         rid = p["rid"].hex()
         emit_race = None
         emit_fin = None
@@ -1565,6 +1639,7 @@ class GameHub:
                 st["ages"].append(age)
                 if len(st["ages"]) > 2000:
                     del st["ages"][:1000]
+                self._note_lat(st, p, age, rx_s)
                 if st["lastseq"] is not None:
                     gap = (p["seq"] - st["lastseq"]) & 0xFF
                     if 0 < gap < 128:
@@ -1620,6 +1695,7 @@ class GameHub:
                 st["ages"].append(age)
                 if len(st["ages"]) > 2000:
                     del st["ages"][:1000]
+                self._note_lat(st, p, age, rx_s)
                 if st["lastseq"] is not None:
                     gap = (p["seq"] - st["lastseq"]) & 0xFF
                     if 0 < gap < 128:
@@ -1698,8 +1774,10 @@ class GameHub:
         self._emit("raceover", dict(r=o["r"], res=o["res"]))
         self._publish()
 
-    def race_stats(self, rid: str) -> dict:
-        """Per-car reception statistics (tests, dashboard)."""
+    def race_stats(self, rid: str, window: float | None = None) -> dict:
+        """Per-car reception statistics (tests, dashboard).  With window (s), the age and its split
+        (built, lead, rx, rest) are also given over the last window seconds only ('win')."""
+        t_min = self.mono() - window if window else None
         with self.lock:
             rt = self.rt.get(rid) if rid in self.rooms else self.spec_rt.get(rid, {})
             if rt is None:
@@ -1712,8 +1790,18 @@ class GameHub:
                                  age_med=round(ages[len(ages) // 2], 3) if ages else None,
                                  age_p90=round(ages[int(0.9 * (len(ages) - 1))], 3) if ages else None,
                                  lost=st["lost"], seqs=st["seqs"])
-            return dict(rx=out, tx=rt.get("tx", 0), skipped=rt.get("skipped", 0), P=rt.get("P"),
-                        air=rt.get("air"))
+                # the age split up (s): sender's built + lead, our rx, the rest (see _note_lat)
+                lat = list(st.get("lat", ()))
+                out[seat].update(_lat_split(lat))
+                if t_min is not None:
+                    w = [x for x in lat if x[0] >= t_min]
+                    out[seat]["win"] = dict(n=len(w), rate=round(len(w) / window, 2), **_lat_split(w, age=True))
+            txl = list(rt.get("txlat", ()))
+            res = dict(rx=out, tx=rt.get("tx", 0), skipped=rt.get("skipped", 0), P=rt.get("P"),
+                       air=rt.get("air"), tx_lat=_tx_split(txl))
+            if t_min is not None:
+                res["tx_lat"]["win"] = _tx_split([x for x in txl if x[0] >= t_min])
+            return res
 
     # ================================================================ live discovery & spectators
     def _live_msg(self, room: dict, state_override: str | None = None) -> dict:
