@@ -4,3 +4,7 @@ data/
 build/
 *.zip
 grc/*.py
+!wavelink/web/static/*.png
+!wavelink/web/static/FONTS-OFL.txt
+!assets/*.png
+!requirements.txt
