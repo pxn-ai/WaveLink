@@ -61,8 +61,9 @@ import time
 from ..config import BROADCAST_ADDR, BROADCAST_CODE, MAX_NODE_ID
 from .uno import Uno, UnoError, CARDS as UNO_CARDS
 from . import race as R
+from . import lyoko as L
 
-GAMES = {"uno": "UNO", "race": "Slot Rush"}
+GAMES = {"uno": "UNO", "race": "Slot Rush", "lyoko": "Code Lyoko"}
 MAX_PLAYERS = 4
 UNO_TURN = 30.0                  # s per turn, then the host plays the timeout
 RACE_LAPS = (2, 3, 5)
@@ -74,6 +75,11 @@ RACE_BIOMES = {
     4: "Sunset Coast",
 }
 RACE_BIOME_OPTS = (0, 1, 2, 3, 4, 255)
+LYOKO_COUNTDOWN = 3.0            # s from start message to virtualization
+LYOKO_MODES = {i: m for i, m in enumerate(L.MODES)}
+LYOKO_SECTORS = {i: s for i, s in enumerate(L.SECTORS)}
+LYOKO_SECTOR_OPTS = (0, 1, 2, 3, 4, L.SECTOR_RANDOM)
+LYOKO_CHARS = {i: c for i, c in enumerate(L.CHARS)}
 
 
 def _clean_biome(v, allow_random: bool = False) -> int | None:
@@ -85,6 +91,43 @@ def _resolve_biome(seed: int, cfg_biome: int | None) -> int:
     if type(cfg_biome) is int and cfg_biome in RACE_BIOMES:
         return cfg_biome
     return ((int(seed) * 2654435761) >> 16) % len(RACE_BIOMES)
+
+
+def _clean_lyoko_mode(v) -> int | None:
+    return v if type(v) is int and v in LYOKO_MODES else None
+
+
+def _clean_lyoko_sector(v, allow_random: bool = False) -> int | None:
+    valid = LYOKO_SECTOR_OPTS if allow_random else tuple(LYOKO_SECTORS)
+    return v if type(v) is int and v in valid else None
+
+
+def _clean_lyoko_char(v) -> int | None:
+    return v if type(v) is int and v in LYOKO_CHARS else None
+
+
+def _clean_lyoko_chars(raw) -> dict[str, int] | None:
+    if not isinstance(raw, dict) or len(raw) > MAX_PLAYERS:
+        return None
+    out: dict[str, int] = {}
+    for k, v in raw.items():
+        try:
+            addr = int(k)
+        except (TypeError, ValueError):
+            return None
+        if not _valid_addr(addr) or type(v) is not int or v not in LYOKO_CHARS:
+            return None
+        out[str(addr)] = v
+    return out
+
+
+def _default_lyoko_chars(seats: list[int], host_char: int = 0) -> dict[str, int]:
+    hc = host_char if host_char in LYOKO_CHARS else 0
+    avail = [c for c in LYOKO_CHARS if c != hc]
+    chars = {str(seats[0]): hc} if seats else {}
+    for idx, addr in enumerate(seats[1:]):
+        chars[str(addr)] = avail[idx % len(avail)]
+    return chars
 ROOM_ID = re.compile(r"[0-9a-f]{6}")      # os.urandom(3).hex(): room ids end up in the page
 RACE_COUNTDOWN = 6.0             # s from the start message to the green light
 FINISH_GRACE = 25.0              # s after the first finisher before results are final
@@ -354,7 +397,8 @@ class GameHub:
             if watching != self.spectating:
                 self.spectating = watching
         return dict(me=self.addr, rooms=rooms, live=live, watching=watching, games=GAMES,
-                    laps=list(RACE_LAPS), biomes=RACE_BIOMES, turn_s=UNO_TURN)
+                    laps=list(RACE_LAPS), biomes=RACE_BIOMES, turn_s=UNO_TURN,
+                    lyoko_modes=LYOKO_MODES, lyoko_sectors=LYOKO_SECTORS, lyoko_chars=LYOKO_CHARS)
 
     def _live_public(self, e: dict) -> dict:
         rid = e["r"]
@@ -371,7 +415,7 @@ class GameHub:
             "player_list": [dict(p) for p in e["players"]],
             "seats": [p["id"] for p in e["players"]],
             "names": {str(p["id"]): p["name"] for p in e["players"]},
-            "state": "over" if (e["state"] == "finished" and e["game"] == "race") else "playing",
+            "state": "over" if (e["state"] == "finished" and e["game"] in ("race", "lyoko")) else "playing",
             "live_state": e["state"],
             "spectator": True,
             "me_seat": None,
@@ -386,6 +430,19 @@ class GameHub:
                 finish={str(k): v for k, v in srt.get("finish", {}).items()},
                 results=e.get("results"),
                 last_cars=[{k: val for k, val in v.items() if k != "rid"} for v in srt.get("last", {}).values()],
+            )
+        elif e["game"] == "lyoko":
+            d.update(
+                seed=e["seed"],
+                mode=e["mode"],
+                sector=e["sector"],
+                biome=e["sector"],
+                chars=dict(e.get("chars") or {}),
+                o={"mode": e["mode"], "sector": e["sector"], "chars": dict(e.get("chars") or {})},
+                t0=srt.get("spec_t0", e.get("spec_t0")),
+                results=e.get("results"),
+                last_lyoko=[dict(v) for v in srt.get("last", {}).values()],
+                mon_sync=dict(srt["mon_sync"]) if srt.get("mon_sync") else None,
             )
         elif e["game"] == "uno" and srt.get("uno_pub"):
             pub = dict(srt["uno_pub"])
@@ -408,15 +465,18 @@ class GameHub:
         rt = self.rt.get(room["r"], {})
         if room["g"] == "uno" and rt.get("view"):
             d["uno"] = rt["view"]
-        if room["g"] == "race":
+        if room["g"] in ("race", "lyoko"):
             c = self.clocks.get(room["h"])
             d["clock"] = dict(synced=room["h"] == self.addr or bool(c and c.synced),
                               rtt_ms=round(c.rtt * 1e3, 1) if c and c.rtt is not None else None,
                               off_ms=round(self.host_offset(room) * 1e3, 2))
             d["P"] = rt.get("P")
-            d["finish"] = {str(k): v for k, v in rt.get("finish", {}).items()}
+            if room["g"] == "race":
+                d["finish"] = {str(k): v for k, v in rt.get("finish", {}).items()}
+            if room["g"] == "lyoko" and rt.get("mon_sync"):
+                d["mon_sync"] = dict(rt["mon_sync"])
             if room["state"] == "playing" and rt.get("state"):
-                d["mine"] = dict(rt["state"])     # our car as last posted: a reloaded page resumes it
+                d["mine"] = dict(rt["state"])     # resume own car/warrior on reload
         return d
 
     # ================================================================ API (web server / tests)
@@ -428,14 +488,11 @@ class GameHub:
             a = int(a)
             if a != self.addr and a not in inv:
                 inv.append(a)
-        if not 1 <= len(inv) <= MAX_PLAYERS - 1:
-            raise ValueError(f"invite 1 to {MAX_PLAYERS - 1} stations")
-        offline = [a for a in inv if not self._online(a)]
-        if offline:
-            raise ValueError(f"{', '.join(self._name(a) for a in offline)} is not on the air")
         o = {}
+        opts = opts or {}
+        if not isinstance(opts, dict):
+            raise ValueError("invalid options")
         if game == "race":
-            opts = opts or {}
             if "laps" in opts and opts["laps"] is not None:
                 if type(opts["laps"]) is int and opts["laps"] in RACE_LAPS:
                     o["laps"] = opts["laps"]
@@ -452,6 +509,25 @@ class GameHub:
             else:
                 b = 255
             o["biome"] = b
+        elif game == "lyoko":
+            mode = _clean_lyoko_mode(opts["mode"]) if ("mode" in opts and opts["mode"] is not None) else L.MODE_PVP
+            if mode is None:
+                raise ValueError("invalid mode")
+            sec = _clean_lyoko_sector(opts["sector"], allow_random=True) if ("sector" in opts and opts["sector"] is not None) else L.SECTOR_RANDOM
+            if sec is None:
+                raise ValueError("invalid sector")
+            hc = _clean_lyoko_char(opts["char"]) if ("char" in opts and opts["char"] is not None) else 0
+            if hc is None:
+                raise ValueError("invalid warrior")
+            o["mode"] = mode
+            o["sector"] = sec
+            o["chars"] = _default_lyoko_chars([self.addr] + inv, host_char=hc)
+        min_inv = 0 if (game == "lyoko" and o.get("mode") == L.MODE_COOP) else 1
+        if not min_inv <= len(inv) <= MAX_PLAYERS - 1:
+            raise ValueError(f"invite {min_inv} to {MAX_PLAYERS - 1} stations")
+        offline = [a for a in inv if not self._online(a)]
+        if offline:
+            raise ValueError(f"{', '.join(self._name(a) for a in offline)} is not on the air")
         rid = os.urandom(3).hex()
         room = dict(r=rid, g=game, h=self.addr, seats=[self.addr] + inv,
                     st={self.addr: "joined", **{a: "invited" for a in inv}}, o=o, state="lobby",
@@ -499,6 +575,70 @@ class GameHub:
                     if b is None:
                         raise ValueError("invalid biome")
                     room["o"]["biome"] = b
+            elif room["g"] == "lyoko":
+                self._apply_lyoko_opts(room, opts)
+        self._send_lobby(room)
+        self._publish()
+
+    @staticmethod
+    def _apply_lyoko_opts(room: dict, opts: dict):
+        if "mode" in opts and opts["mode"] is not None:
+            m = _clean_lyoko_mode(opts["mode"])
+            if m is None:
+                raise ValueError("invalid mode")
+            room["o"]["mode"] = m
+        if "sector" in opts and opts["sector"] is not None:
+            s = _clean_lyoko_sector(opts["sector"], allow_random=True)
+            if s is None:
+                raise ValueError("invalid sector")
+            room["o"]["sector"] = s
+        if "char" in opts and opts["char"] is not None:
+            c = _clean_lyoko_char(opts["char"])
+            if c is None:
+                raise ValueError("invalid warrior")
+            room["o"].setdefault("chars", {})[str(room["h"])] = c
+
+    def set_char(self, rid: str, char_id: int):
+        """Local seated station chooses a Lyoko Warrior (0..4) before starting/rematching."""
+        cid = _clean_lyoko_char(char_id)
+        if cid is None:
+            raise ValueError("invalid warrior")
+        notify_host = None
+        lobby_room = None
+        with self.lock:
+            room = self.rooms.get(rid)
+            if (not room or room["g"] != "lyoko"
+                    or room["state"] not in ("lobby", "over", "invited")
+                    or self.addr not in (room.get("seats") or [])
+                    or room["st"].get(self.addr) not in ("joined", "invited")):
+                self.stats["lyoko_spectator_rejected"] += 1
+                raise ValueError("you are not seated in this Code Lyoko lobby")
+            room["o"].setdefault("chars", {})[str(self.addr)] = cid
+            if room["h"] == self.addr:
+                lobby_room = room
+            else:
+                notify_host = room["h"]
+        if lobby_room is not None:
+            self._send_lobby(lobby_room)
+        elif notify_host is not None:
+            self._send(notify_host, dict(t="lchar", r=rid, c=cid))
+        self._publish()
+
+    def _on_lchar(self, src: int, o: dict):
+        rid = o["r"]
+        cid = _clean_lyoko_char(o.get("c"))
+        if cid is None:
+            self.stats["gc_bad_lchar"] += 1
+            return
+        with self.lock:
+            room = self.rooms.get(rid)
+            if (not room or room["g"] != "lyoko" or room["h"] != self.addr
+                    or room["state"] not in ("lobby", "over")
+                    or src not in (room.get("seats") or [])
+                    or room["st"].get(src) not in ("joined", "invited")):
+                self.stats["lyoko_spectator_rejected"] += 1
+                return
+            room["o"].setdefault("chars", {})[str(src)] = cid
         self._send_lobby(room)
         self._publish()
 
@@ -523,10 +663,13 @@ class GameHub:
                         if b is None:
                             raise ValueError("invalid biome")
                         room["o"]["biome"] = b
+                elif room["g"] == "lyoko":
+                    self._apply_lyoko_opts(room, opts)
             players = [a for a in room["seats"] if room["st"].get(a) == "joined" and self._online(a)]
-            if len(players) < 2:
+            min_players = 1 if (room["g"] == "lyoko" and room["o"].get("mode") == L.MODE_COOP) else 2
+            if len(players) < min_players:
                 raise ValueError("nobody has joined yet")
-            if room["g"] == "race":
+            if room["g"] in ("race", "lyoko"):
                 unsynced = [a for a in players if not room["sync"].get(a)]
                 if unsynced:
                     raise ValueError(f"waiting for clock sync: {', '.join(self._name(a) for a in unsynced)}")
@@ -538,12 +681,27 @@ class GameHub:
             if room["g"] == "race":
                 room["o"].setdefault("biome", 255)
                 biome = _resolve_biome(seed, room["o"].get("biome"))
+            elif room["g"] == "lyoko":
+                room["o"].setdefault("mode", L.MODE_PVP)
+                room["o"].setdefault("sector", L.SECTOR_RANDOM)
+                chars = room["o"].setdefault("chars", {})
+                for idx, a in enumerate(players):
+                    if str(a) not in chars:
+                        chars[str(a)] = idx % len(L.CHARS)
+                biome = L.resolve_sector(room["o"].get("sector"), seed)
             else:
                 biome = None
             room.update(state="playing", players=players, seed=seed, biome=biome, results=None,
                         n=room.get("n", 0) + 1)
-            room["t0"] = self.mono() + RACE_COUNTDOWN if room["g"] == "race" else None
-            room["s0"] = self.rnow() if room["g"] == "race" else None
+            if room["g"] == "race":
+                room["t0"] = self.mono() + RACE_COUNTDOWN
+                room["s0"] = self.rnow()
+            elif room["g"] == "lyoko":
+                room["t0"] = self.mono() + LYOKO_COUNTDOWN
+                room["s0"] = self.rnow()
+            else:
+                room["t0"] = None
+                room["s0"] = None
             msg = dict(t="start", r=rid, g=room["g"], seed=room["seed"], biome=room["biome"],
                        p=players, t0=room["t0"], s0=room["s0"], o=room["o"], n=room["n"])
         for a in dropped:
@@ -645,12 +803,16 @@ class GameHub:
                 self.stats["pongs_rx"] += 1
         elif k == R.KIND_STATE:
             self._on_race_state(src, payload, frame)
+        elif k == L.KIND_STATE:
+            self._on_lyoko_state(src, payload, frame)
+        elif k == L.KIND_MON_SYNC:
+            self._on_lyoko_mon_sync(src, payload)
 
     # ================================================================ hub thread
     def _poll_interval(self) -> float:
-        """How long the hub thread may sleep: messages wake it at once; race slots need it
+        """How long the hub thread may sleep: messages wake it at once; real-time games need it
         every 2 ms on a real-time radio (5 ms when the radio starts bursts on exact samples)."""
-        racing = any(r["g"] == "race" and r["state"] == "playing" for r in list(self.rooms.values()))
+        racing = any(r["g"] in ("race", "lyoko") and r["state"] == "playing" for r in list(self.rooms.values()))
         if not racing or self.tdcdma:
             return 0.02
         return 0.005 if getattr(self.node.radio, "timed_tx", False) else 0.002
@@ -683,7 +845,7 @@ class GameHub:
             return
         if "room_id" in o and "r" not in o:
             o["r"] = o["room_id"]
-        if "o" in o:                                   # room options: only the race's laps & biome
+        if "o" in o:                                   # room options: race (laps, biome) + lyoko (mode, sector, chars)
             x = o["o"] if isinstance(o["o"], dict) else {}
             clean_o = {}
             if type(x.get("laps")) is int and x["laps"] in RACE_LAPS:
@@ -691,6 +853,15 @@ class GameHub:
             b_opt = _clean_biome(x.get("biome"), allow_random=True)
             if b_opt is not None:
                 clean_o["biome"] = b_opt
+            m_opt = _clean_lyoko_mode(x.get("mode"))
+            if m_opt is not None:
+                clean_o["mode"] = m_opt
+            s_opt = _clean_lyoko_sector(x.get("sector"), allow_random=True)
+            if s_opt is not None:
+                clean_o["sector"] = s_opt
+            c_opt = _clean_lyoko_chars(x.get("chars"))
+            if c_opt is not None:
+                clean_o["chars"] = c_opt
             o["o"] = clean_o
         if "biome" in o:
             b_top = _clean_biome(o["biome"], allow_random=False)
@@ -700,7 +871,8 @@ class GameHub:
                 o["biome"] = b_top
         t = o.get("t")
         if t in ("inv", "ans", "lobby", "sync", "start", "leave", "close", "note",
-                 "rejoin", "host", "ui", "uv", "ue", "rf", "rr", "live", "spectate_req", "uno_pub") and "r" not in o:
+                 "rejoin", "host", "ui", "uv", "ue", "rf", "rr", "lchar", "lr",
+                 "live", "spectate_req", "uno_pub") and "r" not in o:
             self.stats["gc_bad_room_id"] += 1
             return
         fn = getattr(self, "_on_" + str(t), None)
@@ -713,6 +885,7 @@ class GameHub:
     def _tick(self):
         now = self.mono()
         self._race_slots(now)
+        self._lyoko_slots(now)
         if now - self._t_slow >= 0.1:
             self._t_slow = now
             self._pings_due(now)
@@ -800,8 +973,11 @@ class GameHub:
                 return
             new_o = o.get("o") or room["o"]
             biome = _clean_biome(o.get("biome"), allow_random=False)
-            if biome is None and room["g"] == "race" and o.get("seed") is not None:
-                biome = _resolve_biome(o["seed"], new_o.get("biome"))
+            if biome is None and o.get("seed") is not None:
+                if room["g"] == "race":
+                    biome = _resolve_biome(o["seed"], new_o.get("biome"))
+                elif room["g"] == "lyoko":
+                    biome = L.resolve_sector(new_o.get("sector"), o["seed"])
             room.update(state="playing", players=[int(a) for a in o["p"]], seed=o["seed"], biome=biome,
                         t0=o.get("t0"), s0=o.get("s0"), o=new_o, results=None, n=o.get("n", 1))
             room["st"][self.addr] = "joined"
@@ -1030,8 +1206,11 @@ class GameHub:
                 self._set_host(room, src, hv)
                 new_o = o.get("o") or room["o"]
                 biome = _clean_biome(o.get("biome"), allow_random=False)
-                if biome is None and room["g"] == "race" and o.get("seed") is not None:
-                    biome = _resolve_biome(o["seed"], new_o.get("biome"))
+                if biome is None and o.get("seed") is not None:
+                    if room["g"] == "race":
+                        biome = _resolve_biome(o["seed"], new_o.get("biome"))
+                    elif room["g"] == "lyoko":
+                        biome = L.resolve_sector(new_o.get("sector"), o["seed"])
                 room.update(state=o.get("state") or "playing", players=[int(a) for a in o["p"]],
                             seed=o.get("seed"), biome=biome, t0=o.get("t0"), s0=o.get("s0"),
                             o=new_o, n=o.get("n", 1), results=o.get("results"))
@@ -1161,6 +1340,8 @@ class GameHub:
                 rt["uno"] = Uno(len(room["players"]), room["seed"], dealer=random.randrange(len(room["players"])))
                 rt.update(ver=0, sent_upto={}, pending={}, deadline=None, turn_key=None)
                 self._uno_push(rid)
+        elif room["g"] == "lyoko":
+            self._lyoko_begin(rid)
         else:
             self._race_begin(rid)
 
@@ -1469,7 +1650,7 @@ class GameHub:
                 self._record_finish(rid, o["s"], o["ft"])
 
     def _slot_datagrams(self):
-        """TD-CDMA slot source: the newest state of our car (with its events) for each race we drive in,
+        """TD-CDMA slot source: the newest state (with its events) for each real-time game we play in,
         asked for each time one of our slots is built (link-layer thread: no hub lock here).  The
         events' repeat counts and the sequence number advance only if the packet goes out (commit)."""
         out = []
@@ -1477,36 +1658,83 @@ class GameHub:
         lead_s = self._slot_lead()
         for rid, rt in list(self.rt.items()):
             room = self.rooms.get(rid)
-            if not room or room["g"] != "race" or rt.get("seat") is None or "plock" not in rt:
+            if not room or rt.get("seat") is None or "plock" not in rt:
+                continue
+            gtype = room["g"]
+            if gtype not in ("race", "lyoko"):
                 continue
             clock = (self.host_now(rid) - room["t0"]) if "t0" in room else None   # (before the plock)
             if room["state"] != "playing" and not (room["state"] == "over" and rt.get("over_at")
                                                    and now - rt["over_at"] < 2.0):
                 continue
+            if gtype == "race":
+                with rt["plock"]:
+                    st = rt["state"]
+                    if st is None or now - rt["state_at"] > 1.5:
+                        continue                             # browser not posting (tab closed?)
+                    items = list(rt["events"])[:R.MAX_EVENTS]
+                    seq = (rt["seq"] + 1) & 0xFF
+                    lat = None
+                    if lead_s is not None and clock is not None and _is_num(st.get("t")):
+                        lat = (max(0.0, clock * 1000.0 - st["t"]), lead_s * 1000.0)
+                    pkt = R.pack_state(bytes.fromhex(rid), rt["seat"], seq, st, [it[0] for it in items], lat)
+
+                def commit(rt=rt, items=items, seq=seq, lat=lat):
+                    with rt["plock"]:
+                        for it in items:
+                            it[1] -= 1
+                        rt["events"] = collections.deque(it for it in rt["events"] if it[1] > 0)
+                        rt["seq"] = seq
+                    rt["tx"] = rt.get("tx", 0) + 1
+                    rt["P"] = self.node.mac.tdma.cycle_s or rt.get("P")
+                    self.stats["race_tx"] += 1
+                    if lat is not None:
+                        rt.setdefault("txlat", collections.deque(maxlen=2000)).append(
+                            (self.mono(), lat[0] / 1e3, lat[1] / 1e3))
+                out.append((BROADCAST_ADDR, self.node.crypto.seal(pkt, self.addr, BROADCAST_ADDR), commit))
+                continue
+
+            # Code Lyoko TD-CDMA slot builder (~34B player state + <= 1 Hz Co-op monster reconciliation)
+            mon_pkt = None
+            mon_now = now
             with rt["plock"]:
                 st = rt["state"]
-                if st is None or now - rt["state_at"] > 1.5:
-                    continue                             # browser not posting (tab closed?)
-                items = list(rt["events"])[:R.MAX_EVENTS]
-                seq = (rt["seq"] + 1) & 0xFF
-                lat = None
-                if lead_s is not None and clock is not None and _is_num(st.get("t")):
-                    lat = (max(0.0, clock * 1000.0 - st["t"]), lead_s * 1000.0)
-                pkt = R.pack_state(bytes.fromhex(rid), rt["seat"], seq, st, [it[0] for it in items], lat)
+                items = list(rt["events"])[:L.MAX_EVENTS]
+                has_fresh = st is not None and now - rt["state_at"] <= 1.5
+                seq = (rt["seq"] + 1) & 0xFFFF
+                pkt = None
+                if has_fresh:
+                    t_ms = int(st.get("t", int((clock or 0.0) * 1000.0)))
+                    pkt = L.pack_state(bytes.fromhex(rid), rt["seat"], seq, t_ms, st, [it[0] for it in items])
+                ms = rt.get("mon_sync")
+                if (ms is not None and room["h"] == self.addr
+                        and room["o"].get("mode") == L.MODE_COOP
+                        and (now - rt.get("last_mon_tx", 0.0) >= 1.0
+                             or (rt.get("mon_force") and now - rt.get("last_mon_tx", 0.0) >= 0.35))):
+                    mon_pkt = L.pack_mon_sync(
+                        bytes.fromhex(rid), ms["wave"], ms["tower_pct"], ms["flags"],
+                        ms["team_score"], ms["t"], ms["mons"],
+                    )
 
-            def commit(rt=rt, items=items, seq=seq, lat=lat):
-                with rt["plock"]:
-                    for it in items:
-                        it[1] -= 1
-                    rt["events"] = collections.deque(it for it in rt["events"] if it[1] > 0)
-                    rt["seq"] = seq
-                rt["tx"] = rt.get("tx", 0) + 1
-                rt["P"] = self.node.mac.tdma.cycle_s or rt.get("P")
-                self.stats["race_tx"] += 1
-                if lat is not None:
-                    rt.setdefault("txlat", collections.deque(maxlen=2000)).append(
-                        (self.mono(), lat[0] / 1e3, lat[1] / 1e3))
-            out.append((BROADCAST_ADDR, self.node.crypto.seal(pkt, self.addr, BROADCAST_ADDR), commit))
+            if pkt is not None:
+                def commit_lyoko(rt=rt, items=items, seq=seq):
+                    with rt["plock"]:
+                        for it in items:
+                            it[1] -= 1
+                        rt["events"] = collections.deque(it for it in rt["events"] if it[1] > 0)
+                        rt["seq"] = seq
+                    rt["tx"] = rt.get("tx", 0) + 1
+                    rt["P"] = self.node.mac.tdma.cycle_s or rt.get("P")
+                    self.stats["lyoko_tx"] += 1
+                out.append((BROADCAST_ADDR, self.node.crypto.seal(pkt, self.addr, BROADCAST_ADDR), commit_lyoko))
+
+            if mon_pkt is not None:
+                def commit_mon(rt=rt, mon_now=mon_now):
+                    with rt["plock"]:
+                        rt["last_mon_tx"] = mon_now
+                        rt["mon_force"] = False
+                    self.stats["lyoko_mon_tx"] += 1
+                out.append((BROADCAST_ADDR, self.node.crypto.seal(mon_pkt, self.addr, BROADCAST_ADDR), commit_mon))
         return out
 
     def _slot_lead(self) -> float | None:
@@ -1803,6 +2031,387 @@ class GameHub:
                 res["tx_lat"]["win"] = _tx_split([x for x in txl if x[0] >= t_min])
             return res
 
+    # ================================================================ Code Lyoko 3D
+    def _lyoko_begin(self, rid: str):
+        room = self.rooms[rid]
+        rt = self.rt[rid]
+        n = max(1, len(room["players"]))
+        me = room["players"].index(self.addr) if self.addr in room["players"] else None
+        enc = 29 if self.node.crypto.enabled else 1
+        air = self.node.mac.datagram_airtime(L.HEAD.size + L.EVENT.size + enc)
+        rt.clear()
+        P = (self.node.mac.tdma.cycle_s or 0.1) if self.tdcdma else L.slot_period(self.node)
+        rt.update(
+            seat=me, n=n, P=P, air=air, seq=0, state=None, state_at=0.0, plock=threading.Lock(),
+            events=collections.deque(), next_slot=None, seen={}, last={},
+            mon_sync=None, mon_at=0.0, last_mon_tx=0.0, mon_force=False, mon_last_wave=None,
+            tx=0, skipped=0, over_at=None,
+            rx=collections.defaultdict(lambda: dict(n=0, first=None, last=None, seqs=0, lost=0, lastseq=None)),
+        )
+
+    def _clean_lyoko_finish(self, room: dict, fin: dict) -> dict | None:
+        if not isinstance(fin, dict):
+            return None
+        winner = _clean_label(fin.get("winner") or "", 32)
+        reason = _clean_label(fin.get("reason") or "", 48)
+        wave = fin.get("wave", 1)
+        wave = int(wave) if type(wave) is int and 1 <= wave <= 15 else 1
+        raw_res = fin.get("res")
+        clean_res = []
+        if isinstance(raw_res, list):
+            for r in raw_res[:MAX_PLAYERS]:
+                if not isinstance(r, dict):
+                    continue
+                s = r.get("s")
+                a = r.get("a")
+                if type(s) is not int or not (0 <= s < MAX_PLAYERS) or not _valid_addr(a):
+                    continue
+                sc = r.get("score", 0)
+                kl = r.get("kills", 0)
+                dt = r.get("deaths", 0)
+                ch = r.get("char_id", 0)
+                clean_res.append(dict(
+                    s=s, a=a, name=_clean_label(r.get("name")) or self._name(a),
+                    char_id=ch if (type(ch) is int and ch in LYOKO_CHARS) else 0,
+                    score=max(0, min(65535, int(sc))) if isinstance(sc, (int, float)) and not isinstance(sc, bool) else 0,
+                    kills=max(0, min(255, int(kl))) if isinstance(kl, (int, float)) and not isinstance(kl, bool) else 0,
+                    deaths=max(0, min(255, int(dt))) if isinstance(dt, (int, float)) and not isinstance(dt, bool) else 0,
+                    gone=bool(r.get("gone")),
+                ))
+        return dict(winner=winner, reason=reason, wave=wave, res=clean_res)
+
+    def lyoko_post(self, rid: str, state: dict, events=(), mon_sync=None, finish=None) -> bool:
+        """Store latest local 3D Warrior state/events (and optional Co-op monster sync or host finish)."""
+        fin_out = None
+        with self.lock:
+            room = self.rooms.get(rid)
+            rt = self.rt.get(rid)
+            if (not room or room["g"] != "lyoko" or room["state"] not in ("playing", "over")
+                    or rt is None or rt.get("seat") is None
+                    or self.addr not in (room.get("players") or [])
+                    or room["st"].get(self.addr) not in ("joined", "away")):
+                self.stats["lyoko_spectator_rejected"] += 1
+                return False
+            st = {}
+            if isinstance(state, dict):
+                for k in L.FIELDS + ("t",):
+                    v = state.get(k)
+                    if _is_num(v):
+                        st[k] = float(v) if k in ("x", "y", "z", "vx", "vy", "vz", "yaw", "pitch") else int(v)
+            evs = []
+            for e in (events or ()):
+                if not isinstance(e, dict) or e.get("k") not in L.EV_CODES:
+                    continue
+                seq_v = e.get("seq")
+                if type(seq_v) is not int or not (0 <= seq_v <= 255):
+                    continue
+                if not all(_is_num(e.get(f, 0.0)) for f in ("a", "b", "c")):
+                    continue
+                ev_clean = dict(
+                    seq=seq_v,
+                    k=e["k"],
+                    a=float(e.get("a", 0.0)),
+                    b=float(e.get("b", 0.0)),
+                    c=float(e.get("c", 0.0)),
+                    by=max(0, min(255, int(e.get("by", rt["seat"])))) if isinstance(e.get("by", rt["seat"]), int) else rt["seat"],
+                    tgt=max(0, min(255, int(e.get("tgt", 255)))) if isinstance(e.get("tgt", 255), int) else 255,
+                    v1=max(0, min(255, int(e.get("v1", 0)))) if isinstance(e.get("v1", 0), int) else 0,
+                    v2=max(0, min(255, int(e.get("v2", 0)))) if isinstance(e.get("v2", 0), int) else 0,
+                )
+                evs.append(ev_clean)
+
+            clean_ms = None
+            if (isinstance(mon_sync, dict) and room["h"] == self.addr
+                    and room["o"].get("mode") == L.MODE_COOP):
+                wave = mon_sync.get("wave", 1)
+                tpct = mon_sync.get("tower_pct", 100)
+                fl = mon_sync.get("flags", 0)
+                tsc = mon_sync.get("team_score", 0)
+                tms = mon_sync.get("t", 0)
+                mons_raw = mon_sync.get("mons") or ()
+                if (type(wave) is int and 1 <= wave <= 15
+                        and isinstance(tpct, (int, float)) and not isinstance(tpct, bool)
+                        and type(fl) is int and 0 <= fl <= 255
+                        and isinstance(tsc, (int, float)) and not isinstance(tsc, bool)
+                        and isinstance(tms, (int, float)) and not isinstance(tms, bool)
+                        and isinstance(mons_raw, (list, tuple))):
+                    mons = []
+                    for m in mons_raw[:L.MAX_MONS]:
+                        if not isinstance(m, dict):
+                            continue
+                        mid, mt, mhp = m.get("id"), m.get("type"), m.get("hp")
+                        if (type(mid) is int and 0 <= mid <= 255
+                                and type(mt) is int and 0 <= mt < len(L.MONSTERS)
+                                and isinstance(mhp, (int, float)) and not isinstance(mhp, bool)
+                                and all(_is_num(m.get(axis, 0.0)) for axis in ("x", "y", "z"))):
+                            mons.append(dict(
+                                id=mid, type=mt,
+                                x=round(float(m.get("x", 0.0)), 2),
+                                y=round(float(m.get("y", 0.0)), 2),
+                                z=round(float(m.get("z", 0.0)), 2),
+                                hp=max(0, min(255, int(mhp))),
+                            ))
+                    clean_ms = dict(
+                        wave=wave,
+                        tower_pct=max(0, min(100, int(tpct))),
+                        flags=fl,
+                        team_score=max(0, min(65535, int(tsc))),
+                        t=int(tms),
+                        mons=mons,
+                    )
+
+            with rt["plock"]:
+                if all(k in st for k in ("x", "y", "z")):
+                    rt["state"] = st
+                    rt["state_at"] = self.mono()
+                for ev_c in evs:
+                    rt["events"].append([ev_c, L.REPEATS + 1])
+                if clean_ms is not None:
+                    prev_w = rt.get("mon_last_wave")
+                    prev_fl = (rt.get("mon_sync") or {}).get("flags")
+                    if prev_w != clean_ms["wave"] or prev_fl != clean_ms["flags"]:
+                        rt["mon_force"] = True
+                    rt["mon_last_wave"] = clean_ms["wave"]
+                    rt["mon_sync"] = clean_ms
+                    rt["mon_at"] = self.mono()
+            if finish is not None and room["h"] == self.addr and room["state"] == "playing":
+                fin_out = self._clean_lyoko_finish(room, finish)
+        if fin_out is not None:
+            self._lyoko_finish(rid, fin_out)
+        return True
+
+    def _lyoko_finish(self, rid: str, fin: dict):
+        with self.lock:
+            room = self.rooms.get(rid)
+            rt = self.rt.get(rid)
+            if not room or room["g"] != "lyoko" or room["state"] != "playing" or rt is None:
+                return
+            room["results"] = fin
+            room["state"] = "over"
+            rt["over_at"] = self.mono()
+            players = [a for a in room["players"] if a != self.addr and room["st"].get(a) == "joined"]
+        for a in players:
+            self._send(a, dict(t="lr", r=rid, res=fin))
+        self._emit("lyokoover", dict(r=rid, res=fin))
+        self._broadcast_live(rid)
+        self._publish()
+
+    def _on_lr(self, src, o):
+        rid = o["r"]
+        with self.lock:
+            room = self.rooms.get(rid)
+            if not room or room["g"] != "lyoko" or room["h"] != src:
+                return
+            fin = self._clean_lyoko_finish(room, o.get("res"))
+            if fin is None:
+                return
+            room["results"] = fin
+            room["state"] = "over"
+            if rid in self.rt:
+                self.rt[rid]["over_at"] = self.mono()
+        self._emit("lyokoover", dict(r=rid, res=fin))
+        self._publish()
+
+    def _lyoko_slots(self, now: float):
+        if self.tdcdma:
+            return
+        radio = self.node.radio
+        timed = getattr(radio, "timed_tx", False)
+        for rid, rt in list(self.rt.items()):
+            if rt.get("seat") is None or "P" not in rt:
+                continue
+            room = self.rooms.get(rid)
+            if not room or room["g"] != "lyoko" or room.get("s0") is None:
+                continue
+            if room["state"] != "playing" and not (room["state"] == "over" and rt.get("over_at")
+                                                   and now - rt["over_at"] < 2.0):
+                continue
+            P, n, k = rt["P"], max(1, rt["n"]), rt["seat"]
+            lead = min(0.02, 0.3 * P) if timed else 0.0
+            roff = self.host_radio_offset(room)
+            rnow = self.rnow()
+            hnow = rnow + roff
+            epoch = room["s0"] + k * P / n
+            if rt["next_slot"] is None:
+                rt["next_slot"] = epoch + math.ceil((hnow + lead - epoch) / P) * P
+            if hnow < rt["next_slot"] - lead:
+                continue
+            slot = rt["next_slot"]
+            rt["next_slot"] += P
+            late = hnow - slot
+            tol = max(0.0, P / n - rt["air"] - 0.003)
+            if late > tol:
+                missed = math.floor(late / P) + 1
+                rt["next_slot"] = slot + missed * P
+                if rt["next_slot"] - lead <= hnow:
+                    rt["next_slot"] += P
+                rt["skipped"] += missed
+                continue
+            if not timed and radio.tx_backlog(BROADCAST_CODE) > 0.5 * P / n:
+                rt["skipped"] += 1
+                continue
+            clock = (self.host_now(rid) - room["t0"]) if "t0" in room else 0.0
+            pkt = None
+            mon_pkt = None
+            with rt["plock"]:
+                st = rt["state"]
+                if st is not None and now - rt["state_at"] <= 1.5:
+                    evs, keep = [], collections.deque()
+                    for item in rt["events"]:
+                        if len(evs) < L.MAX_EVENTS:
+                            evs.append(item[0])
+                            item[1] -= 1
+                        if item[1] > 0:
+                            keep.append(item)
+                    rt["events"] = keep
+                    rt["seq"] = (rt["seq"] + 1) & 0xFFFF
+                    t_ms = int(st.get("t", int(clock * 1000.0)))
+                    pkt = L.pack_state(bytes.fromhex(rid), k, rt["seq"], t_ms, st, evs)
+                ms = rt.get("mon_sync")
+                if (ms is not None and room["h"] == self.addr
+                        and room["o"].get("mode") == L.MODE_COOP
+                        and (now - rt.get("last_mon_tx", 0.0) >= 1.0
+                             or (rt.get("mon_force") and now - rt.get("last_mon_tx", 0.0) >= 0.35))):
+                    mon_pkt = L.pack_mon_sync(
+                        bytes.fromhex(rid), ms["wave"], ms["tower_pct"], ms["flags"],
+                        ms["team_score"], ms["t"], ms["mons"],
+                    )
+                    rt["last_mon_tx"] = now
+                    rt["mon_force"] = False
+            if pkt is not None:
+                done = self._dgram(BROADCAST_ADDR, pkt, urgent=False, at=(slot - roff) if timed else None,
+                                   latest=(slot - roff + tol) if timed else None)
+                if done is not None:
+                    rt["tx"] += 1
+                    self.stats["lyoko_tx"] += 1
+                else:
+                    rt["skipped"] += 1
+            if mon_pkt is not None:
+                self._dgram(BROADCAST_ADDR, mon_pkt, urgent=False)
+                self.stats["lyoko_mon_tx"] += 1
+
+    def _on_lyoko_state(self, src: int, payload: bytes, frame=None):
+        p = L.unpack_state(payload)
+        if p is None:
+            self.stats["lyoko_bad_dgram"] += 1
+            return
+        rid = p["room"].hex()
+        emit_msg = None
+        now_m = self.mono()
+        with self.lock:
+            room = self.rooms.get(rid)
+            rt = self.rt.get(rid)
+            if room and room["g"] == "lyoko" and rt is not None and "seen" in rt and room["state"] in ("playing", "over"):
+                seat = p["seat"]
+                if seat >= len(room["players"]) or room["players"][seat] != src:
+                    self.stats["lyoko_spectator_rejected"] += 1
+                    return
+                st = rt["rx"][seat]
+                st["n"] += 1
+                if st["first"] is None:
+                    st["first"] = now_m
+                st["last"] = now_m
+                if st["lastseq"] is not None:
+                    gap = (p["seq"] - st["lastseq"]) & 0xFFFF
+                    if 0 < gap < 32768:
+                        st["seqs"] += gap
+                        st["lost"] += gap - 1
+                st["lastseq"] = p["seq"]
+                seen = rt["seen"].setdefault(seat, {})
+                fresh = []
+                for e in p["events"]:
+                    ekey = (e["k"], e["seq"])
+                    ts = seen.get(ekey)
+                    if ts is not None and now_m - ts < 15.0:
+                        self.stats["lyoko_ev_dups"] += 1
+                        continue
+                    seen[ekey] = now_m
+                    fresh.append(e)
+                    self.stats["lyoko_ev_rx"] += 1
+                if len(seen) > 128:
+                    cut = now_m - 20.0
+                    for kk in [k for k, v in seen.items() if v < cut]:
+                        seen.pop(kk, None)
+                out = dict(r=rid, s=seat, t=p["t"], seq=p["seq"], state=p["state"], ev=fresh)
+                rt["last"][seat] = out
+                emit_msg = out
+            else:
+                live = self.live.get(rid)
+                if not live or live["game"] != "lyoko" or self._is_active_player(rid):
+                    self.stats["lyoko_spectator_rejected"] += 1
+                    return
+                seat = p["seat"]
+                if seat >= len(live["players"]) or live["players"][seat]["id"] != src:
+                    self.stats["lyoko_spectator_rejected"] += 1
+                    return
+                live["last_heard"] = now_m
+                srt = self.spec_rt.setdefault(rid, {})
+                if "seen" not in srt:
+                    srt.update(seen={}, last={}, t0_samples=collections.deque(maxlen=24),
+                               spec_t0=live.get("spec_t0", now_m))
+                est_t0 = now_m - p["t"] / 1000.0 - 0.02
+                srt["t0_samples"].append((now_m, est_t0))
+                while len(srt["t0_samples"]) > 1 and now_m - srt["t0_samples"][0][0] > 15.0:
+                    srt["t0_samples"].popleft()
+                srt["spec_t0"] = min(c for _, c in srt["t0_samples"])
+                live["spec_t0"] = srt["spec_t0"]
+                seen = srt["seen"].setdefault(seat, {})
+                fresh = []
+                for e in p["events"]:
+                    ekey = (e["k"], e["seq"])
+                    ts = seen.get(ekey)
+                    if ts is not None and now_m - ts < 15.0:
+                        self.stats["lyoko_ev_dups"] += 1
+                        continue
+                    seen[ekey] = now_m
+                    fresh.append(e)
+                    self.stats["lyoko_ev_rx"] += 1
+                out = dict(r=rid, s=seat, t=p["t"], seq=p["seq"], state=p["state"], ev=fresh)
+                srt["last"][seat] = out
+                if self.spectating == rid:
+                    emit_msg = out
+        if emit_msg is not None:
+            self._emit("lyoko", emit_msg)
+
+    def _on_lyoko_mon_sync(self, src: int, payload: bytes):
+        um = L.unpack_mon_sync(payload)
+        if um is None:
+            self.stats["lyoko_bad_dgram"] += 1
+            return
+        rid = um["room"].hex()
+        emit_msg = None
+        now_m = self.mono()
+        msg_body = {k: v for k, v in um.items() if k != "room"}
+        with self.lock:
+            room = self.rooms.get(rid)
+            rt = self.rt.get(rid)
+            if (room and room["g"] == "lyoko" and rt is not None
+                    and room["h"] == src and src != self.addr
+                    and room["o"].get("mode") == L.MODE_COOP
+                    and room["state"] in ("playing", "over")):
+                prev = rt.get("mon_sync")
+                if prev and int(prev.get("t", -1)) > int(um["t"]) and prev.get("wave", 1) == um["wave"]:
+                    return
+                rt["mon_sync"] = msg_body
+                rt["mon_at"] = now_m
+                emit_msg = dict(r=rid, **msg_body)
+            else:
+                live = self.live.get(rid)
+                if (not live or live["game"] != "lyoko" or live["host"] != src
+                        or self._is_active_player(rid) or live.get("mode") != L.MODE_COOP):
+                    self.stats["lyoko_spectator_rejected"] += 1
+                    return
+                live["last_heard"] = now_m
+                srt = self.spec_rt.setdefault(rid, {})
+                prev = srt.get("mon_sync")
+                if prev and int(prev.get("t", -1)) > int(um["t"]) and prev.get("wave", 1) == um["wave"]:
+                    return
+                srt["mon_sync"] = msg_body
+                if self.spectating == rid:
+                    emit_msg = dict(r=rid, **msg_body)
+        if emit_msg is not None:
+            self._emit("lyokomon", emit_msg)
+
     # ================================================================ live discovery & spectators
     def _live_msg(self, room: dict, state_override: str | None = None) -> dict:
         rid = room["r"]
@@ -1827,17 +2436,22 @@ class GameHub:
             state=state,
             n=int(room.get("n", 1)),
         )
-        if room["g"] == "race" and state != "ended":
+        if room["g"] in ("race", "lyoko") and state != "ended":
             hnow = self.host_now(rid)
             t0 = room.get("t0")
             tg_now = hnow - (t0 if t0 is not None else hnow)
             msg.update(
                 seed=int(room["seed"]),
                 biome=int(room["biome"]),
-                laps=int(room["o"].get("laps", 3)),
                 start_time=round(time.time() - tg_now, 3),
                 elapsed=round(tg_now, 3),
             )
+            if room["g"] == "race":
+                msg["laps"] = int(room["o"].get("laps", 3))
+            else:
+                msg["mode"] = int(room["o"].get("mode", L.MODE_PVP))
+                msg["sector"] = int(room["biome"])
+                msg["chars"] = {str(k): int(v) for k, v in (room["o"].get("chars") or {}).items()}
             if room.get("results"):
                 msg["results"] = room["results"]
         return msg
@@ -1926,7 +2540,8 @@ class GameHub:
                 self._publish()
             return
         raw_players = o.get("players")
-        if not isinstance(raw_players, list) or not (2 <= len(raw_players) <= MAX_PLAYERS):
+        min_players = 1 if (game == "lyoko" and o.get("mode") == L.MODE_COOP) else 2
+        if not isinstance(raw_players, list) or not (min_players <= len(raw_players) <= MAX_PLAYERS):
             self.stats["gc_bad_live"] += 1
             return
         players, seen_ids = [], set()
@@ -1986,8 +2601,39 @@ class GameHub:
                     ))
             now_m = self.mono()
             extra = dict(seed=seed, biome=biome, laps=laps, spec_t0=now_m - el_f - 0.05, results=clean_res)
+        elif game == "lyoko":
+            seed = o.get("seed")
+            mode = _clean_lyoko_mode(o.get("mode"))
+            sector = _clean_lyoko_sector(o.get("sector", o.get("biome")), allow_random=False)
+            chars = _clean_lyoko_chars(o.get("chars") if o.get("chars") is not None else {})
+            st_wall = o.get("start_time")
+            elapsed = o.get("elapsed")
+            if (type(seed) is not int or not (0 <= seed < (1 << 31))
+                    or mode is None or sector is None or chars is None
+                    or not _is_num(st_wall)):
+                self.stats["gc_bad_live"] += 1
+                return
+            if elapsed is not None:
+                if not _is_num(elapsed) or not (-30.0 <= float(elapsed) <= 86400.0):
+                    self.stats["gc_bad_live"] += 1
+                    return
+                el_f = float(elapsed)
+            else:
+                el_f = max(-30.0, min(86400.0, time.time() - float(st_wall)))
+            if o.get("results") is not None:
+                if not isinstance(o["results"], dict):
+                    self.stats["gc_bad_live"] += 1
+                    return
+                clean_res = self._clean_lyoko_finish({"players": []}, o["results"])
+                if clean_res is None:
+                    self.stats["gc_bad_live"] += 1
+                    return
+            now_m = self.mono()
+            extra = dict(seed=seed, mode=mode, sector=sector, biome=sector, chars=chars,
+                         spec_t0=now_m - el_f - 0.05, results=clean_res)
         now_m = self.mono()
         emit_res = None
+        emit_over_ev = "raceover"
         with self.lock:
             if self._is_active_player(rid):
                 return
@@ -2010,23 +2656,24 @@ class GameHub:
                 last_heard=now_m, discovered=(cur.get("discovered", now_m) if cur else now_m),
             )
             entry.update(extra)
-            if game == "race" and cur and cur.get("spec_t0") is not None and prev_n == rnd_n:
+            if game in ("race", "lyoko") and cur and cur.get("spec_t0") is not None and prev_n == rnd_n:
                 entry["spec_t0"] = cur["spec_t0"]
             self.live[rid] = entry
             srt = self.spec_rt.setdefault(rid, {})
-            if game == "race" and prev_n is not None and prev_n != rnd_n:
+            if game in ("race", "lyoko") and prev_n is not None and prev_n != rnd_n:
                 srt.clear()
             if clean_res is not None and self.spectating == rid:
+                emit_over_ev = "lyokoover" if game == "lyoko" else "raceover"
                 emit_res = dict(r=rid, res=clean_res)
         if emit_res is not None:
-            self._emit("raceover", emit_res)
+            self._emit(emit_over_ev, emit_res)
         self._publish()
 
     def _on_spectate_req(self, src: int, o: dict):
         rid = o["r"]
         if src == self.addr or not _valid_addr(src):
             return
-        live_msg = pub_msg = None
+        live_msg = pub_msg = mon_pkt = None
         with self.lock:
             room = self.rooms.get(rid)
             if not room or room["h"] != self.addr or room["state"] not in ("playing", "over"):
@@ -2046,10 +2693,19 @@ class GameHub:
             live_msg = self._live_msg(room)
             if room["g"] == "uno" and self.rt.get(rid, {}).get("uno") is not None:
                 pub_msg = self._uno_pub_msg(rid)
+            elif (room["g"] == "lyoko" and room["o"].get("mode") == L.MODE_COOP
+                    and self.rt.get(rid, {}).get("mon_sync") is not None):
+                ms = self.rt[rid]["mon_sync"]
+                mon_pkt = L.pack_mon_sync(
+                    bytes.fromhex(rid), ms["wave"], ms["tower_pct"], ms["flags"],
+                    ms["team_score"], ms["t"], ms["mons"],
+                )
         if live_msg is not None:
             self._send(src, live_msg)
         if pub_msg is not None:
             self._send(src, pub_msg)
+        if mon_pkt is not None:
+            self._dgram(src, mon_pkt, urgent=True)
 
     def _on_uno_pub(self, src: int, o: dict):
         rid = o["r"]
@@ -2191,7 +2847,7 @@ class GameHub:
         hosts = {}
         with self.lock:
             for room in self.rooms.values():
-                if room["g"] != "race" or room["h"] == self.addr:
+                if room["g"] not in ("race", "lyoko") or room["h"] == self.addr:
                     continue
                 if room["state"] in ("lobby", "playing") and room["st"].get(self.addr) == "joined":
                     hosts[room["h"]] = room

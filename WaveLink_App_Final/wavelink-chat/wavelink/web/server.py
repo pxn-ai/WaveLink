@@ -13,9 +13,33 @@ import urllib.parse
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
 STATIC = os.path.join(os.path.dirname(__file__), "static")
+_STATIC_REAL = os.path.realpath(STATIC)
 MAX_UPLOAD = 70_000_000      # 64 MB files + envelope
-CTYPES = {".woff": "font/woff", ".woff2": "font/woff2", ".js": "text/javascript", ".css": "text/css",
-          ".txt": "text/plain; charset=utf-8"}
+CTYPES = {
+    ".woff": "font/woff",
+    ".woff2": "font/woff2",
+    ".js": "text/javascript",
+    ".css": "text/css",
+    ".txt": "text/plain; charset=utf-8",
+    ".glb": "model/gltf-binary",
+    ".gltf": "model/gltf+json",
+}
+
+
+def _static_path(url_path: str) -> str | None:
+    """Resolve a /static/... path safely inside STATIC (up to 4 clean path segments)."""
+    if not url_path.startswith("/static/"):
+        return None
+    rel = urllib.parse.unquote(url_path[len("/static/"):])
+    if not rel or "\\" in rel or "\x00" in rel:
+        return None
+    parts = rel.split("/")
+    if len(parts) > 4 or any(not p or p in (".", "..") for p in parts):
+        return None
+    cand = os.path.realpath(os.path.join(_STATIC_REAL, *parts))
+    if cand == _STATIC_REAL or os.path.commonpath([_STATIC_REAL, cand]) != _STATIC_REAL:
+        return None
+    return cand
 # The page runs only its own script files: text from other stations that slips into the HTML can't
 # run as script.  Files received from other stations never run as a page of ours (an .html or .svg
 # file opened in its own tab would otherwise have this station's API at its disposal).
@@ -70,7 +94,8 @@ def make_handler(node):
             for k, v in (extra or {}).items():
                 self.send_header(k, v)
             self.end_headers()
-            self.wfile.write(body)
+            if self.command != "HEAD":
+                self.wfile.write(body)
 
         def _json(self, obj, code=200):
             self._send(code, json.dumps(obj).encode(), "application/json")
@@ -106,9 +131,11 @@ def make_handler(node):
                 or "application/octet-stream"
             if path.endswith(".webm"):
                 ctype = "audio/webm"
-            # fonts and the logo don't change while a station runs
+            # fonts, logo, and local vendored Three.js libs don't change while a station runs
+            in_static_root = os.path.dirname(os.path.abspath(path)) == os.path.abspath(STATIC)
+            in_vendor = os.path.dirname(os.path.realpath(path)) == os.path.realpath(os.path.join(STATIC, "vendor"))
             extra = {"Cache-Control": "max-age=86400"} if cache or path.endswith((".woff", ".woff2")) or \
-                (path.endswith(".png") and os.path.dirname(os.path.abspath(path)) == os.path.abspath(STATIC)) else None
+                in_vendor or (path.endswith(".png") and in_static_root) else None
             extra = dict(extra or {}, **(headers or {}))
             if media:                             # (a file from another station: see MEDIA_CSP)
                 extra["Content-Security-Policy"] = MEDIA_CSP
@@ -131,7 +158,19 @@ def make_handler(node):
                 return self._send(206, data[a:b + 1], ctype, hdr)
             self._send(200, data, ctype, dict(extra or {}, **{"Accept-Ranges": "bytes"}))
 
-        # ------------------------------------------------------------ GET
+        # ------------------------------------------------------------ HEAD / GET
+        def do_HEAD(self):
+            if not self._allowed():
+                return
+            p = urllib.parse.urlparse(self.path).path
+            if p.startswith("/static/models/lyoko/"):
+                sp = _static_path(p)
+                if sp is None:
+                    return self._send(404, b"", "text/plain")
+                if not os.path.isfile(sp):
+                    return self._send(204, b"", "model/gltf-binary", {"X-Lyoko-Model": "absent"})
+            self.do_GET()
+
         def do_GET(self):
             if not self._allowed():
                 return
@@ -140,7 +179,8 @@ def make_handler(node):
             if p in ("/", "/index.html"):
                 return self._file(os.path.join(STATIC, "index.html"), headers={"Content-Security-Policy": PAGE_CSP})
             if p.startswith("/static/"):
-                return self._file(os.path.join(STATIC, os.path.basename(p)))
+                sp = _static_path(p)
+                return self._file(sp) if sp else self._err("not found", 404)
             if p.startswith("/media/"):
                 return self._file(os.path.join(node.media_dir, os.path.basename(p)), media=True)
             if p.startswith("/avatar/"):
@@ -236,6 +276,13 @@ def make_handler(node):
                     j = json.loads(body)
                     ok = node.hub.race_post(j["r"], j["s"], j.get("ev") or ())
                     return self._json({"ok": ok, "t": node.hub.host_now(j["r"])})
+                if u.path == "/api/gc/lyoko":
+                    j = json.loads(body)
+                    ok = node.hub.lyoko_post(
+                        j["r"], j.get("s") or {}, j.get("ev") or (),
+                        mon_sync=j.get("mon"), finish=j.get("fin"),
+                    )
+                    return self._json({"ok": ok, "t": node.hub.host_now(j["r"])})
                 if u.path == "/api/gc":
                     return self._json(game_action(node.hub, json.loads(body)))
                 if u.path == "/api/read":
@@ -304,6 +351,8 @@ def game_action(hub, j: dict) -> dict:
         hub.answer(rid, bool(j.get("ok")))
     elif a == "opts":
         hub.set_opts(rid, j.get("o") or {})
+    elif a == "char":
+        hub.set_char(rid, j.get("c"))
     elif a == "start":
         hub.start_game(rid, j.get("o"))
     elif a == "leave":

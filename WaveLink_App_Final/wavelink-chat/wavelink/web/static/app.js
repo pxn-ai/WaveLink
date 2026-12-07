@@ -712,6 +712,10 @@ function showDash(open) {
   NAV.mark();
   if (typeof GC !== "undefined") GC.markRadio();
   if (typeof RACE !== "undefined" && RACE.syncTouchOverlay) RACE.syncTouchOverlay();
+  if (typeof LYOKO !== "undefined") {
+    if (open && LYOKO.clearInputs) LYOKO.clearInputs();
+    if (LYOKO.syncTouchOverlay) LYOKO.syncTouchOverlay();
+  }
 }
 function renderIncoming() {
   const el = $("#pending");

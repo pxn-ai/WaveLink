@@ -1,12 +1,13 @@
 "use strict";
-/* Game center shell: the two posters, invitations and lobbies.  The games themselves live in
-   uno.js (UNO) and race.js (Slot Rush); they register in GC.mods.  Uses app.js globals
-   ($, S, api, toast, esc, hue, contactName). */
+/* Game center shell: posters, invitations, live spectators, and lobbies.  The games live in
+   uno.js (UNO), race.js (Slot Rush), and lyoko.js (Code Lyoko); they register in GC.mods.
+   Uses app.js globals ($, S, api, toast, esc, hue, contactName). */
 
 const GC = {
   snap: null, open: false, focus: null, mods: {}, laps: 3, biome: 255,
-  pick: { uno: new Set(), race: new Set() },
-  clocks: {}, anim: 0, mounted: null,
+  lyokoMode: 0, lyokoSector: 255, lyokoChar: 0,
+  pick: { uno: new Set(), race: new Set(), lyoko: new Set() },
+  clocks: {}, anim: 0, lyokoAnim: 0, mounted: null,
 };
 const GC_BIOMES = [
   [255, "Random", "Random"],
@@ -17,6 +18,28 @@ const GC_BIOMES = [
   [4, "Sunset Coast", "Sunset Coast"],
 ];
 GC.biomeName = (b) => (GC_BIOMES.find((x) => x[0] === b) || GC_BIOMES[0])[2];
+const GC_LYOKO_MODES = [
+  [0, "PvP + Tower"],
+  [1, "X.A.N.A. Co-op"],
+];
+const GC_LYOKO_SECTORS = [
+  [255, "Random", "Random"],
+  [0, "Forest", "Forest Sector"],
+  [1, "Desert", "Desert Sector"],
+  [2, "Ice", "Ice Sector"],
+  [3, "Mountain", "Mountain Sector"],
+  [4, "Sector 5", "Sector 5 (Carthage)"],
+];
+const GC_LYOKO_CHARS = [
+  [0, "Odd", "#a855f7"],
+  [1, "Aelita", "#ff5fa2"],
+  [2, "Yumi", "#f43f5e"],
+  [3, "Ulrich", "#eab308"],
+  [4, "William", "#38bdf8"],
+];
+GC.lyokoModeName = (m) => (GC_LYOKO_MODES.find((x) => x[0] === m) || GC_LYOKO_MODES[0])[1];
+GC.sectorName = (s) => (GC_LYOKO_SECTORS.find((x) => x[0] === s) || GC_LYOKO_SECTORS[0])[2];
+GC.charName = (c) => (GC_LYOKO_CHARS.find((x) => x[0] === c) || GC_LYOKO_CHARS[0])[1];
 const GC_STATUS = {
   invited: "invited", joined: "in", declined: "said no", left: "left", missed: "didn't answer", gone: "went off the air",
 };
@@ -79,7 +102,7 @@ GC.show = function (open) {
   if (typeof NAV !== "undefined") NAV.mark();
   if (!open && typeof GCCHAT !== "undefined") GCCHAT.hidePopups();
   // a running game stays mounted behind the chat (the race keeps your car where it is)
-  if (!open) { cancelAnimationFrame(GC.anim); return; }
+  if (!open) { cancelAnimationFrame(GC.anim); cancelAnimationFrame(GC.lyokoAnim); return; }
   GC.render();
 };
 
@@ -94,7 +117,7 @@ GC.render = function () {
   $("#gcBtn .dot").hidden = !invites;
   if (!GC.open || !GC.snap) return;
   const room = GC.current();
-  const inGame = room && room.me_seat !== null && (room.state === "playing" || (room.state === "over" && room.g === "race"));
+  const inGame = room && room.me_seat !== null && (room.state === "playing" || (room.state === "over" && (room.g === "race" || room.g === "lyoko")));
   if (inGame) {
     if (!GC.mods[room.g]) return;
     if (GC.mounted?.r !== room.r || GC.mounted?.spec) { GC.unmount(); GC.mounted = { r: room.r, g: room.g, spec: false }; cancelAnimationFrame(GC.anim); }
@@ -176,12 +199,20 @@ GC.renderHome = function () {
   const rooms = GC.snap.rooms;
   const dock = rooms.filter((r) => r.state !== "closed" || r.why).map((r) => {
     const host = GC.name(r, r.h), game = GC.snap.games[r.g];
-    if (r.state === "invited") return `<div class="invite"><span class="who"><b>${esc(host)}</b> invites you to ${esc(game)}
-        <small>${esc(r.seats.length)} players${r.g === "race" ? `, ${esc(r.o.laps)} laps · ${esc(GC.biomeName(r.o.biome ?? 255))}` : ""}</small></span>
+    if (r.state === "invited") {
+      const extra = r.g === "race"
+        ? `, ${esc(r.o.laps)} laps · ${esc(GC.biomeName(r.o.biome ?? 255))}`
+        : r.g === "lyoko"
+          ? ` · ${esc(GC.lyokoModeName(r.o.mode ?? 0))} · ${esc(GC.sectorName(r.o.sector ?? 255))}`
+          : "";
+      return `<div class="invite"><span class="who"><b>${esc(host)}</b> invites you to ${esc(game)}
+        <small>${esc(r.seats.length)} players${extra}</small></span>
         <button class="yes" data-act="join" data-r="${esc(r.r)}">Join</button><button class="no" data-act="decline" data-r="${esc(r.r)}">Not now</button></div>`;
+    }
     if (r.state === "closed") return `<div class="invite"><span class="who">${esc(game)}: ${esc(r.why || "room closed")}</span>
         <button class="no" data-act="dismiss" data-r="${esc(r.r)}">OK</button></div>`;
-    return `<div class="invite"><span class="who">${esc(game)} with ${esc(r.seats.filter((a) => a !== GC.me()).map((a) => GC.name(r, a)).join(", "))}
+    const others = r.seats.filter((a) => a !== GC.me()).map((a) => GC.name(r, a)).join(", ");
+    return `<div class="invite"><span class="who">${esc(game)}${others ? ` with ${esc(others)}` : " (Solo)"}
         <small>${r.state === "lobby" ? "waiting in the lobby" : "running"}</small></span>
         <button class="open" data-act="open" data-r="${esc(r.r)}">Open</button></div>`;
   }).join("");
@@ -190,13 +221,17 @@ GC.renderHome = function () {
     const names = (r.player_list || []).map((p) => p.name).join(", ");
     const sub = r.g === "race"
       ? `${GC.biomeName(r.biome)} · ${r.o?.laps || 3} laps${r.live_state === "finished" ? " · finished" : ""}`
-      : (r.live_state === "finished" ? "round finished" : "live round");
+      : r.g === "lyoko"
+        ? `${GC.lyokoModeName(r.mode ?? 0)} · ${GC.sectorName(r.sector ?? 0)}${r.live_state === "finished" ? " · finished" : ""}`
+        : (r.live_state === "finished" ? "round finished" : "live round");
     return `<div class="invite live-row"><span class="live-badge"><i class="live-dot" aria-hidden="true"></i>LIVE</span>
       <span class="who"><b>${esc(game)}</b> · ${esc(sub)}<small>${esc(names)}</small></span>
       <button class="watch" data-act="watch" data-r="${esc(r.r)}">Watch</button></div>`;
   }).join("");
   const liveSec = liveRows ? `<div class="live-sec"><div class="live-hdr">Live Now</div>${liveRows}</div>` : "";
   const n = (g) => GC.pick[g].size;
+  const lyDisabled = GC.lyokoMode === 0 && n("lyoko") === 0;
+  const lyBtnLabel = n("lyoko") ? `Invite ${n("lyoko")} to Lyoko` : (GC.lyokoMode === 1 ? "Solo Co-op" : "Invite");
   $("#gcBody").innerHTML = `${GC.bar("Game center", "", true)}
     <div class="gc-dock">${dock}${liveSec}</div>
     <div class="gc-home">
@@ -219,6 +254,22 @@ GC.renderHome = function () {
           `<button data-laps="${l}" aria-pressed="${GC.laps === l}">${l} laps</button>`).join("")}</span>
           <button class="go" data-act="invite" data-g="race" ${n("race") ? "" : "disabled"}>Invite ${n("race") ? n("race") + " to race" : ""}</button></div>
       </section>
+      <section class="poster p-lyoko">
+        <canvas class="bg" aria-hidden="true"></canvas>
+        <h2>Code <em>Lyoko</em></h2>
+        <p class="tag">3D cel-shaded virtual arena across 5 Sectors. Battle in PvP Tower Control or defend the Way Tower from X.A.N.A. waves solo or in co-op.</p>
+        <div class="pick">${GC.pickHtml("lyoko")}</div>
+        <div class="ly-opts">
+          <div class="ly-modes" role="group" aria-label="Mode">${GC_LYOKO_MODES.map(([id, lbl]) =>
+            `<button type="button" data-lymode="${id}" aria-pressed="${GC.lyokoMode === id}">${esc(lbl)}</button>`).join("")}</div>
+          <div class="ly-chars" role="group" aria-label="Warrior">${GC_LYOKO_CHARS.map(([id, lbl, col]) =>
+            `<button type="button" data-lychar="${id}" aria-pressed="${GC.lyokoChar === id}"><i style="--wc:${col}"></i>${esc(lbl)}</button>`).join("")}</div>
+          <div class="ly-sectors" role="group" aria-label="Sector">${GC_LYOKO_SECTORS.map(([id, lbl]) =>
+            `<button type="button" data-lysec="${id}" aria-pressed="${GC.lyokoSector === id}">${esc(lbl)}</button>`).join("")}</div>
+        </div>
+        <div class="row"><button class="go" data-act="invite" data-g="lyoko" ${lyDisabled ? "disabled" : ""}>${esc(lyBtnLabel)}</button>
+          <span class="hint">${GC.lyokoMode === 1 ? "Solo or 1 to 3 stations" : "Pick 1 to 3 stations"}</span></div>
+      </section>
     </div>`;
   const body = $("#gcBody");
   GC.wire(body);
@@ -230,12 +281,21 @@ GC.renderHome = function () {
   }));
   body.querySelectorAll(".biomes button").forEach((b) => (b.onclick = () => { GC.biome = +b.dataset.biome; GC.renderHome(); }));
   body.querySelectorAll(".laps button").forEach((b) => (b.onclick = () => { GC.laps = +b.dataset.laps; GC.renderHome(); }));
+  body.querySelectorAll("[data-lymode]").forEach((b) => (b.onclick = () => { GC.lyokoMode = +b.dataset.lymode; GC.renderHome(); }));
+  body.querySelectorAll("[data-lychar]").forEach((b) => (b.onclick = () => { GC.lyokoChar = +b.dataset.lychar; GC.renderHome(); }));
+  body.querySelectorAll("[data-lysec]").forEach((b) => (b.onclick = () => { GC.lyokoSector = +b.dataset.lysec; GC.renderHome(); }));
   GC.backdrop(body.querySelector(".poster.p-race canvas.bg"), GC.biome);
+  GC.lyokoBackdrop(body.querySelector(".poster.p-lyoko canvas.bg"), GC.lyokoSector);
 };
 
 GC.invite = async function (g) {
   const players = [...GC.pick[g]];
-  const j = await GC.post({ a: "create", game: g, players, o: g === "race" ? { laps: GC.laps, biome: GC.biome } : {} });
+  const o = g === "race"
+    ? { laps: GC.laps, biome: GC.biome }
+    : g === "lyoko"
+      ? { mode: GC.lyokoMode, sector: GC.lyokoSector, char: GC.lyokoChar }
+      : {};
+  const j = await GC.post({ a: "create", game: g, players, o });
   GC.pick[g].clear();
   GC.focus = j.r;
   GC.render();
@@ -259,18 +319,44 @@ GC.backdrop = function (cv, biomeOpt = 0) {
   GC.anim = requestAnimationFrame(frame);
 };
 
+// animated Supercomputer / Carthage grid backdrop behind the Code Lyoko poster & lobby
+GC.lyokoBackdrop = function (cv, sectorOpt = 255) {
+  cancelAnimationFrame(GC.lyokoAnim);
+  if (!cv || typeof LYOKO === "undefined" || !LYOKO.backdrop) return;
+  const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const frame = (t) => {
+    if (!cv.isConnected) return;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const w = cv.clientWidth, h = cv.clientHeight;
+    if (w && h && (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr))) {
+      cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr);
+    }
+    const c = cv.getContext("2d");
+    if (c && w && h) {
+      c.setTransform(dpr, 0, 0, dpr, 0, 0);
+      LYOKO.backdrop(c, w, h, t / 1000, sectorOpt);
+    }
+    if (!still) GC.lyokoAnim = requestAnimationFrame(frame);
+  };
+  GC.lyokoAnim = requestAnimationFrame(frame);
+};
+
 // ------------------------------------------------------------------ lobby
 GC.renderLobby = function (r) {
   const me = GC.me(), host = r.h === me, game = GC.snap.games[r.g];
-  const synced = (a) => r.g !== "race" || a === r.h || r.sync?.[a];
+  const needsSync = r.g === "race" || r.g === "lyoko";
+  const synced = (a) => !needsSync || a === r.h || r.sync?.[a];
+  const chars = r.o?.chars || {};
   const rows = r.seats.map((a) => {
     const st = r.st[a] || "invited";
     let txt = a === r.h ? "host" : GC_STATUS[st] || st;
-    if (r.g === "race" && st === "joined" && a !== r.h) txt = synced(a) ? "in, clock synced" : "in, syncing clock…";
-    return `<li class="${st}"><span class="dot"></span><span class="nm">${esc(GC.name(r, a))}${a === me ? " (you)" : ""}</span><span class="st">${esc(txt)}</span></li>`;
+    if (needsSync && st === "joined" && a !== r.h) txt = synced(a) ? "in, clock synced" : "in, syncing clock…";
+    const cBadge = r.g === "lyoko" ? `<span class="ly-wtag" style="--wc:${(GC_LYOKO_CHARS.find((x) => x[0] === (chars[a] ?? 0)) || GC_LYOKO_CHARS[0])[2]}">${esc(GC.charName(chars[a] ?? 0))}</span>` : "";
+    return `<li class="${st}"><span class="dot"></span><span class="nm">${esc(GC.name(r, a))}${a === me ? " (you)" : ""}${cBadge}</span><span class="st">${esc(txt)}</span></li>`;
   }).join("");
   const joined = r.seats.filter((a) => r.st[a] === "joined");
-  const ready = joined.length >= 2 && joined.every(synced);
+  const minP = (r.g === "lyoko" && r.o?.mode === 1) ? 1 : 2;
+  const ready = joined.length >= minP && joined.every(synced);
   let acts = "", note = "";
   if (r.state === "closed") {
     acts = `<button class="primary" data-act="dismiss" data-r="${esc(r.r)}">Back to the game center</button>`;
@@ -278,28 +364,52 @@ GC.renderLobby = function (r) {
   } else if (r.state === "invited") {
     acts = `<button class="primary" data-act="join" data-r="${esc(r.r)}">Join</button><button class="gc-ghost" data-act="decline" data-r="${esc(r.r)}">Not now</button>`;
   } else if (host) {
-    acts = `<button class="primary" data-act="start" data-r="${esc(r.r)}" ${ready ? "" : "disabled"}>Start with ${joined.length} players</button>
+    const verb = r.g === "lyoko" ? `Virtualize (${joined.length})` : `Start with ${joined.length} players`;
+    acts = `<button class="primary" data-act="start" data-r="${esc(r.r)}" ${ready ? "" : "disabled"}>${esc(verb)}</button>
       <button class="gc-ghost" data-act="leave" data-r="${esc(r.r)}">Close room</button>`;
-    note = joined.length < 2 ? "Start becomes available when someone joins. Stations that haven't answered stay out."
-      : !ready ? "Waiting for the clock sync (a few pings over the air)." : "Stations that haven't answered stay out.";
+    note = joined.length < minP ? "Start becomes available when someone joins. Stations that haven't answered stay out."
+      : !ready ? "Waiting for the clock sync (a few pings over the air)." : "Choose your Warrior below before virtualizing.";
   } else {
     acts = `<button class="gc-ghost" data-act="leave" data-r="${esc(r.r)}">Leave</button>`;
-    note = `${GC.name(r, r.h)} starts the game.`;
+    note = `${GC.name(r, r.h)} starts the game. Pick your Warrior above.`;
   }
-  const activeBiome = r.biome !== null && r.biome !== undefined ? r.biome : (r.o?.biome ?? 255);
-  const loc = GC.biomeName(activeBiome);
-  const sub = r.state === "closed" ? "Room closed" : r.g === "race" ? `${r.o.laps} laps · ${loc}, ${GC.name(r, r.h)} is hosting` : `${GC.name(r, r.h)} is hosting and deals`;
-  const locPick = host && r.g === "race" && r.state === "lobby"
-    ? `<div class="biomes lobby-biomes" role="group" aria-label="Location">${GC_BIOMES.map(([id, lbl]) =>
-      `<button type="button" data-biome="${id}" aria-pressed="${(r.o?.biome ?? 255) === id}">${esc(lbl)}</button>`).join("")}</div>` : "";
-  $("#gcBody").innerHTML = `<div class="lobby-bg ${r.g}">${r.g === "race" ? "<canvas></canvas>" : ""}</div>
+  const activeBiome = r.biome !== null && r.biome !== undefined ? r.biome : (r.g === "lyoko" ? (r.o?.sector ?? 255) : (r.o?.biome ?? 255));
+  const loc = r.g === "lyoko" ? GC.sectorName(activeBiome) : GC.biomeName(activeBiome);
+  const sub = r.state === "closed" ? "Room closed"
+    : r.g === "race" ? `${r.o.laps} laps · ${loc}, ${GC.name(r, r.h)} is hosting`
+      : r.g === "lyoko" ? `${GC.lyokoModeName(r.o?.mode ?? 0)} · ${loc}, ${GC.name(r, r.h)} is hosting`
+        : `${GC.name(r, r.h)} is hosting and deals`;
+  let locPick = "";
+  if (host && r.g === "race" && r.state === "lobby") {
+    locPick = `<div class="biomes lobby-biomes" role="group" aria-label="Location">${GC_BIOMES.map(([id, lbl]) =>
+      `<button type="button" data-biome="${id}" aria-pressed="${(r.o?.biome ?? 255) === id}">${esc(lbl)}</button>`).join("")}</div>`;
+  } else if (r.g === "lyoko" && r.state === "lobby") {
+    const myChar = chars[me] ?? 0;
+    const hostPick = host ? `<div class="ly-modes" role="group" aria-label="Mode">${GC_LYOKO_MODES.map(([id, lbl]) =>
+        `<button type="button" data-lobby-lymode="${id}" aria-pressed="${(r.o?.mode ?? 0) === id}">${esc(lbl)}</button>`).join("")}</div>
+      <div class="ly-sectors" role="group" aria-label="Sector">${GC_LYOKO_SECTORS.map(([id, lbl]) =>
+        `<button type="button" data-lobby-lysec="${id}" aria-pressed="${(r.o?.sector ?? 255) === id}">${esc(lbl)}</button>`).join("")}</div>` : "";
+    const charPick = r.st[me] === "joined"
+      ? `<div class="ly-chars" role="group" aria-label="Your Warrior">${GC_LYOKO_CHARS.map(([id, lbl, col]) =>
+        `<button type="button" data-lobby-lychar="${id}" aria-pressed="${myChar === id}"><i style="--wc:${col}"></i>${esc(lbl)}</button>`).join("")}</div>` : "";
+    locPick = `<div class="ly-opts lobby-lyopts">${hostPick}${charPick}</div>`;
+  }
+  const hasBg = r.g === "race" || r.g === "lyoko";
+  $("#gcBody").innerHTML = `<div class="lobby-bg ${r.g}">${hasBg ? "<canvas></canvas>" : ""}</div>
     ${GC.bar(`<button class="gc-ghost" data-act="home">Game center</button>`)}
     <div class="lobby ${r.g}"><h3>${esc(game)}</h3><p class="sub">${esc(sub)}</p>${locPick}<ul>${rows}</ul>
       <div class="acts">${acts}</div>${note ? `<p class="note">${esc(note)}</p>` : ""}</div>`;
   GC.wire($("#gcBody"));
   $("#gcBody").querySelectorAll(".lobby-biomes button").forEach((b) => (b.onclick = () =>
     GC.post({ a: "opts", r: r.r, o: { biome: +b.dataset.biome } }).catch((e) => toast(e.message))));
+  $("#gcBody").querySelectorAll("[data-lobby-lymode]").forEach((b) => (b.onclick = () =>
+    GC.post({ a: "opts", r: r.r, o: { mode: +b.dataset.lobbyLymode } }).catch((e) => toast(e.message))));
+  $("#gcBody").querySelectorAll("[data-lobby-lysec]").forEach((b) => (b.onclick = () =>
+    GC.post({ a: "opts", r: r.r, o: { sector: +b.dataset.lobbyLysec } }).catch((e) => toast(e.message))));
+  $("#gcBody").querySelectorAll("[data-lobby-lychar]").forEach((b) => (b.onclick = () =>
+    GC.post({ a: "char", r: r.r, c: +b.dataset.lobbyLychar }).catch((e) => toast(e.message))));
   if (r.g === "race") GC.backdrop($("#gcBody .lobby-bg canvas"), activeBiome);
+  if (r.g === "lyoko") GC.lyokoBackdrop($("#gcBody .lobby-bg canvas"), activeBiome);
 };
 
 // ------------------------------------------------------------------ game clock (host's clock), for the race

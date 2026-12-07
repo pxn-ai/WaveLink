@@ -94,9 +94,18 @@ def add_phy_args(p):
     g.add_argument("--rx-gain", type=float, default=40.0, help="RX gain dB (manual mode)")
     g.add_argument("--gain-mode", default="manual", choices=["manual", "slow_attack", "fast_attack"])
     g.add_argument("--buffer", type=int, default=32768, help="RX driver buffer size in samples")
-    g.add_argument("--tx-buffer", type=int, default=65536,
-                   help="TX driver buffer in samples (65536 = 16 ms at 4 MS/s; no underruns measured). "
-                        "Raise it if the dashboard shows TX underruns.")
+    g.add_argument("--tx-buffer", type=int, default=None,
+                   help="TX driver buffer in samples (default 65536 = 16 ms at 4 MS/s, no underruns measured; "
+                        "32768 with --low-latency). Raise it if the dashboard shows TX underruns.")
+    t = p.add_argument_group("transmit latency (per station; compare with tools/race_latency.py)")
+    t.add_argument("--low-latency", action="store_true",
+                   help="for the game: TX buffer 32768 and a TX lead keeping 30 ms spare over a 40 ms floor "
+                        "(default 65536, 80 ms over 120 ms). Watch late bursts and TX underruns.")
+    t.add_argument("--tx-lead-min", type=float, default=None, metavar="MS",
+                   help="TD-CDMA: the transmit lead never goes below this (default 120, 40 with --low-latency)")
+    t.add_argument("--tx-lead-spare", type=float, default=None, metavar="MS",
+                   help="TD-CDMA: the transmit lead shrinks while every recent burst reached the combiner with "
+                        "more than this to spare (default 80, 30 with --low-latency)")
 
 
 def add_mac_args(g):
@@ -135,6 +144,26 @@ def link_gains(air, specs):
             raise SystemExit(f"--link-gain {spec!r}: use A:B=dB, e.g. 1:3=20")
 
 
+def resolve_tx(a):
+    """--tx-buffer from --low-latency when not given (samples)."""
+    if hasattr(a, "tx_buffer") and a.tx_buffer is None:
+        a.tx_buffer = 32768 if getattr(a, "low_latency", False) else 65536
+
+
+def set_tx_lead(radio, a) -> str:
+    """Apply --tx-lead-min / --tx-lead-spare (or --low-latency's values) to a GrcPhyRadio; a line for the log."""
+    from .grc_phy import TxLead
+    low = getattr(a, "low_latency", False)
+    floor = a.tx_lead_min / 1e3 if getattr(a, "tx_lead_min", None) is not None else (
+        TxLead.LOW_FLOOR if low else TxLead.FLOOR)
+    spare = a.tx_lead_spare / 1e3 if getattr(a, "tx_lead_spare", None) is not None else (
+        TxLead.LOW_SPARE if low else TxLead.SPARE)
+    radio.lead.set(floor, spare)
+    return (f"TX: buffer {a.tx_buffer} samples ({a.tx_buffer / radio.cfg.samp_rate * 1e3:.1f} ms); lead starts at "
+            f"{radio.lead.s * 1e3:.0f} ms and keeps {radio.lead.spare * 1e3:.0f} ms spare, never below "
+            f"{radio.lead.floor * 1e3:.0f} ms" + ("  (--low-latency)" if low else ""))
+
+
 def grc_station_radio(fg, node_id: int, tx_buffer: int, simulated: bool = False):
     """GrcPhyRadio for one station of a running flowgraph, PhyConfig read from its variables
     (simulated: grc/cdma_phy_sim.grc, no radio)."""
@@ -167,6 +196,7 @@ def cmd_run(a):
                       tx_atten=a.tx_atten, tx_buffer=a.tx_buffer, code_family=codes)
         fg = open_grc(a.grc, params)
         radio = grc_station_radio(fg, a.id, a.tx_buffer)
+        print(set_tx_lead(radio, a))
         # radio watchdog: a radio whose samples stop (its cable, its power) is started again with this
         radio.reopen = lambda: open_grc(a.grc, params, recompile=False)
         if radio.cfg.codes != codes:
@@ -504,6 +534,7 @@ def main(argv=None):
     st.set_defaults(fn=cmd_selftest, radio="loopback")
 
     a = p.parse_args(argv)
+    resolve_tx(a)
     a.fn(a)
 
 

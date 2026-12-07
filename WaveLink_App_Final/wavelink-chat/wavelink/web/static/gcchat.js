@@ -40,6 +40,10 @@ GCCHAT.show = function (chat) {
     RACE.keys.clear();       // a key held down now would stay down
     if (RACE.syncTouchOverlay) RACE.syncTouchOverlay();
   }
+  if (typeof LYOKO !== "undefined") {
+    if (LYOKO.clearInputs) LYOKO.clearInputs();
+    if (LYOKO.syncTouchOverlay) LYOKO.syncTouchOverlay();
+  }
   $("#gccText").focus();
 };
 
@@ -49,6 +53,7 @@ GCCHAT.close = function () {
   $("#gcChat").hidden = true;
   if (document.activeElement === $("#gccText")) $("#gccText").blur();   // the keys go back to the game
   if (typeof RACE !== "undefined" && RACE.syncTouchOverlay) RACE.syncTouchOverlay();
+  if (typeof LYOKO !== "undefined" && LYOKO.syncTouchOverlay) LYOKO.syncTouchOverlay();
   GCCHAT.refresh();
 };
 

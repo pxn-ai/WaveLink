@@ -257,6 +257,40 @@ def part1():
           n_after_1 == 2 and hub.stats.get("spectate_req_throttled", 0) >= 1,
           (n_after_1, hub.stats.get("spectate_req_throttled")))
 
+    # Code Lyoko validation, non-seated/spectator rejection & datagram hardening
+    ly_rej = []
+    for kw in ({"mode": 9}, {"sector": 9}, {"sector": "0"}, {"char": 99}, {"char": True}):
+        try:
+            hub.create("lyoko", [1], kw)
+            ly_rej.append(False)
+        except ValueError:
+            ly_rej.append(True)
+    check("invalid Code Lyoko options rejected in hub.create()", all(ly_rej), ly_rej)
+    bad_dgrams = (b"\x20" + b"\x00" * 10, b"\x20" + b"\x00" * 32 + b"\x99", b"\x21" + b"\x00" * 8)
+    before_bad = hub.stats.get("lyoko_bad_dgram", 0)
+    for bd in bad_dgrams:
+        hub.on_datagram(3, bd)
+    check("malformed 0x20/0x21 Code Lyoko datagrams are rejected",
+          hub.stats.get("lyoko_bad_dgram", 0) == before_bad + 3,
+          hub.stats.get("lyoko_bad_dgram"))
+    from wavelink.games import lyoko as L
+    rid_ly = hub.create("lyoko", [1], {"mode": 0, "sector": 255, "char": 0})
+    hub.rooms[rid_ly]["st"][1] = "joined"
+    hub.rooms[rid_ly]["sync"][1] = True
+    hub.start_game(rid_ly)
+    before_sr = hub.stats.get("lyoko_spectator_rejected", 0)
+    hub._handle(3, {"t": "lchar", "r": rid_ly, "c": 2})
+    hub.on_datagram(3, L.pack_state(bytes.fromhex(rid_ly), 0, 1, 100, {"x": 0, "y": 0, "z": 0}))
+    hub.on_datagram(3, L.pack_mon_sync(bytes.fromhex(rid_ly), 1, 100, 0, 0, 100, []))
+    check("non-seated Code Lyoko char/state/mon datagrams are rejected",
+          hub.stats.get("lyoko_spectator_rejected", 0) >= before_sr + 3
+          and carol.hub.lyoko_post(rid_ly, {"x": 0, "y": 0, "z": 0}) is False,
+          hub.stats.get("lyoko_spectator_rejected"))
+    hub._handle(1, {"t": "live", "r": "f0e1d2", "game": "lyoko", "host": 1, "host_num": 0,
+                    "players": [{"id": 1, "name": "A"}], "state": "running",
+                    "seed": 1, "mode": 0, "sector": 0, "start_time": time.time()})  # mode 0 needs >= 2 players
+    check("spoofed solo PvP Code Lyoko live announcement is rejected", "f0e1d2" not in hub.live)
+
     # --key refuses unencrypted code-0 broadcast live/uno_pub envelopes and accepts sealed ones
     bcast_meta = {"snr_db": 20, "broadcast": True}
     chub = carol.hub
@@ -435,6 +469,18 @@ def part4():
         boot = re.findall(rb'<script src="(/static/[a-z]+\.js)"', body)
         check("... and every script it loads is there", boot and all(req(p.decode())[0] == 200 for p in boot),
               len(boot))
+        vendor_ok = (req("/static/vendor/three.min.js")[0] == 200
+                     and req("/static/vendor/GLTFLoader.js")[0] == 200
+                     and req("/static/lyoko.js")[0] == 200)
+        hr = urllib.request.Request(base + "/static/models/lyoko/odd.glb", method="HEAD")
+        with urllib.request.urlopen(hr, timeout=5) as hresp:
+            head_st = hresp.status
+            head_hdr = hresp.headers.get("X-Lyoko-Model")
+        trav1 = req("/static/../server.py")[0]
+        trav2 = req("/static/vendor/../../server.py")[0]
+        check("vendored Three.js loads locally, absent GLB probes return 204, and static traversal returns 404",
+              vendor_ok and head_st == 204 and head_hdr == "absent" and trav1 == 404 and trav2 == 404,
+              (vendor_ok, head_st, head_hdr, trav1, trav2))
         with open(os.path.join(bob.media_dir, "0123456789ab.html"), "wb") as f:
             f.write(b"<script>alert(1)</script>")
         st, h, _ = req("/media/0123456789ab.html")
@@ -458,9 +504,10 @@ def part4():
     gj = open(os.path.join(ROOT, "wavelink", "web", "static", "games.js"), encoding="utf-8").read()
     uj = open(os.path.join(ROOT, "wavelink", "web", "static", "uno.js"), encoding="utf-8").read()
     rj = open(os.path.join(ROOT, "wavelink", "web", "static", "race.js"), encoding="utf-8").read()
+    lj = open(os.path.join(ROOT, "wavelink", "web", "static", "lyoko.js"), encoding="utf-8").read()
     check("the page escapes names and room ids it puts into HTML",
           "cancelled by ${esc(contactName" in js and 'data-r="${r.r}"' not in gj and "${r.o.laps} laps`" not in gj
-          and 'data-r="${UNO.' not in uj and 'data-r="${RACE.' not in rj)
+          and 'data-r="${UNO.' not in uj and 'data-r="${RACE.' not in rj and "${r.name}" not in lj)
 
 
 PARTS = {1: part1, 2: part2, 3: part3, 4: part4}
