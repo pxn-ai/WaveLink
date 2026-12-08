@@ -1421,7 +1421,7 @@ function buildSectorWorld(st) {
     addPlatform(bx, by, bz, i % 2 === 0 ? 5.2 : 4.2, 1.4, i % 2 === 0 ? 5.2 : 4.2, 0.025);
 
     if (i % 2 === 0) {
-      st.spawnPads.push({ x: px, y: py + 0.1, z: pz, yaw: Math.atan2(-px, -pz) });
+      st.spawnPads.push({ x: px, y: py + 0.1, z: pz, yaw: Math.atan2(px, pz) });
     } else {
       const pkind = (i - 1) >> 1;
       const pmesh = buildPickupMesh(pkind, st.grad);
