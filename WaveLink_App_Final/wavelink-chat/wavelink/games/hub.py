@@ -277,6 +277,9 @@ class GameHub:
         self._running = True
         if self.tdcdma:
             self.node.mac.add_slot_source(self._slot_datagrams)
+            td = getattr(self.node.mac, "tdma", None)
+            if td is not None:                       # game mode: what we play, how long a car update is
+                td.game_hook, td.car_bytes, td.race_peers = self._game_flags, self._car_bytes, self._race_peers
         threading.Thread(target=self._loop, name=f"games{self.addr}", daemon=True).start()
 
     @property
@@ -1672,7 +1675,9 @@ class GameHub:
                     st = rt["state"]
                     if st is None or now - rt["state_at"] > 1.5:
                         continue                             # browser not posting (tab closed?)
-                    items = list(rt["events"])[:R.MAX_EVENTS]
+                    # newest events first (they have all their repeats left), at most SLOT_EVENTS: a
+                    # game-mode slot fits one car update with that many
+                    items = sorted(rt["events"], key=lambda it: -it[1])[:R.SLOT_EVENTS]
                     seq = (rt["seq"] + 1) & 0xFF
                     lat = None
                     if lead_s is not None and clock is not None and _is_num(st.get("t")):
@@ -1736,6 +1741,39 @@ class GameHub:
                     self.stats["lyoko_mon_tx"] += 1
                 out.append((BROADCAST_ADDR, self.node.crypto.seal(mon_pkt, self.addr, BROADCAST_ADDR), commit_mon))
         return out
+
+    def _game_flags(self) -> int:
+        """For the game section of our TD-CDMA slot header (game mode): GAME_RACE (1) while we race, GAME_OTHER
+        (2) while we play a real-time game whose packets don't fit a game-mode slot (Code Lyoko), else 0."""
+        flags, now = 0, self.mono()
+        for rid, rt in list(self.rt.items()):
+            room = self.rooms.get(rid)
+            if not room or rt.get("seat") is None or room.get("g") not in ("race", "lyoko"):
+                continue
+            if room["state"] == "playing" or (room["state"] == "over" and rt.get("over_at")
+                                              and now - rt["over_at"] < 2.0):
+                flags |= 1 if room["g"] == "race" else 2
+        return flags
+
+    def _race_peers(self) -> set:
+        """The stations racing with us (the players of our live races): a lead sizes their game-mode slots for
+        a car update before their own game sections reach it."""
+        out, now = set(), self.mono()
+        for rid, rt in list(self.rt.items()):
+            room = self.rooms.get(rid)
+            if not room or room.get("g") != "race" or rt.get("seat") is None:
+                continue
+            if room["state"] == "playing" or (room["state"] == "over" and rt.get("over_at")
+                                              and now - rt["over_at"] < 2.0):
+                out.update(a for a in room.get("players") or [] if a != self.addr)
+        return out
+
+    def _car_bytes(self) -> int:
+        """The longest car update a game-mode slot must fit: SLOT_EVENTS events and the latency trailer,
+        sealed, behind the datagram's MAC header."""
+        from ..mac import HDR
+        n = R.HEAD.size + R.SLOT_EVENTS * R.EVENT.size + R.LAT.size
+        return HDR.size + len(self.node.crypto.seal(bytes(n), self.addr, BROADCAST_ADDR))
 
     def _slot_lead(self) -> float | None:
         """For the slot being built: how long its first burst on the broadcast code takes to leave the

@@ -18,11 +18,46 @@ const LY_CHARS = [
 ];
 
 const LY_SECTORS = [
-  { id: 0, name: "Forest Sector", sky: 0x092421, fog: 0x0a2e28, plat: 0x2f6b47, edge: 0x34d399, accent: 0x6ee7b7, friction: 0.86 },
-  { id: 1, name: "Desert Sector", sky: 0x2a1409, fog: 0x38190b, plat: 0xc27838, edge: 0xfbbf24, accent: 0xfde68a, friction: 0.86 },
-  { id: 2, name: "Ice Sector", sky: 0x071b30, fog: 0x0b2540, plat: 0x7dd3fc, edge: 0xe0f2fe, accent: 0xbae6fd, friction: 0.965 },
-  { id: 3, name: "Mountain Sector", sky: 0x1e132c, fog: 0x28193b, plat: 0x6b5b7b, edge: 0xc084fc, accent: 0xf0abfc, friction: 0.86 },
-  { id: 4, name: "Sector 5 (Carthage)", sky: 0x030c1f, fog: 0x061533, plat: 0x1d4ed8, edge: 0x00e5ff, accent: 0x67e8f9, friction: 0.88 },
+  {
+    id: 0, name: "Forest Sector", friction: 0.86,
+    sky: 0xcbf7e8, zenith: 0x3b9b8d, mid: 0x80ddc2, horizon: 0xcbf7e8,
+    fog: 0xcbf7e8, fogDensity: 0.0062,
+    plat: 0x4b9b60, cliff: 0x384b3b, edge: 0x34f5c5, accent: 0x6ee7b7,
+    sunCol: 0xfff6dc, sunInt: 2.1, hemiSky: 0xc8fff0, hemiGround: 0x2a4d3a,
+    sunDir: [0.48, 0.62, 0.62],
+  },
+  {
+    id: 1, name: "Desert Sector", friction: 0.86,
+    sky: 0xffead0, zenith: 0xe6821c, mid: 0xf7b068, horizon: 0xffead0,
+    fog: 0xffead0, fogDensity: 0.0056,
+    plat: 0xe09d54, cliff: 0x9c5126, edge: 0xffd166, accent: 0xfde68a,
+    sunCol: 0xfff0cc, sunInt: 2.45, hemiSky: 0xffe8bf, hemiGround: 0x8f4e28,
+    sunDir: [0.55, 0.52, -0.65],
+  },
+  {
+    id: 2, name: "Ice Sector", friction: 0.965,
+    sky: 0xdff8ff, zenith: 0x225ca4, mid: 0x72d2ff, horizon: 0xdff8ff,
+    fog: 0xdff8ff, fogDensity: 0.0058,
+    plat: 0xa6ecff, cliff: 0x3b76a8, edge: 0x7ef9ff, accent: 0xe0f2fe,
+    sunCol: 0xf0fbff, sunInt: 2.15, hemiSky: 0xdaf6ff, hemiGround: 0x2a567a,
+    sunDir: [-0.45, 0.58, 0.68],
+  },
+  {
+    id: 3, name: "Mountain Sector", friction: 0.86,
+    sky: 0xeadcff, zenith: 0x5c52e4, mid: 0xa889f4, horizon: 0xeadcff,
+    fog: 0xeadcff, fogDensity: 0.0062,
+    plat: 0x7d7098, cliff: 0x42385c, edge: 0xd8b4fe, accent: 0xf0abfc,
+    sunCol: 0xfff0ff, sunInt: 2.1, hemiSky: 0xebd9ff, hemiGround: 0x3a2e52,
+    sunDir: [0.35, 0.66, 0.66],
+  },
+  {
+    id: 4, name: "Sector 5 (Carthage)", friction: 0.88,
+    sky: 0x1055e8, zenith: 0x052096, mid: 0x0d45dd, horizon: 0x125af0,
+    fog: 0x0e4ad4, fogDensity: 0.0054,
+    plat: 0x184ed4, cliff: 0x0a216b, edge: 0x00f0ff, accent: 0x67e8f9,
+    sunCol: 0xd6f5ff, sunInt: 2.05, hemiSky: 0x6ecbff, hemiGround: 0x081d5c,
+    sunDir: [0.42, 0.72, 0.55],
+  },
 ];
 
 const LY_MON_DEFS = [
@@ -139,62 +174,215 @@ LYOKO.backdrop = function (c, w, h, t, sectorOpt = 255) {
   c.restore();
 };
 
-// ------------------------------------------------------------------ Three.js Cel Materials & Models
+// ------------------------------------------------------------------ Three.js Cel Materials, Shaders & Models
+let _sharedGlowTex = null;
+
 function makeToonGradient() {
   const T = window.THREE;
   const data = new Uint8Array([
-    88, 88, 88, 255,
-    176, 176, 176, 255,
+    105, 105, 105, 255,
+    185, 185, 185, 255,
+    240, 240, 240, 255,
     255, 255, 255, 255,
   ]);
-  const tex = new T.DataTexture(data, 3, 1, T.RGBAFormat);
+  const tex = new T.DataTexture(data, 4, 1, T.RGBAFormat);
   tex.minFilter = T.NearestFilter;
   tex.magFilter = T.NearestFilter;
   tex.needsUpdate = true;
   return tex;
 }
 
-function makeBinaryTexture() {
+function makeGlowTexture() {
+  if (_sharedGlowTex) return _sharedGlowTex;
   const T = window.THREE;
   const cv = document.createElement("canvas");
-  cv.width = 128; cv.height = 512;
+  cv.width = 128; cv.height = 128;
   const c = cv.getContext("2d");
-  c.fillStyle = "#041628";
-  c.fillRect(0, 0, 128, 512);
-  c.font = "700 22px monospace";
-  c.textAlign = "center";
-  for (let y = 20; y < 512; y += 26) {
-    for (let x = 18; x < 128; x += 28) {
-      const bit = ((x * 7 + y * 13) % 3 === 0) ? "1" : "0";
-      c.fillStyle = bit === "1" ? "#7ef9ff" : "#18a8d8";
-      c.fillText(bit, x, y);
-    }
-  }
+  const g = c.createRadialGradient(64, 64, 2, 64, 64, 62);
+  g.addColorStop(0.0, "rgba(255,255,255,1)");
+  g.addColorStop(0.28, "rgba(255,255,255,0.75)");
+  g.addColorStop(0.65, "rgba(255,255,255,0.18)");
+  g.addColorStop(1.0, "rgba(255,255,255,0)");
+  c.fillStyle = g;
+  c.fillRect(0, 0, 128, 128);
   const tex = new T.CanvasTexture(cv);
-  tex.wrapS = T.RepeatWrapping;
-  tex.wrapT = T.RepeatWrapping;
-  tex.repeat.set(3, 4);
+  _sharedGlowTex = tex;
   return tex;
 }
 
-function makeSeaTexture() {
+function makeGlowSprite(colHex, size, opacity = 0.85) {
+  const T = window.THREE;
+  const sp = new T.Sprite(new T.SpriteMaterial({
+    map: makeGlowTexture(),
+    color: colHex,
+    transparent: true,
+    opacity,
+    blending: T.AdditiveBlending,
+    depthWrite: false,
+  }));
+  sp.scale.set(size, size, 1);
+  return sp;
+}
+
+function makeWayTowerTexture() {
   const T = window.THREE;
   const cv = document.createElement("canvas");
-  cv.width = 256; cv.height = 256;
+  cv.width = 512; cv.height = 1024;
   const c = cv.getContext("2d");
-  c.fillStyle = "#031a30";
-  c.fillRect(0, 0, 256, 256);
-  c.strokeStyle = "#00e5ff";
+
+  // Pearlescent pale-white / silver-grey base gradient
+  const bg = c.createLinearGradient(0, 0, 512, 0);
+  bg.addColorStop(0.0, "#dce8f6");
+  bg.addColorStop(0.25, "#f5f9ff");
+  bg.addColorStop(0.5, "#ffffff");
+  bg.addColorStop(0.75, "#edf4fc");
+  bg.addColorStop(1.0, "#dce8f6");
+  c.fillStyle = bg;
+  c.fillRect(0, 0, 512, 1024);
+
+  // Delicate horizontal silver-cyan circuit bands
+  c.strokeStyle = "rgba(120, 185, 235, 0.36)";
   c.lineWidth = 2;
-  for (let i = 0; i < 256; i += 32) {
-    c.beginPath(); c.moveTo(i, 0); c.lineTo(i, 256); c.stroke();
-    c.beginPath(); c.moveTo(0, i); c.lineTo(256, i); c.stroke();
+  for (let y = 32; y < 1024; y += 64) {
+    c.beginPath(); c.moveTo(0, y); c.lineTo(512, y); c.stroke();
   }
+  c.strokeStyle = "rgba(80, 150, 210, 0.25)";
+  c.lineWidth = 1;
+  for (let x = 0; x < 512; x += 64) {
+    c.beginPath(); c.moveTo(x, 0); c.lineTo(x, 1024); c.stroke();
+  }
+
+  // Fine crisp vertical binary code columns (0 / 1)
+  c.font = "700 13px monospace";
+  c.textAlign = "center";
+  for (let col = 16; col < 512; col += 32) {
+    for (let row = 14; row < 1024; row += 16) {
+      const hash = ((col * 31 + row * 17) ^ (col >> 1)) & 15;
+      if (hash < 4) continue;
+      const bit = (hash & 1) ? "1" : "0";
+      c.fillStyle = hash > 11 ? "rgba(0, 175, 240, 0.72)" : "rgba(95, 145, 200, 0.42)";
+      c.fillText(bit, col, row);
+    }
+  }
+
   const tex = new T.CanvasTexture(cv);
+  if (T.SRGBColorSpace) tex.colorSpace = T.SRGBColorSpace;
   tex.wrapS = T.RepeatWrapping;
   tex.wrapT = T.RepeatWrapping;
-  tex.repeat.set(22, 22);
+  tex.repeat.set(2, 2);
   return tex;
+}
+
+function makeSectorTextures(sec, seed) {
+  const T = window.THREE;
+  const size = 512;
+  const dif = document.createElement("canvas");
+  dif.width = size; dif.height = size;
+  const dc = dif.getContext("2d");
+
+  const bmp = document.createElement("canvas");
+  bmp.width = size; bmp.height = size;
+  const bc = bmp.getContext("2d");
+
+  const rng = mulberry32(seed + sec.id * 4099 + 77);
+  const baseHex = "#" + sec.plat.toString(16).padStart(6, "0");
+  dc.fillStyle = baseHex;
+  dc.fillRect(0, 0, size, size);
+  bc.fillStyle = "#808080";
+  bc.fillRect(0, 0, size, size);
+
+  if (sec.id === 1) { // Desert: cracked sunlit sandstone & wind ripples
+    for (let y = 0; y < size; y += 8) {
+      dc.fillStyle = y % 16 === 0 ? "rgba(255, 224, 170, 0.14)" : "rgba(155, 76, 30, 0.10)";
+      dc.fillRect(0, y, size, 4);
+      bc.fillStyle = y % 16 === 0 ? "rgba(210,210,210,0.18)" : "rgba(85,85,85,0.16)";
+      bc.fillRect(0, y, size, 4);
+    }
+    for (let i = 0; i < 65; i++) {
+      const px = rng() * size, py = rng() * size, rad = 18 + rng() * 54;
+      dc.fillStyle = rng() > 0.5 ? "rgba(255,212,148,0.12)" : "rgba(145,68,26,0.12)";
+      dc.beginPath(); dc.arc(px, py, rad, 0, Math.PI * 2); dc.fill();
+    }
+    // Sandstone plate fracture lines
+    dc.strokeStyle = "rgba(110, 48, 16, 0.34)";
+    bc.strokeStyle = "rgba(35, 35, 35, 0.55)";
+    dc.lineWidth = 2; bc.lineWidth = 2.5;
+    for (let i = 0; i < 24; i++) {
+      let x = rng() * size, y = rng() * size;
+      dc.beginPath(); bc.beginPath();
+      dc.moveTo(x, y); bc.moveTo(x, y);
+      for (let s = 0; s < 4; s++) {
+        x += (rng() - 0.5) * 90; y += (rng() - 0.5) * 90;
+        dc.lineTo(x, y); bc.lineTo(x, y);
+      }
+      dc.stroke(); bc.stroke();
+    }
+  } else if (sec.id === 0) { // Forest: lush emerald turf & mossy stone veins
+    for (let i = 0; i < 95; i++) {
+      const x = rng() * size, y = rng() * size, r = 12 + rng() * 42;
+      dc.fillStyle = rng() > 0.45 ? "rgba(110, 231, 183, 0.14)" : "rgba(22, 68, 42, 0.16)";
+      dc.beginPath(); dc.arc(x, y, r, 0, Math.PI * 2); dc.fill();
+      bc.fillStyle = rng() > 0.5 ? "rgba(215,215,215,0.14)" : "rgba(75,75,75,0.14)";
+      bc.beginPath(); bc.arc(x, y, r * 0.7, 0, Math.PI * 2); bc.fill();
+    }
+    dc.strokeStyle = "rgba(16, 185, 129, 0.25)";
+    dc.lineWidth = 1.5;
+    for (let i = 0; i < 512; i += 64) {
+      dc.strokeRect(i + 2, 2, 60, size - 4);
+    }
+  } else if (sec.id === 2) { // Ice: faceted crystalline fractures & frost sheen
+    for (let i = 0; i < 42; i++) {
+      const x = rng() * size, y = rng() * size, s = 26 + rng() * 64;
+      dc.fillStyle = rng() > 0.5 ? "rgba(255,255,255,0.22)" : "rgba(56,189,248,0.18)";
+      dc.beginPath();
+      dc.moveTo(x, y);
+      dc.lineTo(x + s, y + (rng() - 0.5) * s * 0.6);
+      dc.lineTo(x + s * 0.5, y + s);
+      dc.closePath();
+      dc.fill();
+      bc.fillStyle = rng() > 0.5 ? "#c8c8c8" : "#686868";
+      bc.beginPath(); bc.moveTo(x, y); bc.lineTo(x + s, y + 12); bc.lineTo(x + s * 0.5, y + s); bc.closePath(); bc.fill();
+    }
+  } else if (sec.id === 3) { // Mountain: layered dark-violet slate slabs
+    for (let y = 0; y < size; y += 16) {
+      dc.fillStyle = y % 32 === 0 ? "rgba(216, 180, 254, 0.14)" : "rgba(38, 25, 66, 0.18)";
+      dc.fillRect(0, y, size, 8);
+      bc.fillStyle = y % 32 === 0 ? "#b8b8b8" : "#585858";
+      bc.fillRect(0, y, size, 8);
+    }
+    dc.strokeStyle = "rgba(232, 204, 255, 0.22)";
+    for (let i = 0; i < 18; i++) {
+      const x = rng() * size, y = rng() * size;
+      dc.beginPath(); dc.moveTo(x, y); dc.lineTo(x + 80, y + (rng() - 0.5) * 40); dc.stroke();
+    }
+  } else { // Sector 5 (Carthage): electric royal-blue cyber panels & neon trace grid
+    dc.fillStyle = "#1442c4";
+    dc.fillRect(0, 0, size, size);
+    dc.strokeStyle = "#00f0ff";
+    dc.lineWidth = 2;
+    bc.strokeStyle = "#ffffff";
+    bc.lineWidth = 3;
+    for (let p = 0; p < size; p += 64) {
+      dc.strokeStyle = p % 128 === 0 ? "rgba(0, 240, 255, 0.58)" : "rgba(103, 232, 249, 0.24)";
+      dc.strokeRect(p + 3, 3, 58, size - 6);
+      dc.beginPath(); dc.moveTo(0, p); dc.lineTo(size, p); dc.stroke();
+      bc.strokeRect(p + 4, 4, 56, 56);
+    }
+    for (let x = 32; x < size; x += 64) {
+      for (let y = 32; y < size; y += 64) {
+        dc.fillStyle = "rgba(0, 240, 255, 0.45)";
+        dc.fillRect(x - 4, y - 4, 8, 8);
+      }
+    }
+  }
+
+  const diffTex = new T.CanvasTexture(dif);
+  if (T.SRGBColorSpace) diffTex.colorSpace = T.SRGBColorSpace;
+  diffTex.wrapS = T.RepeatWrapping; diffTex.wrapT = T.RepeatWrapping;
+
+  const bumpTex = new T.CanvasTexture(bmp);
+  bumpTex.wrapS = T.RepeatWrapping; bumpTex.wrapT = T.RepeatWrapping;
+  return { diffTex, bumpTex };
 }
 
 function normalizeLoadedModel(obj, targetH) {
@@ -202,7 +390,15 @@ function normalizeLoadedModel(obj, targetH) {
   const wrap = new T.Group();
   wrap.add(obj);
   obj.updateMatrixWorld(true);
-  const box = new T.Box3().setFromObject(obj);
+  const box = new T.Box3();
+  let hasMesh = false;
+  obj.traverse((n) => {
+    if (n.isMesh || n.isSkinnedMesh) {
+      box.expandByObject(n);
+      hasMesh = true;
+    }
+  });
+  if (!hasMesh) box.setFromObject(obj);
   const size = new T.Vector3();
   const center = new T.Vector3();
   box.getSize(size);
@@ -211,13 +407,16 @@ function normalizeLoadedModel(obj, targetH) {
   const sc = targetH / h;
   obj.scale.multiplyScalar(sc);
   obj.updateMatrixWorld(true);
-  const b2 = new T.Box3().setFromObject(obj);
+
+  const b2 = new T.Box3();
+  b2.setFromObject(obj);
   b2.getCenter(center);
   obj.position.set(-center.x, -b2.min.y, -center.z);
   obj.traverse((n) => {
-    if (n.isMesh) {
-      n.castShadow = false;
-      n.receiveShadow = false;
+    if (n.isMesh || n.isSkinnedMesh) {
+      n.castShadow = true;
+      n.receiveShadow = true;
+      if (n.isSkinnedMesh) n.frustumCulled = false;
     }
   });
   return wrap;
@@ -228,7 +427,7 @@ LYOKO.clearModelCache = function () {
   LYOKO._glbBufCache.clear();
 };
 
-function findAnimAction(clips, names) {
+function findAnimClip(clips, names) {
   if (!clips || !clips.length) return null;
   for (const pat of names) {
     const c = clips.find((cl) => (cl.name || "").toLowerCase().includes(pat));
@@ -241,7 +440,7 @@ LYOKO.loadModel = async function (name, opts = {}) {
   const clean = String(name || "").toLowerCase().replace(/[^a-z0-9_-]/g, "");
   const isMon = LY_MON_DEFS.find((m) => m.slug === clean);
   const charDef = LY_CHARS.find((c) => c.slug === clean) || LY_CHARS[0];
-  const targetH = opts.targetHeight || (isMon ? isMon.h : 1.75);
+  const targetH = opts.targetHeight || (isMon ? isMon.h : 1.80);
   const url = `/static/models/lyoko/${clean}.glb`;
   const forceProbe = !!opts.forceProbe;
 
@@ -269,144 +468,244 @@ LYOKO.loadModel = async function (name, opts = {}) {
         const gltf = await new Promise((resolve, reject) => loader.parse(buf.slice(0), "", resolve, reject));
         const root = normalizeLoadedModel(gltf.scene, targetH);
         const mixer = gltf.animations && gltf.animations.length ? new THREE.AnimationMixer(gltf.scene) : null;
-        const actions = mixer ? {
-          idle: findAnimAction(gltf.animations, ["idle"]),
-          run: findAnimAction(gltf.animations, ["run", "walk", "move"]),
-          jump: findAnimAction(gltf.animations, ["jump"]),
-          attack: findAnimAction(gltf.animations, ["attack", "fire", "slash"]),
-        } : {};
-        return { root, source: "glb", name: clean, mixer, actions, rig: null };
+        const actions = {};
+        if (mixer) {
+          const cIdle = findAnimClip(gltf.animations, ["idle", "stand", "breath"]) || gltf.animations[0];
+          const cRun = findAnimClip(gltf.animations, ["run", "walk", "sprint", "move"]);
+          const cJump = findAnimClip(gltf.animations, ["jump", "air", "fall"]);
+          const cAtk = findAnimClip(gltf.animations, ["attack", "fire", "slash", "shoot"]);
+          if (cIdle) actions.idle = mixer.clipAction(cIdle);
+          if (cRun) actions.run = mixer.clipAction(cRun);
+          if (cJump) actions.jump = mixer.clipAction(cJump);
+          if (cAtk) actions.attack = mixer.clipAction(cAtk);
+          if (actions.idle) actions.idle.play();
+        }
+        return { root, source: "glb", name: clean, mixer, actions, activeAction: actions.idle || null, rig: null };
       }
     } catch (e) {
       LYOKO._absCache.set(clean, true);
     }
   }
 
-  // Fallback to procedural cel-shaded rig
+  // Fallback to upgraded procedural anime cel-shaded rig
   if (typeof window.THREE === "undefined") {
-    return { root: null, source: "2d", name: clean, mixer: null, actions: {}, rig: null };
+    return { root: null, source: "2d", name: clean, mixer: null, actions: {}, activeAction: null, rig: null };
   }
   const grad = LYOKO.state?.grad || makeToonGradient();
   const rig = isMon
     ? buildProceduralMonster(isMon.type, grad)
     : buildProceduralWarrior(charDef.id, grad);
-  return { root: rig.root, source: "procedural", name: clean, mixer: null, actions: {}, rig };
+  return { root: rig.root, source: "procedural", name: clean, mixer: null, actions: {}, activeAction: null, rig };
 };
 
 function toon(hex, grad, em, emInt) {
   const T = window.THREE;
-  return new T.MeshToonMaterial({
+  const mat = new T.MeshToonMaterial({
     color: hex,
     gradientMap: grad,
     emissive: em || 0x000000,
     emissiveIntensity: emInt || 0,
   });
+  return mat;
 }
 
-function addContactShadow(parent, radius, grad) {
+function enableMeshShadows(obj) {
+  obj.traverse((n) => {
+    if (n.isMesh) {
+      n.castShadow = true;
+      n.receiveShadow = true;
+    }
+  });
+}
+
+function makeWingBladeGeo() {
   const T = window.THREE;
-  const m = new T.Mesh(
-    new T.CircleGeometry(radius, 18),
-    new T.MeshBasicMaterial({ color: 0x02060e, transparent: true, opacity: 0.45, depthWrite: false }),
-  );
-  m.rotation.x = -Math.PI / 2;
-  m.position.y = 0.03;
-  parent.add(m);
-  return m;
+  const sh = new T.Shape();
+  sh.moveTo(0, 0);
+  sh.quadraticCurveTo(0.45, 0.32, 1.05, 0.16);
+  sh.quadraticCurveTo(0.75, -0.08, 0.25, -0.14);
+  sh.closePath();
+  return new T.ShapeGeometry(sh, 10);
 }
 
 function buildProceduralWarrior(charId, grad) {
   const T = window.THREE;
   const cd = LY_CHARS[charId] || LY_CHARS[0];
   const root = new T.Group();
-  addContactShadow(root, 0.55, grad);
-
   const body = new T.Group();
   root.add(body);
 
-  const suitMat = toon(cd.color, grad, cd.color, 0.14);
-  const trimMat = toon(cd.accent, grad, cd.accent, 0.2);
-  const skinMat = toon(0xfcd5b5, grad);
-  const darkMat = toon(0x161b26, grad);
-  const glowMat = toon(0x00e5ff, grad, 0x00e5ff, 0.75);
+  const suitMat = toon(cd.color, grad, cd.color, 0.18);
+  const trimMat = toon(cd.accent, grad, cd.accent, 0.22);
+  const skinMat = toon(0xfde1c8, grad);
+  const darkMat = toon(0x161c28, grad);
+  const bootMat = toon(charId === 1 ? 0xffffff : 0x1b2234, grad, charId === 1 ? 0xffb8dc : 0x000000, 0.1);
+  const glowMat = new T.MeshBasicMaterial({ color: 0x00f0ff });
+  const eyeWhiteMat = new T.MeshBasicMaterial({ color: 0xffffff });
+  const eyePupilMat = new T.MeshBasicMaterial({ color: charId === 4 ? 0x38bdf8 : charId === 1 ? 0x10b981 : 0x4f46e5 });
 
-  // Legs
-  const legGeo = new T.CapsuleGeometry(0.11, 0.46, 4, 8);
-  const legL = new T.Mesh(legGeo, darkMat); legL.position.set(-0.15, 0.36, 0);
-  const legR = new T.Mesh(legGeo, darkMat); legR.position.set(0.15, 0.36, 0);
+  // Sleek articulated anime legs & boots
+  const thighGeo = new T.CylinderGeometry(0.082, 0.068, 0.42, 10);
+  const calfGeo = new T.CylinderGeometry(0.066, 0.056, 0.40, 10);
+  const bootGeo = new T.BoxGeometry(0.11, 0.11, 0.22);
+
+  function makeLeg(xOff) {
+    const leg = new T.Group();
+    leg.position.set(xOff, 0.80, 0);
+    const thigh = new T.Mesh(thighGeo, charId === 1 ? skinMat : darkMat);
+    thigh.position.y = -0.20;
+    const calf = new T.Mesh(calfGeo, charId === 1 ? suitMat : darkMat);
+    calf.position.y = -0.58;
+    const boot = new T.Mesh(bootGeo, bootMat);
+    boot.position.set(0, -0.75, 0.04);
+    leg.add(thigh, calf, boot);
+    return leg;
+  }
+  const legL = makeLeg(-0.12);
+  const legR = makeLeg(0.12);
   body.add(legL, legR);
 
-  // Torso
-  const torso = new T.Mesh(new T.BoxGeometry(0.48, 0.62, 0.28), suitMat);
-  torso.position.y = 1.02;
-  const chestStripe = new T.Mesh(new T.BoxGeometry(0.32, 0.32, 0.31), trimMat);
-  torso.add(chestStripe);
-  body.add(torso);
+  // Sculpted tapered pelvis + waist + upper torso
+  const hips = new T.Mesh(new T.CylinderGeometry(0.14, 0.18, 0.20, 12), trimMat);
+  hips.position.y = 0.86;
+  const waist = new T.Mesh(new T.CylinderGeometry(0.17, 0.13, 0.24, 12), suitMat);
+  waist.position.y = 1.05;
+  const chest = new T.Mesh(new T.CylinderGeometry(0.21, 0.16, 0.28, 12), suitMat);
+  chest.scale.set(1.0, 1.0, 0.72);
+  chest.position.y = 1.27;
+  const collar = new T.Mesh(new T.TorusGeometry(0.11, 0.025, 6, 14), trimMat);
+  collar.rotation.x = Math.PI / 2;
+  collar.position.y = 1.40;
+  body.add(hips, waist, chest, collar);
 
-  // Head + characteristic hair/ears silhouette
-  const head = new T.Mesh(new T.SphereGeometry(0.22, 12, 10), skinMat);
-  head.position.y = 1.54;
-  body.add(head);
-
-  if (charId === 0) { // Odd: spiky blonde hair + purple cat ears
-    const hair = new T.Mesh(new T.ConeGeometry(0.19, 0.32, 7), toon(0xfacc15, grad));
-    hair.position.set(0, 0.24, 0.02); hair.rotation.x = 0.2;
-    head.add(hair);
-  } else if (charId === 1) { // Aelita: pink bob + angel wings mount
-    const hair = new T.Mesh(new T.SphereGeometry(0.24, 10, 8, 0, Math.PI * 2, 0, Math.PI * 0.68), suitMat);
-    hair.position.y = 0.03;
-    head.add(hair);
-  } else if (charId === 2) { // Yumi: dark hair + red kimono obi
-    const hair = new T.Mesh(new T.SphereGeometry(0.24, 10, 8, 0, Math.PI * 2, 0, Math.PI * 0.7), darkMat);
-    hair.position.y = 0.04;
-    head.add(hair);
-  } else if (charId === 3) { // Ulrich: brown hair + glowing katana scabbard
-    const hair = new T.Mesh(new T.BoxGeometry(0.38, 0.18, 0.38), toon(0x5c3a21, grad));
-    hair.position.set(0, 0.17, 0);
-    head.add(hair);
-  } else { // William: spiked black hair + eye-mask visor
-    const hair = new T.Mesh(new T.ConeGeometry(0.23, 0.34, 6), darkMat);
-    hair.position.y = 0.2;
-    head.add(hair);
+  if (charId === 1 || charId === 2) { // Aelita & Yumi flared tunic skirt
+    const skirt = new T.Mesh(new T.CylinderGeometry(0.15, 0.29, 0.26, 14), suitMat);
+    skirt.position.y = 0.84;
+    body.add(skirt);
+  } else if (charId === 4) { // William armored coat tails
+    const coat = new T.Mesh(new T.CylinderGeometry(0.16, 0.28, 0.34, 10, 1, true, Math.PI * 0.4, Math.PI * 1.2), darkMat);
+    coat.material.side = T.DoubleSide;
+    coat.position.y = 0.80;
+    body.add(coat);
+  } else if (charId === 0) { // Odd purple tail
+    const tail = new T.Mesh(new T.CapsuleGeometry(0.026, 0.44, 4, 6), suitMat);
+    tail.position.set(0, 0.78, -0.22);
+    tail.rotation.x = -0.95;
+    body.add(tail);
   }
 
-  // Arms + Weapon
-  const armGeo = new T.CapsuleGeometry(0.08, 0.42, 4, 8);
-  const armL = new T.Group(); armL.position.set(-0.34, 1.24, 0);
-  const armLMesh = new T.Mesh(armGeo, suitMat); armLMesh.position.y = -0.22; armL.add(armLMesh);
+  // Head + expressive anime eyes + sculpted hair per Warrior
+  const neck = new T.Mesh(new T.CylinderGeometry(0.052, 0.058, 0.10, 8), skinMat);
+  neck.position.y = 1.45;
+  body.add(neck);
 
-  const armR = new T.Group(); armR.position.set(0.34, 1.24, 0);
-  const armRMesh = new T.Mesh(armGeo, suitMat); armRMesh.position.y = -0.22; armR.add(armRMesh);
+  const head = new T.Group();
+  head.position.y = 1.62;
+  body.add(head);
+
+  const skull = new T.Mesh(new T.SphereGeometry(0.165, 16, 12), skinMat);
+  skull.scale.set(0.94, 1.06, 0.94);
+  head.add(skull);
+
+  for (const sx of [-0.058, 0.058]) {
+    const ew = new T.Mesh(new T.PlaneGeometry(0.056, 0.042), eyeWhiteMat);
+    ew.position.set(sx, 0.01, 0.148);
+    const ep = new T.Mesh(new T.PlaneGeometry(0.032, 0.036), eyePupilMat);
+    ep.position.set(sx, 0.01, 0.151);
+    head.add(ew, ep);
+  }
+
+  if (charId === 0) { // Odd: tall swept blonde spike + purple cat-ear tuft
+    const hairMat = toon(0xfacc15, grad, 0xfacc15, 0.12);
+    const cap = new T.Mesh(new T.SphereGeometry(0.178, 12, 10, 0, Math.PI * 2, 0, Math.PI * 0.56), hairMat);
+    cap.position.y = 0.02;
+    const spike = new T.Mesh(new T.ConeGeometry(0.10, 0.34, 8), hairMat);
+    spike.position.set(0, 0.21, 0.04); spike.rotation.x = -0.25;
+    const tuft = new T.Mesh(new T.ConeGeometry(0.055, 0.14, 6), suitMat);
+    tuft.position.set(0, 0.14, 0.12); tuft.rotation.x = 0.35;
+    head.add(cap, spike, tuft);
+  } else if (charId === 1) { // Aelita: sculpted pink bob + bangs + side locks + elf ears
+    const hMat = toon(0xff6eb4, grad, 0xff5fa2, 0.14);
+    const top = new T.Mesh(new T.SphereGeometry(0.184, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.65), hMat);
+    top.position.y = 0.02;
+    const bangs = new T.Mesh(new T.CylinderGeometry(0.175, 0.185, 0.09, 12, 1, false, -0.75, 1.5), hMat);
+    bangs.position.set(0, 0.075, 0.01);
+    const lockL = new T.Mesh(new T.CapsuleGeometry(0.042, 0.16, 4, 6), hMat); lockL.position.set(-0.15, -0.07, 0.06);
+    const lockR = new T.Mesh(new T.CapsuleGeometry(0.042, 0.16, 4, 6), hMat); lockR.position.set(0.15, -0.07, 0.06);
+    const earL = new T.Mesh(new T.ConeGeometry(0.03, 0.11, 5), skinMat); earL.position.set(-0.17, 0.0, 0); earL.rotation.z = 1.25;
+    const earR = new T.Mesh(new T.ConeGeometry(0.03, 0.11, 5), skinMat); earR.position.set(0.17, 0.0, 0); earR.rotation.z = -1.25;
+    head.add(top, bangs, lockL, lockR, earL, earR);
+  } else if (charId === 2) { // Yumi: sleek dark raven bob + side locks
+    const top = new T.Mesh(new T.SphereGeometry(0.184, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.72), darkMat);
+    top.position.y = 0.02;
+    const bobL = new T.Mesh(new T.BoxGeometry(0.07, 0.22, 0.18), darkMat); bobL.position.set(-0.15, -0.06, -0.02);
+    const bobR = new T.Mesh(new T.BoxGeometry(0.07, 0.22, 0.18), darkMat); bobR.position.set(0.15, -0.06, -0.02);
+    head.add(top, bobL, bobR);
+  } else if (charId === 3) { // Ulrich: brown spiky anime hair + headband trim
+    const hMat = toon(0x5b371e, grad);
+    const cap = new T.Mesh(new T.SphereGeometry(0.18, 12, 10, 0, Math.PI * 2, 0, Math.PI * 0.58), hMat);
+    cap.position.y = 0.02;
+    for (let i = 0; i < 4; i++) {
+      const s = new T.Mesh(new T.ConeGeometry(0.06, 0.16, 6), hMat);
+      s.position.set((i - 1.5) * 0.065, 0.15, 0.03);
+      s.rotation.x = 0.3; s.rotation.z = (1.5 - i) * 0.2;
+      head.add(s);
+    }
+    head.add(cap);
+  } else { // William: dark swept anime spikes + cyan-crimson visor crest
+    const cap = new T.Mesh(new T.SphereGeometry(0.184, 12, 10, 0, Math.PI * 2, 0, Math.PI * 0.60), darkMat);
+    cap.position.y = 0.02;
+    const crown = new T.Mesh(new T.ConeGeometry(0.14, 0.24, 7), darkMat);
+    crown.position.set(0, 0.17, -0.02); crown.rotation.x = -0.35;
+    head.add(cap, crown);
+  }
+
+  // Tapered anime arms + signature weapons
+  const upArmGeo = new T.CylinderGeometry(0.056, 0.048, 0.26, 8);
+  const lowArmGeo = new T.CylinderGeometry(0.048, 0.040, 0.26, 8);
+  function makeArm(xOff) {
+    const grp = new T.Group();
+    grp.position.set(xOff, 1.35, 0);
+    const up = new T.Mesh(upArmGeo, suitMat); up.position.y = -0.12;
+    const low = new T.Mesh(lowArmGeo, charId === 0 ? suitMat : skinMat); low.position.y = -0.36;
+    grp.add(up, low);
+    return grp;
+  }
+  const armL = makeArm(-0.26);
+  const armR = makeArm(0.26);
 
   if (charId === 0) {
-    const gauntlet = new T.Mesh(new T.BoxGeometry(0.16, 0.16, 0.28), glowMat);
-    gauntlet.position.set(0, -0.44, 0.12);
-    armR.add(gauntlet);
+    const gaunt = new T.Mesh(new T.CylinderGeometry(0.068, 0.058, 0.22, 8), toon(0xa855f7, grad, 0x38bdf8, 0.4));
+    gaunt.position.set(0, -0.42, 0.06); gaunt.rotation.x = 0.25;
+    armR.add(gaunt);
   } else if (charId === 1) {
-    const orb = new T.Mesh(new T.SphereGeometry(0.13, 10, 8), toon(0xff7eb9, grad, 0xff5fa2, 0.85));
-    orb.position.set(0, -0.46, 0.16);
+    const orb = new T.Mesh(new T.SphereGeometry(0.09, 10, 8), new T.MeshBasicMaterial({ color: 0xff7eb9 }));
+    orb.position.set(0, -0.48, 0.10);
+    orb.add(makeGlowSprite(0xff5fa2, 0.45, 0.9));
     armR.add(orb);
   } else if (charId === 2) {
     for (const side of [armL, armR]) {
-      const fan = new T.Mesh(new T.CylinderGeometry(0.24, 0.04, 0.03, 6, 1, false, 0, Math.PI), toon(0xf43f5e, grad, 0xf43f5e, 0.3));
-      fan.position.set(0, -0.46, 0.18); fan.rotation.x = Math.PI / 2;
+      const fan = new T.Mesh(new T.CylinderGeometry(0.22, 0.04, 0.025, 7, 1, false, 0, Math.PI), toon(0xf43f5e, grad, 0xf43f5e, 0.35));
+      fan.position.set(0, -0.48, 0.14); fan.rotation.x = Math.PI / 2;
       side.add(fan);
     }
   } else if (charId === 3) {
-    const blade = new T.Mesh(new T.BoxGeometry(0.05, 0.08, 1.15), glowMat);
-    blade.position.set(0, -0.45, 0.62);
-    armR.add(blade);
+    const hilt = new T.Mesh(new T.CylinderGeometry(0.025, 0.025, 0.22, 6), trimMat);
+    hilt.rotation.x = Math.PI / 2; hilt.position.set(0, -0.48, 0.05);
+    const blade = new T.Mesh(new T.BoxGeometry(0.03, 0.055, 1.05), glowMat);
+    blade.position.set(0, -0.48, 0.62);
+    armR.add(hilt, blade);
   } else {
-    const blade = new T.Mesh(new T.BoxGeometry(0.14, 0.08, 1.48), toon(0x38bdf8, grad, 0x0ea5e9, 0.45));
-    blade.position.set(0, -0.44, 0.72);
+    const blade = new T.Mesh(new T.BoxGeometry(0.11, 0.05, 1.45), toon(0x38bdf8, grad, 0x0ea5e9, 0.55));
+    blade.position.set(0, -0.48, 0.74);
     armR.add(blade);
   }
   body.add(armL, armR);
 
-  // Special overlays: Shield (Odd), Angel Wings (Aelita), Hover Vehicle mesh
+  // Special overlays: Odd Shield, Aelita Translucent Holographic Layered Pink Angel Wings, Hover Vehicle
   const shield = new T.Mesh(
     new T.CylinderGeometry(0.85, 0.85, 0.06, 6),
-    new T.MeshBasicMaterial({ color: 0xc084fc, transparent: true, opacity: 0.42, side: T.DoubleSide }),
+    new T.MeshBasicMaterial({ color: 0xc084fc, transparent: true, opacity: 0.45, side: T.DoubleSide, blending: T.AdditiveBlending, depthWrite: false }),
   );
   shield.rotation.x = Math.PI / 2;
   shield.position.set(0, 1.05, 0.78);
@@ -414,23 +713,36 @@ function buildProceduralWarrior(charId, grad) {
   root.add(shield);
 
   const wings = new T.Group();
-  wings.position.set(0, 1.25, -0.2);
-  const wMat = new T.MeshBasicMaterial({ color: 0x9ef8ff, transparent: true, opacity: 0.55, side: T.DoubleSide });
-  const wL = new T.Mesh(new T.BoxGeometry(0.95, 0.42, 0.04), wMat);
-  wL.position.set(-0.56, 0.12, -0.1); wL.rotation.z = 0.28; wL.rotation.y = -0.3;
-  const wR = new T.Mesh(new T.BoxGeometry(0.95, 0.42, 0.04), wMat);
-  wR.position.set(0.56, 0.12, -0.1); wR.rotation.z = -0.28; wR.rotation.y = 0.3;
-  wings.add(wL, wR);
+  wings.position.set(0, 1.24, -0.14);
+  const bladeGeo = makeWingBladeGeo();
+  const wOuterMat = new T.MeshBasicMaterial({ color: 0xff5fa2, transparent: true, opacity: 0.62, side: T.DoubleSide, blending: T.AdditiveBlending, depthWrite: false });
+  const wInnerMat = new T.MeshBasicMaterial({ color: 0xffcce6, transparent: true, opacity: 0.72, side: T.DoubleSide, blending: T.AdditiveBlending, depthWrite: false });
+  for (const dir of [-1, 1]) {
+    const wing = new T.Group();
+    wing.scale.x = dir;
+    wing.position.set(dir * 0.10, 0, 0);
+    [0.32, 0.05, -0.22].forEach((rotZ, idx) => {
+      const feather = new T.Mesh(bladeGeo, idx === 1 ? wInnerMat : wOuterMat);
+      feather.scale.set(1.15 - idx * 0.16, 1.0 - idx * 0.12, 1);
+      feather.rotation.z = rotZ;
+      feather.rotation.y = -0.22 - idx * 0.05;
+      wing.add(feather);
+    });
+    wings.add(wing);
+  }
+  wings.add(makeGlowSprite(0xff5fa2, 1.6, 0.55));
   wings.visible = false;
   body.add(wings);
 
   const hover = new T.Group();
-  const hDeck = new T.Mesh(new T.BoxGeometry(0.65, 0.12, 1.85), glowMat);
+  const hDeck = new T.Mesh(new T.BoxGeometry(0.62, 0.11, 1.85), toon(0x38bdf8, grad, 0x00f0ff, 0.5));
   hDeck.position.y = 0.16;
   hover.add(hDeck);
+  hover.add(makeGlowSprite(0x00f0ff, 1.4, 0.45));
   hover.visible = false;
   root.add(hover);
 
+  enableMeshShadows(root);
   return { root, body, legL, legR, armL, armR, shield, wings, hover, attackTimer: 0 };
 }
 
@@ -449,7 +761,7 @@ function addXanaEye(parent, pos, scale, grad) {
   );
   pupil.position.z = 0.12 * scale;
   pupil.userData.isEye = true;
-  grp.add(ring, pupil);
+  grp.add(ring, pupil, makeGlowSprite(0xff1e42, 0.65 * scale, 0.72));
   grp.userData.isEye = true;
   parent.add(grp);
   return grp;
@@ -462,27 +774,25 @@ function buildProceduralMonster(mtype, grad) {
   root.add(body);
   const armor = toon(0x2a141c, grad, 0x3f101d, 0.25);
   const crimson = toon(0x9f1239, grad, 0xff1e42, 0.45);
-  const metal = toon(0x1f2937, grad);
   let eyeMesh = null;
 
   if (mtype === 0) { // Kankrelat
-    addContactShadow(root, 0.6, grad);
-    const shell = new T.Mesh(new T.BoxGeometry(0.82, 0.42, 1.05), crimson);
-    shell.position.y = 0.48;
+    const shell = new T.Mesh(new T.SphereGeometry(0.52, 10, 8), crimson);
+    shell.scale.set(0.85, 0.55, 1.15);
+    shell.position.y = 0.46;
     body.add(shell);
-    for (const sx of [-0.46, 0.46]) {
-      for (const sz of [-0.32, 0.32]) {
-        const leg = new T.Mesh(new T.BoxGeometry(0.12, 0.46, 0.12), armor);
+    for (const sx of [-0.42, 0.42]) {
+      for (const sz of [-0.30, 0.30]) {
+        const leg = new T.Mesh(new T.CylinderGeometry(0.05, 0.03, 0.46, 6), armor);
         leg.position.set(sx, 0.24, sz);
+        leg.rotation.z = sx > 0 ? -0.35 : 0.35;
         body.add(leg);
       }
     }
-    eyeMesh = addXanaEye(body, new T.Vector3(0, 0.68, 0.18), 1.0, grad);
+    eyeMesh = addXanaEye(body, new T.Vector3(0, 0.64, 0.18), 1.0, grad);
   } else if (mtype === 1) { // Blok
-    addContactShadow(root, 0.85, grad);
     const cube = new T.Mesh(new T.BoxGeometry(1.18, 1.18, 1.18), armor);
-    cube.position.y = 0.0;
-    const band = new T.Mesh(new T.BoxGeometry(1.22, 0.28, 1.22), crimson);
+    const band = new T.Mesh(new T.BoxGeometry(1.22, 0.26, 1.22), crimson);
     cube.add(band);
     body.add(cube);
     for (let i = 0; i < 4; i++) {
@@ -492,17 +802,15 @@ function buildProceduralMonster(mtype, grad) {
       if (i === 0) eyeMesh = e;
     }
   } else if (mtype === 2) { // Hornet
-    addContactShadow(root, 0.65, grad);
     const fuse = new T.Mesh(new T.ConeGeometry(0.32, 1.35, 8), armor);
     fuse.rotation.x = Math.PI / 2;
     body.add(fuse);
-    const wMat = new T.MeshBasicMaterial({ color: 0xfda4af, transparent: true, opacity: 0.55, side: T.DoubleSide });
+    const wMat = new T.MeshBasicMaterial({ color: 0xfda4af, transparent: true, opacity: 0.60, side: T.DoubleSide, blending: T.AdditiveBlending, depthWrite: false });
     const wingL = new T.Mesh(new T.BoxGeometry(1.3, 0.03, 0.35), wMat); wingL.position.set(-0.7, 0.14, 0);
     const wingR = new T.Mesh(new T.BoxGeometry(1.3, 0.03, 0.35), wMat); wingR.position.set(0.7, 0.14, 0);
     body.add(wingL, wingR);
     eyeMesh = addXanaEye(body, new T.Vector3(0, 0.16, 0.52), 1.1, grad);
   } else { // Megatank
-    addContactShadow(root, 1.25, grad);
     const sphere = new T.Mesh(new T.SphereGeometry(1.12, 16, 12), armor);
     const eq = new T.Mesh(new T.TorusGeometry(1.08, 0.12, 8, 24), new T.MeshBasicMaterial({ color: 0xff1e42 }));
     eq.rotation.x = Math.PI / 2;
@@ -510,10 +818,431 @@ function buildProceduralMonster(mtype, grad) {
     body.add(sphere);
     eyeMesh = addXanaEye(body, new T.Vector3(0, 0.1, 1.02), 1.65, grad);
   }
+  enableMeshShadows(root);
   return { root, body, eyeMesh, mtype };
 }
 
-// ------------------------------------------------------------------ Deterministic Sector Geometry
+// ------------------------------------------------------------------ Deterministic Sector World, Sky Dome & Digital Sea
+function buildSkyDome(st, world, sec) {
+  const T = window.THREE;
+  const sunDir = new T.Vector3(...(sec.sunDir || [0.5, 0.6, 0.6])).normalize();
+  const mat = new T.ShaderMaterial({
+    side: T.BackSide,
+    depthWrite: false,
+    fog: false,
+    uniforms: {
+      uTime: { value: 0 },
+      uSector: { value: sec.id },
+      uZenith: { value: new T.Color(sec.zenith) },
+      uMid: { value: new T.Color(sec.mid) },
+      uHorizon: { value: new T.Color(sec.horizon) },
+      uAccent: { value: new T.Color(sec.edge) },
+      uSunDir: { value: sunDir },
+    },
+    vertexShader: `
+      varying vec3 vDir;
+      void main() {
+        vDir = normalize(position);
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime;
+      uniform float uSector;
+      uniform vec3 uZenith;
+      uniform vec3 uMid;
+      uniform vec3 uHorizon;
+      uniform vec3 uAccent;
+      uniform vec3 uSunDir;
+      varying vec3 vDir;
+
+      void main() {
+        vec3 d = normalize(vDir);
+        float y = d.y;
+        float tUp = clamp(y, 0.0, 1.0);
+        vec3 col = mix(uHorizon, uMid, smoothstep(0.0, 0.26, tUp));
+        col = mix(col, uZenith, smoothstep(0.20, 0.85, tUp));
+
+        // Lower hemisphere fades smoothly into horizon mist / ocean reflection (never black void)
+        vec3 lowerCol = mix(uHorizon, mix(uHorizon, uAccent * 0.45, 0.35), smoothstep(0.0, -0.55, y));
+        col = mix(lowerCol, col, smoothstep(-0.06, 0.02, y));
+
+        // Sun disc + atmospheric bloom halo
+        float sDot = max(dot(d, normalize(uSunDir)), 0.0);
+        if (abs(uSector - 4.0) > 0.2) {
+          float corona = pow(sDot, 10.0) * 0.38 + pow(sDot, 48.0) * 0.45;
+          float disc = smoothstep(0.9965, 0.9990, sDot) * 1.15;
+          vec3 sunTint = abs(uSector - 1.0) < 0.2 ? vec3(1.0, 0.94, 0.72) : vec3(1.0, 0.99, 0.94);
+          col += sunTint * (corona + disc);
+        }
+
+        float az = atan(d.z, d.x);
+
+        // Desert: hazy distant sunlit canyon / mesa silhouettes
+        if (abs(uSector - 1.0) < 0.2) {
+          float mesaA = 0.045 + 0.032 * sin(az * 7.0 + 1.1) + 0.018 * step(0.2, sin(az * 13.0));
+          float mesaB = 0.028 + 0.020 * sin(az * 11.0 - 0.8) + 0.012 * cos(az * 5.0);
+          float inMesaA = 1.0 - smoothstep(mesaA - 0.008, mesaA + 0.008, y);
+          float inMesaB = 1.0 - smoothstep(mesaB - 0.006, mesaB + 0.006, y);
+          float aboveLow = smoothstep(-0.05, 0.0, y);
+          col = mix(col, vec3(0.84, 0.48, 0.26) * 0.85 + uHorizon * 0.25, inMesaA * aboveLow * 0.42);
+          col = mix(col, vec3(0.75, 0.39, 0.20) * 0.78 + uHorizon * 0.30, inMesaB * aboveLow * 0.52);
+        }
+
+        // Forest: soft misty volumetric horizon veil
+        if (abs(uSector) < 0.2) {
+          float mist = sin(az * 5.0 + uTime * 0.14) * 0.5 + 0.5;
+          float band = smoothstep(0.26, 0.0, abs(y - 0.04));
+          col = mix(col, vec3(0.84, 0.99, 0.94), band * (0.25 + 0.2 * mist));
+        }
+
+        // Ice: shimmering polar aurora ribbons
+        if (abs(uSector - 2.0) < 0.2) {
+          float wave = sin(az * 6.0 + uTime * 0.35 + d.y * 8.0) * 0.5 + 0.5;
+          float cur = smoothstep(0.14, 0.52, y) * (1.0 - smoothstep(0.55, 0.92, y));
+          vec3 aur = mix(vec3(0.15, 0.95, 0.82), vec3(0.45, 0.55, 1.0), wave);
+          col += aur * pow(wave, 2.2) * cur * 0.36;
+        }
+
+        // Mountain: soft cloud deck layers below horizon rim
+        if (abs(uSector - 3.0) < 0.2) {
+          float cld = sin(az * 8.0 - uTime * 0.12) * 0.5 + 0.5;
+          float cBand = smoothstep(0.22, -0.04, y) * smoothstep(-0.22, 0.02, y);
+          col = mix(col, vec3(0.94, 0.89, 1.0), cBand * (0.32 + 0.22 * cld));
+        }
+
+        // Sector 5 (Carthage): electric royal-blue spherical grid & traveling data veins
+        if (abs(uSector - 4.0) < 0.2) {
+          float lon = abs(fract(az / 6.2831853 * 24.0) - 0.5);
+          float lat = abs(fract((y + 1.0) * 9.0) - 0.5);
+          float grid = max(smoothstep(0.455, 0.49, 0.5 - lon), smoothstep(0.455, 0.49, 0.5 - lat));
+          float pulse = 0.55 + 0.45 * sin(uTime * 2.2 + y * 10.0 + az * 4.0);
+          col += vec3(0.0, 0.90, 1.0) * grid * pulse * 0.58;
+        }
+
+        gl_FragColor = vec4(col, 1.0);
+      }
+    `,
+  });
+  const mesh = new T.Mesh(new T.SphereGeometry(210, 40, 28), mat);
+  mesh.renderOrder = -10;
+  world.add(mesh);
+  st.skyMesh = mesh;
+  st.skyMat = mat;
+}
+
+function createFloatingPlateau(T, w, d, skirtDepth, rng, topMat, cliffMat, wireColor, yBias = 0) {
+  const grp = new T.Group();
+  grp.position.y = yBias;
+  const hw = w * 0.5, hd = d * 0.5;
+  const chX = Math.min(hw * 0.24, 1.8);
+  const chZ = Math.min(hd * 0.24, 1.8);
+
+  // 8-vertex chamfered octagonal perimeter covering the walkable [w, d] footprint
+  const pts2D = [
+    [-hw + chX, -hd],
+    [hw - chX, -hd],
+    [hw, -hd + chZ],
+    [hw, hd - chZ],
+    [hw - chX, hd],
+    [-hw + chX, hd],
+    [-hw, hd - chZ],
+    [-hw, -hd + chZ],
+  ];
+
+  // Top walkable cap built on XY shape rotated cleanly to XZ with max.y = 0
+  const sh = new T.Shape();
+  sh.moveTo(pts2D[0][0], pts2D[0][1]);
+  for (let i = 1; i < pts2D.length; i++) sh.lineTo(pts2D[i][0], pts2D[i][1]);
+  sh.closePath();
+
+  const topGeo = new T.ExtrudeGeometry(sh, {
+    depth: 0.26,
+    bevelEnabled: true,
+    bevelThickness: 0.14,
+    bevelSize: 0.16,
+    bevelSegments: 1,
+    curveSegments: 1,
+  });
+  topGeo.rotateX(Math.PI / 2);
+  topGeo.computeBoundingBox();
+  topGeo.translate(0, -topGeo.boundingBox.max.y, 0);
+
+  // Clean planar world-scale UVs on top & side bevels so sandstone/moss/ice/circuits tile sharply
+  const posAttr = topGeo.getAttribute("position");
+  const uvAttr = topGeo.getAttribute("uv");
+  for (let i = 0; i < posAttr.count; i++) {
+    const px = posAttr.getX(i), py = posAttr.getY(i), pz = posAttr.getZ(i);
+    uvAttr.setXY(i, (px + hw) / 7.5 + py * 0.12, (pz + hd) / 7.5 - py * 0.12);
+  }
+  uvAttr.needsUpdate = true;
+  topGeo.computeVertexNormals();
+
+  const topMesh = new T.Mesh(topGeo, topMat);
+  topMesh.castShadow = true;
+  topMesh.receiveShadow = true;
+  grp.add(topMesh);
+
+  // Multi-ring tapered jagged cliff underside hanging down below the top cap
+  const ringFrac = [
+    { scale: 1.0, y: -0.28, jitter: 0.0 },
+    { scale: 0.84, y: -skirtDepth * 0.36, jitter: 0.12 },
+    { scale: 0.50, y: -skirtDepth * 0.72, jitter: 0.16 },
+  ];
+  const rings = ringFrac.map((rf) => pts2D.map(([px, pz]) => {
+    const j = 1.0 + (rng() - 0.5) * rf.jitter;
+    const vy = rf.y + (rng() - 0.5) * (rf.jitter * 1.8);
+    return [px * rf.scale * j, vy, pz * rf.scale * j];
+  }));
+  const apex = [(rng() - 0.5) * hw * 0.22, -skirtDepth, (rng() - 0.5) * hd * 0.22];
+
+  const cVerts = [];
+  const cUVs = [];
+  const pushTri = (a, b, c) => {
+    cVerts.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
+    cUVs.push((a[0] + hw) / 8, (a[1] + skirtDepth) / 8, (b[0] + hw) / 8, (b[1] + skirtDepth) / 8, (c[0] + hw) / 8, (c[1] + skirtDepth) / 8);
+  };
+  const N = pts2D.length;
+  for (let r = 0; r < rings.length - 1; r++) {
+    const cur = rings[r], nxt = rings[r + 1];
+    for (let i = 0; i < N; i++) {
+      const i2 = (i + 1) % N;
+      pushTri(cur[i], nxt[i], cur[i2]);
+      pushTri(cur[i2], nxt[i], nxt[i2]);
+    }
+  }
+  const lastRing = rings[rings.length - 1];
+  for (let i = 0; i < N; i++) {
+    pushTri(lastRing[i], apex, lastRing[(i + 1) % N]);
+  }
+  const cliffGeo = new T.BufferGeometry();
+  cliffGeo.setAttribute("position", new T.Float32BufferAttribute(cVerts, 3));
+  cliffGeo.setAttribute("uv", new T.Float32BufferAttribute(cUVs, 2));
+  cliffGeo.computeVertexNormals();
+  const cliffMesh = new T.Mesh(cliffGeo, cliffMat);
+  cliffMesh.castShadow = true;
+  cliffMesh.receiveShadow = true;
+  grp.add(cliffMesh);
+
+  // Delicate glowing Lyoko Wire rim tracing the chamfered plateau edge
+  const wirePts = pts2D.map(([px, pz]) => new T.Vector3(px * 0.99, 0.025, pz * 0.99));
+  const wireGeo = new T.BufferGeometry().setFromPoints(wirePts);
+  const wireMat = new T.LineBasicMaterial({ color: wireColor, transparent: true, opacity: 0.72 });
+  grp.add(new T.LineLoop(wireGeo, wireMat));
+
+  return grp;
+}
+
+function buildWayTower(st, world, rng) {
+  const T = window.THREE;
+  st.binTex = makeWayTowerTexture();
+  const towerGrp = new T.Group();
+
+  // Sleek pearlescent white / silver-grey cylinder + scrolling vertical binary digits
+  const towerMat = new T.MeshStandardMaterial({
+    map: st.binTex,
+    color: 0xffffff,
+    emissive: new T.Color(0xd0e8ff),
+    emissiveMap: st.binTex,
+    emissiveIntensity: 0.42,
+    roughness: 0.26,
+    metalness: 0.18,
+  });
+  const towerCol = new T.Mesh(new T.CylinderGeometry(1.88, 2.28, 21.5, 32, 1, false), towerMat);
+  towerCol.position.y = 10.75;
+  towerCol.castShadow = true;
+  towerCol.receiveShadow = true;
+  towerGrp.add(towerCol);
+
+  // Pearlescent upper crown spire
+  const crownMat = new T.MeshStandardMaterial({ color: 0xf4f9ff, emissive: 0x99dcff, emissiveIntensity: 0.35, roughness: 0.2, metalness: 0.35 });
+  const towerCap = new T.Mesh(new T.CylinderGeometry(0.65, 2.02, 3.0, 24), crownMat);
+  towerCap.position.y = 22.8;
+  towerCap.castShadow = true;
+  towerGrp.add(towerCap);
+
+  // Sculpted glowing entrance alcoves (+Z & -Z)
+  const portalMat = new T.MeshBasicMaterial({ color: 0x99f6ff, transparent: true, opacity: 0.78 });
+  for (const sz of [-2.12, 2.12]) {
+    const door = new T.Mesh(new T.BoxGeometry(1.3, 3.0, 0.16), portalMat);
+    door.position.set(0, 1.5, sz);
+    towerGrp.add(door);
+  }
+
+  // Translucent additive outer aura shell (pulsing crimson for X.A.N.A., ice-cyan/white when neutral/deactivated)
+  const initCol = st.mode === 1 ? 0xff1e42 : 0x5ce1ff;
+  const auraMat = new T.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    side: T.DoubleSide,
+    blending: T.AdditiveBlending,
+    uniforms: {
+      uTime: { value: 0 },
+      uColor: { value: new T.Color(initCol) },
+    },
+    vertexShader: `
+      varying vec2 vUv;
+      varying vec3 vNormalW;
+      varying vec3 vViewDir;
+      void main() {
+        vUv = uv;
+        vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
+        vNormalW = normalize(normalMatrix * normal);
+        vViewDir = normalize(-mvPos.xyz);
+        gl_Position = projectionMatrix * mvPos;
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime;
+      uniform vec3 uColor;
+      varying vec2 vUv;
+      varying vec3 vNormalW;
+      varying vec3 vViewDir;
+      void main() {
+        float fres = pow(1.0 - abs(dot(normalize(vNormalW), normalize(vViewDir))), 2.1);
+        float band = 0.55 + 0.45 * sin(vUv.y * 28.0 - uTime * 3.4);
+        float vertFade = smoothstep(0.0, 0.08, vUv.y) * (1.0 - smoothstep(0.88, 1.0, vUv.y));
+        float alpha = (0.14 + 0.52 * fres) * (0.65 + 0.35 * band) * vertFade;
+        gl_FragColor = vec4(uColor * (0.9 + 0.5 * fres), alpha);
+      }
+    `,
+  });
+  const auraMesh = new T.Mesh(new T.CylinderGeometry(2.22, 2.72, 22.0, 32, 1, true), auraMat);
+  auraMesh.position.y = 11.0;
+  towerGrp.add(auraMesh);
+
+  // Soft skyward light beam extending cleanly into the clouds/dome
+  const beamMat = new T.MeshBasicMaterial({
+    color: initCol,
+    transparent: true,
+    opacity: 0.20,
+    blending: T.AdditiveBlending,
+    depthWrite: false,
+    side: T.DoubleSide,
+  });
+  const beamMesh = new T.Mesh(new T.CylinderGeometry(0.42, 1.65, 48.0, 24, 1, true), beamMat);
+  beamMesh.position.y = 43.0;
+  towerGrp.add(beamMesh);
+
+  // Flat concentric glowing floor halo rings (zero opaque torus hoops!)
+  const ringMat = new T.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    blending: T.AdditiveBlending,
+    uniforms: {
+      uTime: { value: 0 },
+      uColor: { value: new T.Color(initCol) },
+    },
+    vertexShader: `
+      varying vec2 vUv;
+      void main() { vUv = uv * 2.0 - 1.0; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }
+    `,
+    fragmentShader: `
+      uniform float uTime;
+      uniform vec3 uColor;
+      varying vec2 vUv;
+      void main() {
+        float r = length(vUv);
+        if (r > 1.0 || r < 0.38) discard;
+        float ring1 = exp(-pow((r - 0.88) * 26.0, 2.0));
+        float ring2 = exp(-pow((r - 0.68) * 32.0, 2.0));
+        float pulse = 0.7 + 0.3 * sin(uTime * 3.0 - r * 10.0);
+        float alpha = (ring1 * 0.72 + ring2 * 0.45 + 0.10 * (1.0 - r)) * pulse;
+        gl_FragColor = vec4(uColor, alpha);
+      }
+    `,
+  });
+  const ringMesh = new T.Mesh(new T.CircleGeometry(5.6, 48), ringMat);
+  ringMesh.rotation.x = -Math.PI / 2;
+  ringMesh.position.y = 0.035;
+  towerGrp.add(ringMesh);
+
+  // Delicate Lyoko Wire radial conduits on the central plateau converging on the Way Tower
+  const radColor = st.sectorInfo?.edge || 0x00f0ff;
+  const lineMat = new T.LineBasicMaterial({ color: radColor, transparent: true, opacity: 0.45 });
+  for (let c = 0; c < 4; c++) {
+    const ang = (c * Math.PI) / 2;
+    const pts = [
+      new T.Vector3(Math.cos(ang) * 4.8, 0.025, Math.sin(ang) * 4.8),
+      new T.Vector3(Math.cos(ang) * 12.2, 0.025, Math.sin(ang) * 12.2),
+    ];
+    towerGrp.add(new T.Line(new T.BufferGeometry().setFromPoints(pts), lineMat));
+  }
+
+  world.add(towerGrp);
+  st.towerMesh = {
+    grp: towerGrp,
+    auraMat,
+    ringMat,
+    beamMat,
+    haloMat: auraMat.uniforms.uColor.value, // compatibility alias if needed
+    portalMat,
+  };
+}
+
+function buildDigitalSea(st, world, sec) {
+  const T = window.THREE;
+  const mat = new T.ShaderMaterial({
+    fog: false,
+    uniforms: {
+      uTime: { value: 0 },
+      uFogColor: { value: new T.Color(sec.fog) },
+      uFogDensity: { value: sec.fogDensity || 0.0058 },
+      uAccent: { value: new T.Color(sec.id === 1 ? 0x00d4ff : sec.edge) },
+    },
+    vertexShader: `
+      uniform float uTime;
+      varying vec3 vWorldPos;
+      varying float vElev;
+      void main() {
+        vec3 p = position;
+        float w1 = sin(p.x * 0.14 + uTime * 1.45) * cos(p.y * 0.12 - uTime * 1.15);
+        float w2 = sin((p.x + p.y) * 0.22 - uTime * 2.1) * 0.45;
+        float elev = (w1 + w2) * 0.55;
+        p.z += elev;
+        vec4 wp = modelMatrix * vec4(p, 1.0);
+        vWorldPos = wp.xyz;
+        vElev = elev;
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime;
+      uniform vec3 uFogColor;
+      uniform float uFogDensity;
+      uniform vec3 uAccent;
+      varying vec3 vWorldPos;
+      varying float vElev;
+      void main() {
+        vec2 uv = vWorldPos.xz * 0.12;
+        float gX = abs(fract(uv.x) - 0.5);
+        float gZ = abs(fract(uv.y - uTime * 0.18) - 0.5);
+        float grid = max(smoothstep(0.45, 0.495, gX), smoothstep(0.45, 0.495, gZ));
+        float crest = smoothstep(-0.3, 0.75, vElev);
+
+        vec3 deepSea = vec3(0.015, 0.075, 0.25);
+        vec3 midSea = vec3(0.03, 0.26, 0.62);
+        vec3 crestSea = mix(vec3(0.0, 0.88, 1.0), uAccent, 0.22);
+
+        vec3 col = mix(deepSea, midSea, crest * 0.75);
+        col = mix(col, crestSea, smoothstep(0.62, 1.0, crest) * 0.65);
+        col += crestSea * grid * (0.38 + 0.32 * sin(uTime * 2.5 + vWorldPos.x * 0.1));
+
+        float dist = length(vWorldPos.xz);
+        float fogAmt = 1.0 - exp(-pow(dist * uFogDensity * 0.68, 2.0));
+        col = mix(col, uFogColor, clamp(fogAmt, 0.0, 1.0));
+        gl_FragColor = vec4(col, 1.0);
+      }
+    `,
+  });
+  const sea = new T.Mesh(new T.PlaneGeometry(440, 440, 88, 88), mat);
+  sea.rotation.x = -Math.PI / 2;
+  sea.position.y = -15.5;
+  world.add(sea);
+  st.seaMesh = sea;
+  st.seaMat = mat;
+}
+
 function buildSectorWorld(st) {
   const T = window.THREE;
   const rng = mulberry32(st.seed);
@@ -527,19 +1256,34 @@ function buildSectorWorld(st) {
   st.pickups = [];     // { id, x, y, z, kind, cd, mesh }
   st.covers = [];
 
-  const platMat = toon(sec.plat, st.grad);
-  const edgeMat = toon(sec.edge, st.grad, sec.edge, 0.25);
-  const darkBaseMat = toon(0x0b1628, st.grad);
+  buildSkyDome(st, world, sec);
 
-  function addPlatform(x, y, z, w, h, d, isTrim = true) {
-    const mesh = new T.Mesh(new T.BoxGeometry(w, h, d), platMat);
-    mesh.position.set(x, y - h / 2, z);
-    world.add(mesh);
-    if (isTrim) {
-      const trim = new T.Mesh(new T.BoxGeometry(w + 0.22, 0.22, d + 0.22), edgeMat);
-      trim.position.set(x, y - 0.11, z);
-      world.add(trim);
-    }
+  const { diffTex, bumpTex } = makeSectorTextures(sec, st.seed);
+  st.disposables.push(diffTex, bumpTex);
+
+  const topMat = new T.MeshStandardMaterial({
+    map: diffTex,
+    bumpMap: bumpTex,
+    bumpScale: sec.id === 2 ? 0.08 : 0.20,
+    roughness: sec.id === 2 ? 0.24 : sec.id === 4 ? 0.32 : 0.78,
+    metalness: sec.id === 4 ? 0.42 : sec.id === 2 ? 0.18 : 0.05,
+    emissive: sec.id === 4 ? new T.Color(0x06206e) : new T.Color(0x000000),
+    emissiveIntensity: sec.id === 4 ? 0.45 : 0.0,
+  });
+  const cliffMat = new T.MeshStandardMaterial({
+    color: sec.cliff,
+    bumpMap: bumpTex,
+    bumpScale: 0.25,
+    roughness: sec.id === 2 ? 0.35 : 0.88,
+    metalness: sec.id === 4 ? 0.35 : 0.05,
+    flatShading: true,
+  });
+
+  function addPlatform(x, y, z, w, h, d, yVisBias = 0) {
+    const skirtDepth = Math.max(h + 1.8, Math.min(w, d) * 0.56);
+    const plat = createFloatingPlateau(T, w, d, skirtDepth, rng, topMat, cliffMat, sec.edge, yVisBias);
+    plat.position.set(x, y + yVisBias, z);
+    world.add(plat);
     st.colliders.push({
       minX: x - w / 2, maxX: x + w / 2,
       minY: y - h, maxY: y,
@@ -548,11 +1292,97 @@ function buildSectorWorld(st) {
     });
   }
 
-  function addCover(x, y, z, w, h, d, colHex) {
-    const m = new T.Mesh(new T.BoxGeometry(w, h, d), toon(colHex || sec.edge, st.grad));
-    m.position.set(x, y + h / 2, z);
-    world.add(m);
-    st.covers.push(m);
+  function addRockSpireVisual(grp, h, baseW, mat, spireCount = 3) {
+    for (let k = 0; k < spireCount; k++) {
+      const kh = h * (0.65 + rng() * 0.48);
+      const rTop = Math.max(0.14, baseW * (0.12 + rng() * 0.16));
+      const rBot = baseW * (0.36 + rng() * 0.24);
+      const spire = new T.Mesh(new T.CylinderGeometry(rTop, rBot, kh, 6), mat);
+      spire.position.set((k - (spireCount - 1) * 0.5) * 0.36, kh * 0.5, (rng() - 0.5) * 0.35);
+      spire.rotation.set((rng() - 0.5) * 0.18, rng() * Math.PI, (rng() - 0.5) * 0.20);
+      spire.castShadow = true;
+      spire.receiveShadow = true;
+      grp.add(spire);
+    }
+    // Natural base boulders
+    for (let b = 0; b < 2; b++) {
+      const rad = baseW * (0.28 + rng() * 0.18);
+      const bdr = new T.Mesh(new T.DodecahedronGeometry(rad, 0), mat);
+      bdr.position.set((b === 0 ? -0.45 : 0.48) * baseW, rad * 0.55, (rng() - 0.5) * 0.5);
+      bdr.rotation.set(rng() * 2, rng() * 2, 0);
+      bdr.castShadow = true;
+      bdr.receiveShadow = true;
+      grp.add(bdr);
+    }
+  }
+
+  function addCover(x, y, z, w, h, d, style = "auto", isArch = false) {
+    const grp = new T.Group();
+    grp.position.set(x, y, z);
+
+    if (sec.id === 0 && style !== "pillar") { // Forest sculpted gnarled trunk + lush canopy
+      const trunkMat = toon(0x6e472b, st.grad);
+      const bark = new T.Mesh(new T.CylinderGeometry(0.32, 0.62, h, 7), trunkMat);
+      bark.position.y = h * 0.5;
+      bark.castShadow = true; bark.receiveShadow = true;
+      grp.add(bark);
+      const leafMat = toon(0x16a34a, st.grad, 0x34d399, 0.15);
+      for (const [ox, oy, oz, rr] of [[0, h + 1.0, 0, 2.0], [-0.9, h + 0.5, 0.5, 1.35], [0.85, h + 0.4, -0.5, 1.3]]) {
+        const crown = new T.Mesh(new T.IcosahedronGeometry(rr, 1), leafMat);
+        crown.position.set(ox, oy, oz);
+        crown.castShadow = true; crown.receiveShadow = true;
+        grp.add(crown);
+      }
+    } else if (sec.id === 1) { // Desert tapered jagged sandstone spires, boulders & natural arches
+      const sandMat = new T.MeshStandardMaterial({
+        color: 0xd48442,
+        bumpMap: bumpTex,
+        bumpScale: 0.25,
+        roughness: 0.88,
+        flatShading: true,
+      });
+      if (isArch) {
+        for (const side of [-0.95, 0.95]) {
+          const leg = new T.Mesh(new T.CylinderGeometry(0.38, 0.62, h, 6), sandMat);
+          leg.position.set(side, h * 0.5, 0);
+          leg.rotation.z = side > 0 ? 0.18 : -0.18;
+          leg.castShadow = true; leg.receiveShadow = true;
+          grp.add(leg);
+        }
+        const span = new T.Mesh(new T.DodecahedronGeometry(0.85, 0), sandMat);
+        span.scale.set(1.75, 0.52, 0.85);
+        span.position.set(0, h * 0.92, 0);
+        span.castShadow = true; span.receiveShadow = true;
+        grp.add(span);
+      } else {
+        addRockSpireVisual(grp, h * 1.15, Math.max(w, d) * 0.62, sandMat, 3);
+      }
+    } else if (sec.id === 2) { // Ice translucent faceted crystal shards
+      const iceMat = new T.MeshStandardMaterial({
+        color: 0xa5f3fc,
+        emissive: 0x0891b2,
+        emissiveIntensity: 0.22,
+        roughness: 0.14,
+        metalness: 0.18,
+        transparent: true,
+        opacity: 0.88,
+        flatShading: true,
+      });
+      addRockSpireVisual(grp, h * 1.2, Math.max(w, d) * 0.58, iceMat, 3);
+    } else if (sec.id === 3) { // Mountain stratified slate spires
+      addRockSpireVisual(grp, h * 1.15, Math.max(w, d) * 0.60, cliffMat, 2);
+    } else { // Sector 5 (Carthage) glowing cyber pylons
+      const pylonMat = new T.MeshStandardMaterial({ color: 0x1642b8, emissive: 0x0ea5e9, emissiveIntensity: 0.35, roughness: 0.25, metalness: 0.5 });
+      const cyl = new T.Mesh(new T.CylinderGeometry(0.42, 0.72, h, 6), pylonMat);
+      cyl.position.y = h * 0.5;
+      cyl.castShadow = true; cyl.receiveShadow = true;
+      const ring = new T.Mesh(new T.TorusGeometry(0.68, 0.06, 6, 18), new T.MeshBasicMaterial({ color: 0x00f0ff }));
+      ring.rotation.x = Math.PI / 2; ring.position.y = h * 0.72;
+      grp.add(cyl, ring);
+    }
+
+    world.add(grp);
+    st.covers.push(grp);
     st.colliders.push({
       minX: x - w / 2, maxX: x + w / 2,
       minY: y, maxY: y + h,
@@ -561,36 +1391,16 @@ function buildSectorWorld(st) {
     });
   }
 
-  // Central arena plateau around Way Tower
+  // Central sculpted floating arena around Way Tower
   addPlatform(0, 0, 0, 26, 3.2, 26);
+  buildWayTower(st, world, rng);
 
-  // Way Tower at (0, 0, 0)
-  st.binTex = makeBinaryTexture();
-  const towerGrp = new T.Group();
-  const towerCol = new T.Mesh(
-    new T.CylinderGeometry(2.15, 2.35, 18, 12, 1, true),
-    new T.MeshBasicMaterial({ map: st.binTex, side: T.DoubleSide }),
-  );
-  towerCol.position.y = 9.0;
-  const towerCap = new T.Mesh(new T.CylinderGeometry(2.5, 2.5, 0.5, 12), edgeMat);
-  towerCap.position.y = 18.0;
-  const baseRingMat = new T.MeshBasicMaterial({ color: st.mode === 1 ? 0xff2a4b : 0x38bdf8, transparent: true, opacity: 0.72, side: T.DoubleSide });
-  const towerRing = new T.Mesh(new T.RingGeometry(4.2, 4.9, 32), baseRingMat);
-  towerRing.rotation.x = -Math.PI / 2;
-  towerRing.position.y = 0.06;
-  const haloMat = new T.MeshBasicMaterial({ color: st.mode === 1 ? 0xff2a4b : 0x38bdf8 });
-  const towerHalo = new T.Mesh(new T.TorusGeometry(3.2, 0.18, 8, 32), haloMat);
-  towerHalo.rotation.x = Math.PI / 2;
-  towerHalo.position.y = 6.2;
-  towerGrp.add(towerCol, towerCap, towerRing, towerHalo);
-  world.add(towerGrp);
-  st.towerMesh = { grp: towerGrp, ringMat: baseRingMat, haloMat, ring: towerRing, halo: towerHalo };
-  // Core pillar collider (passable doorway threshold at r < 2.2 triggers Code Lyoko; thin inner core collider 1.1m keeps players around doorway clean)
+  // Inner Way Tower collider
   st.colliders.push({
     minX: -1.1, maxX: 1.1, minY: 0, maxY: 16, minZ: -1.1, maxZ: 1.1, kind: "cover",
   });
 
-  // 4 cardinal bridges & 8 outer platforms
+  // 4 cardinal bridges & 8 sculpted outer platforms (zero Z-fighting bias)
   const outerCount = 8;
   st.spawnPads = [];
   for (let i = 0; i < outerCount; i++) {
@@ -600,85 +1410,78 @@ function buildSectorWorld(st) {
     const px = Math.cos(ang) * dist;
     const pz = Math.sin(ang) * dist;
     const pw = 10 + Math.floor(rng() * 3) * 2;
-    addPlatform(px, py, pz, pw, 2.6, pw);
+    addPlatform(px, py, pz, pw, 2.6, pw, 0.0);
 
-    // Bridge or stepping pad inward toward central plateau
+    // Bridge or stepping pad inward toward central plateau (visual +0.025m prevents Z-fighting)
     const bx = Math.cos(ang) * 16.5;
     const bz = Math.sin(ang) * 16.5;
     const by = py * 0.5;
-    addPlatform(bx, by, bz, i % 2 === 0 ? 5.2 : 4.2, 1.4, i % 2 === 0 ? 5.2 : 4.2, true);
+    addPlatform(bx, by, bz, i % 2 === 0 ? 5.2 : 4.2, 1.4, i % 2 === 0 ? 5.2 : 4.2, 0.025);
 
     if (i % 2 === 0) {
       st.spawnPads.push({ x: px, y: py + 0.1, z: pz, yaw: Math.atan2(-px, -pz) });
     } else {
-      // Pickup pad (vehicles & Life Recharge)
-      const pkind = (i - 1) >> 1; // 0..3
+      const pkind = (i - 1) >> 1;
       const pmesh = buildPickupMesh(pkind, st.grad);
       pmesh.position.set(px, py + 1.0, pz);
       world.add(pmesh);
       st.pickups.push({ id: pkind, x: px, y: py, z: pz, kind: pkind, cd: 0, mesh: pmesh });
     }
 
-    // Sector-themed cover & props
-    if (sec.id === 0) { // Forest cyber-tree
-      addCover(px + 2.6, py, pz + 2.6, 1.1, 3.4, 1.1, 0x7c4a2d);
-      const crown = new T.Mesh(new T.ConeGeometry(2.3, 3.2, 7), toon(0x10b981, st.grad, 0x34d399, 0.25));
-      crown.position.set(px + 2.6, py + 4.8, pz + 2.6);
-      world.add(crown);
-    } else if (sec.id === 1) { // Desert sandstone monolith
-      addCover(px - 2.4, py, pz + 1.8, 1.6, 2.8, 1.6, 0xd97706);
-    } else if (sec.id === 2) { // Ice spire crystal
-      addCover(px + 2.2, py, pz - 2.2, 1.4, 2.6, 1.4, 0x38bdf8);
-    } else if (sec.id === 3) { // Mountain jump pad + spire
-      addCover(px - 2.2, py, pz - 2.2, 1.6, 2.2, 1.6, 0x9333ea);
-      const padMesh = new T.Mesh(new T.CylinderGeometry(1.1, 1.2, 0.25, 16), new T.MeshBasicMaterial({ color: 0x00e5ff }));
-      padMesh.position.set(bx, by + 0.15, bz);
+    // Sector-themed cover & landmarks
+    if (sec.id === 0) {
+      addCover(px + 2.6, py, pz + 2.6, 1.2, 3.4, 1.2, "tree");
+    } else if (sec.id === 1) {
+      addCover(px - 2.4, py, pz + 1.8, 1.7, 2.9, 1.7, "rock", i % 2 === 1);
+    } else if (sec.id === 2) {
+      addCover(px + 2.2, py, pz - 2.2, 1.5, 2.8, 1.5, "ice");
+    } else if (sec.id === 3) {
+      addCover(px - 2.2, py, pz - 2.2, 1.6, 2.5, 1.6, "spire");
+      const padMesh = new T.Mesh(new T.CylinderGeometry(1.15, 1.25, 0.22, 18), new T.MeshBasicMaterial({ color: 0x00f0ff }));
+      padMesh.position.set(bx, by + 0.14, bz);
+      padMesh.add(makeGlowSprite(0x00f0ff, 2.8, 0.55));
       world.add(padMesh);
       st.jumpPads.push({ x: bx, y: by, z: bz, r: 1.5, mesh: padMesh });
-    } else { // Sector 5 tech node cover
-      addCover(px + 2.2, py, pz + 2.2, 1.5, 2.2, 1.5, 0x2563eb);
+    } else {
+      addCover(px + 2.2, py, pz + 2.2, 1.5, 2.4, 1.5, "pylon");
     }
   }
 
-  // Cover pillars inside central plateau so PvP & Co-op have tactical cover
+  // Cover landmarks inside central plateau around Way Tower
   for (let c = 0; c < 4; c++) {
     const ca = (c * Math.PI) / 2 + Math.PI / 4;
-    addCover(Math.cos(ca) * 8.2, 0, Math.sin(ca) * 8.2, 1.6, 2.2, 1.6, sec.plat);
+    addCover(Math.cos(ca) * 8.2, 0, Math.sin(ca) * 8.2, 1.6, 2.5, 1.6, "pillar", sec.id === 1 && c % 2 === 0);
   }
 
-  // Carthage Sector 5 dome shell framing sky
+  // Carthage Sector 5 dome wireframe inner ribs
   if (sec.id === 4) {
     const dome = new T.Mesh(
-      new T.SphereGeometry(58, 18, 12),
-      new T.MeshBasicMaterial({ color: 0x0ea5e9, wireframe: true, transparent: true, opacity: 0.14 }),
+      new T.SphereGeometry(64, 24, 14),
+      new T.MeshBasicMaterial({ color: 0x00e5ff, wireframe: true, transparent: true, opacity: 0.16 }),
     );
     world.add(dome);
   }
 
-  // Digital Sea plane
-  st.seaTex = makeSeaTexture();
-  const sea = new T.Mesh(
-    new T.PlaneGeometry(180, 180, 1, 1),
-    new T.MeshBasicMaterial({ map: st.seaTex, color: 0x00b4d8, transparent: true, opacity: 0.78 }),
-  );
-  sea.rotation.x = -Math.PI / 2;
-  sea.position.y = -8.5;
-  world.add(sea);
-  st.seaMesh = sea;
+  // Custom GLSL animated Digital Sea far below the floating plateaus
+  buildDigitalSea(st, world, sec);
 }
 
 function buildPickupMesh(kind, grad) {
   const T = window.THREE;
   const g = new T.Group();
   const cols = [0xa855f7, 0xf97316, 0x38bdf8, 0x22c55e];
-  const mat = toon(cols[kind] || 0x00e5ff, grad, cols[kind] || 0x00e5ff, 0.5);
+  const col = cols[kind] || 0x00e5ff;
+  const mat = toon(col, grad, col, 0.55);
   if (kind === 3) {
-    const box = new T.Mesh(new T.BoxGeometry(0.75, 0.75, 0.75), mat);
+    const box = new T.Mesh(new T.OctahedronGeometry(0.55, 0), mat);
+    box.castShadow = true;
     g.add(box);
   } else {
-    const board = new T.Mesh(new T.BoxGeometry(0.7, 0.18, 1.35), mat);
+    const board = new T.Mesh(new T.BoxGeometry(0.68, 0.16, 1.38), mat);
+    board.castShadow = true;
     g.add(board);
   }
+  g.add(makeGlowSprite(col, 1.8, 0.62));
   return g;
 }
 
@@ -883,6 +1686,7 @@ LYOKO.show = function (room, box) {
     draggingLook: false,
     lastMouse: { x: 0, y: 0 },
     webgl: false,
+    disposables: [],
     dpr: Math.min(1.5, window.devicePixelRatio || 1),
     frameTimes: [],
     lastFrame: performance.now(),
@@ -936,23 +1740,50 @@ LYOKO.show = function (room, box) {
     st.warriors.push(w);
   }
 
-  // Initialize WebGL renderer gracefully with 2D fallback
+  // Initialize WebGL renderer with ACES Filmic tone mapping, PCFSoft shadows & luminous lighting
   if (typeof window.THREE !== "undefined") {
     try {
       const T = window.THREE;
-      const renderer = new T.WebGLRenderer({ canvas: cv, antialias: false, powerPreference: "high-performance" });
+      const renderer = new T.WebGLRenderer({ canvas: cv, antialias: true, powerPreference: "high-performance" });
       renderer.setPixelRatio(st.dpr);
       renderer.setSize(cv.clientWidth || 640, cv.clientHeight || 400, false);
+      if (T.SRGBColorSpace) renderer.outputColorSpace = T.SRGBColorSpace;
+      renderer.toneMapping = T.ACESFilmicToneMapping;
+      renderer.toneMappingExposure = 1.12;
+      renderer.shadowMap.enabled = true;
+      renderer.shadowMap.type = T.PCFSoftShadowMap;
+
       const sec = LY_SECTORS[sector] || LY_SECTORS[0];
       const scene = new T.Scene();
-      scene.background = new T.Color(sec.sky);
-      scene.fog = new T.FogExp2(sec.fog, 0.011);
+      scene.background = new T.Color(sec.horizon);
+      scene.fog = new T.FogExp2(sec.fog, sec.fogDensity || 0.0058);
 
-      const cam = new T.PerspectiveCamera(62, (cv.clientWidth || 640) / Math.max(1, cv.clientHeight || 400), 0.2, 220);
-      scene.add(new T.HemisphereLight(0xdbf4ff, 0x0b1628, 1.15));
-      const sun = new T.DirectionalLight(0xffffff, 1.35);
-      sun.position.set(18, 34, 22);
+      const cam = new T.PerspectiveCamera(62, (cv.clientWidth || 640) / Math.max(1, cv.clientHeight || 400), 0.2, 380);
+      scene.add(new T.HemisphereLight(sec.hemiSky, sec.hemiGround, 1.05));
+
+      const gl = renderer.getContext();
+      const dbgExt = gl && gl.getExtension && gl.getExtension("WEBGL_debug_renderer_info");
+      const glName = dbgExt ? String(gl.getParameter(dbgExt.UNMASKED_RENDERER_WEBGL)) : "";
+      const shSize = /swiftshader/i.test(glName) ? 512 : 1024;
+
+      const [sdx, sdy, sdz] = sec.sunDir || [0.5, 0.6, 0.6];
+      const sun = new T.DirectionalLight(sec.sunCol, sec.sunInt);
+      sun.position.set(sdx * 54, sdy * 54, sdz * 54);
+      sun.castShadow = true;
+      sun.shadow.mapSize.set(shSize, shSize);
+      sun.shadow.camera.left = -40;
+      sun.shadow.camera.right = 40;
+      sun.shadow.camera.top = 40;
+      sun.shadow.camera.bottom = -40;
+      sun.shadow.camera.near = 5;
+      sun.shadow.camera.far = 135;
+      sun.shadow.bias = -0.0006;
+      sun.shadow.normalBias = 0.025;
       scene.add(sun);
+
+      const rim = new T.DirectionalLight(sec.edge, 0.58);
+      rim.position.set(-sdx * 38, 22, -sdz * 38);
+      scene.add(rim);
 
       st.renderer = renderer;
       st.scene = scene;
@@ -974,7 +1805,7 @@ LYOKO.show = function (room, box) {
       // Load Warriors asynchronously via hybrid .glb -> procedural fallback loader
       st.warriors.forEach((w) => {
         const slug = LY_CHARS[w.charId]?.slug || "odd";
-        LYOKO.loadModel(slug, { targetHeight: 1.75 }).then((res) => {
+        LYOKO.loadModel(slug, { targetHeight: 1.80 }).then((res) => {
           if (LYOKO.state !== st || !st.scene || !res.root) return;
           w.model = res;
           res.root.position.set(w.x, w.y, w.z);
@@ -1035,6 +1866,11 @@ LYOKO.unmount = function () {
   if (document.pointerLockElement === st.cv && document.exitPointerLock) {
     try { document.exitPointerLock(); } catch (e) { /* ignore */ }
   }
+  if (st.disposables) {
+    for (const d of st.disposables) {
+      try { d.dispose(); } catch (e) { /* ignore */ }
+    }
+  }
   if (st.renderer) {
     try {
       st.scene?.traverse((obj) => {
@@ -1043,6 +1879,8 @@ LYOKO.unmount = function () {
           const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
           for (const m of mats) {
             if (m.map) m.map.dispose();
+            if (m.bumpMap) m.bumpMap.dispose();
+            if (m.emissiveMap) m.emissiveMap.dispose();
             m.dispose();
           }
         }
@@ -1394,9 +2232,10 @@ function spawnProjectile(st, ownerSeat, kind, x, y, z, vx, vy, vz, dmg, life, ra
     const cols = [0xc084fc, 0xff5fa2, 0xf43f5e, 0x38bdf8, 0x60a5fa];
     const col = isMon ? 0xff1e42 : (cols[kind] || 0x00e5ff);
     mesh = new T.Mesh(
-      kind === 1 ? new T.SphereGeometry(0.28, 8, 6) : new T.BoxGeometry(0.16, 0.16, 0.65),
-      new T.MeshBasicMaterial({ color: col }),
+      kind === 1 ? new T.SphereGeometry(0.26, 10, 8) : new T.BoxGeometry(0.14, 0.14, 0.72),
+      new T.MeshBasicMaterial({ color: 0xffffff }),
     );
+    mesh.add(makeGlowSprite(col, Math.max(1.1, rad * 2.8), 0.92));
     mesh.position.set(x, y, z);
     mesh.lookAt(x + vx, y + vy, z + vz);
     st.scene.add(mesh);
@@ -1518,8 +2357,11 @@ function stepFrame(st, now) {
   }
 
   st.elapsed += dt;
-  if (st.binTex) st.binTex.offset.y -= dt * 0.65;
-  if (st.seaTex) { st.seaTex.offset.x += dt * 0.08; st.seaTex.offset.y += dt * 0.11; }
+  if (st.binTex) st.binTex.offset.y -= dt * 0.36;
+  if (st.skyMat) st.skyMat.uniforms.uTime.value = st.elapsed;
+  if (st.seaMat) st.seaMat.uniforms.uTime.value = st.elapsed;
+  if (st.towerMesh?.auraMat) st.towerMesh.auraMat.uniforms.uTime.value = st.elapsed;
+  if (st.towerMesh?.ringMat) st.towerMesh.ringMat.uniforms.uTime.value = st.elapsed;
 
   // Sub-step active player physics at <= 1/60 s
   if (!st.spec && !st.matchOver && st.meSeat !== null) {
@@ -1936,18 +2778,21 @@ function stepVisuals(st, dt) {
     pk.mesh.position.y = pk.y + 0.9 + Math.sin(st.elapsed * 3.0 + pk.id) * 0.18;
   }
 
-  // Way Tower state color
+  // Way Tower state color (additive outer aura, floor concentric halo rings, sky beam, portal)
   if (st.towerMesh) {
-    let col = 0x38bdf8;
+    let col = 0x5ce1ff;
     if (st.deactivated) col = 0xffffff;
-    else if (st.mode === 1) col = 0xff2a4b;
-    else if (st.towerOwner < st.warriors.length) col = LY_CHARS[st.warriors[st.towerOwner]?.charId || 0]?.color || 0x00e5ff;
-    st.towerMesh.haloMat.color.setHex(col);
-    st.towerMesh.ringMat.color.setHex(col);
-    st.towerMesh.halo.rotation.z += dt * 1.4;
+    else if (st.mode === 1) col = 0xff1e42;
+    else if (st.towerOwner < st.warriors.length) col = LY_CHARS[st.warriors[st.towerOwner]?.charId || 0]?.color || 0x00f0ff;
+    const tw = st.towerMesh;
+    tw.auraMat.uniforms.uColor.value.setHex(col);
+    tw.ringMat.uniforms.uColor.value.setHex(col);
+    tw.beamMat.color.setHex(col);
+    tw.beamMat.opacity = 0.16 + 0.07 * Math.sin(st.elapsed * 3.0);
+    tw.portalMat.color.setHex(col);
   }
 
-  // Warriors
+  // Warriors (embedded GLB animation playback + upgraded anime procedural rigs)
   for (const w of st.warriors) {
     const mod = w.model;
     if (!mod || !mod.root) continue;
@@ -1957,6 +2802,13 @@ function stepVisuals(st, dt) {
     mod.root.rotation.y = w.yaw + Math.PI;
     const spd = Math.hypot(w.vx, w.vz);
     if (mod.mixer && mod.actions) {
+      const want = w.attackT > 0 ? "attack" : (!w.grounded ? "jump" : (spd > 0.6 ? "run" : "idle"));
+      const nxt = mod.actions[want] || mod.actions.idle || null;
+      if (nxt && nxt !== mod.activeAction) {
+        if (mod.activeAction) mod.activeAction.fadeOut(0.15);
+        nxt.reset().fadeIn(0.15).play();
+        mod.activeAction = nxt;
+      }
       mod.mixer.update(dt);
     } else if (mod.rig) {
       const r = mod.rig;
@@ -1968,7 +2820,11 @@ function stepVisuals(st, dt) {
       r.shield.visible = w.shieldT > 0;
       r.wings.visible = w.charId === 1 && w.abilityT > 0;
       r.hover.visible = w.vehicleT > 0;
-      if (r.wings.visible) r.wings.rotation.x = Math.sin(st.elapsed * 10) * 0.25;
+      if (r.wings.visible) {
+        const flap = Math.sin(st.elapsed * 10) * 0.28;
+        if (r.wings.children[0]) r.wings.children[0].rotation.y = flap;
+        if (r.wings.children[1]) r.wings.children[1].rotation.y = -flap;
+      }
       r.body.position.y = w.vehicleT > 0 ? 0.32 : 0;
     }
   }
@@ -2001,6 +2857,9 @@ function stepVisuals(st, dt) {
 
 function updateCamera(st) {
   if (!st.cam) return;
+  const finishSky = () => {
+    if (st.skyMesh) st.skyMesh.position.set(st.cam.position.x, 0, st.cam.position.z);
+  };
   if (st.spec) {
     if (st.specFollow >= 0 && st.warriors[st.specFollow]) {
       const tgt = st.warriors[st.specFollow];
@@ -2016,6 +2875,7 @@ function updateCamera(st) {
       st.cam.position.set(st.specTarget.x + cx, cy, st.specTarget.z + cz);
       st.cam.lookAt(st.specTarget.x, st.specTarget.y, st.specTarget.z);
     }
+    finishSky();
     return;
   }
   const me = st.warriors[st.meSeat];
@@ -2033,6 +2893,7 @@ function updateCamera(st) {
   const safe = clampCamRay(st, pivot, desired);
   st.cam.position.set(safe.x, safe.y, safe.z);
   st.cam.lookAt(pivot.x + fx * 10, pivot.y + Math.sin(me.pitch) * 10, pivot.z + fz * 10);
+  finishSky();
 }
 
 // ------------------------------------------------------------------ HUD, Radar & 2D Fallback

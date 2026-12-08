@@ -1,0 +1,538 @@
+diff --git a/README.md b/README.md
+index 6004f55..e8f427a 100644
+--- a/README.md
++++ b/README.md
+@@ -384,6 +384,18 @@ Two ways to share the air, chosen with `--mac` (every station must use the same
+   down, and leave room in an idle slot for a beacon or a short message without asking for more (while every wish
+   fits into those padded slots the plan is not changed at all). A cycle longer than 700 ms gets its data slots
+   shortened in proportion.
++- **Game mode** (`--game-mode on`, the default; it is the lead's switch). While a Slot Rush race is on (and nobody
++  plays Code Lyoko, whose packets are bigger), every racer's slot is its header plus one car update and everybody
++  else's just a header, and the cycle is not padded to 100 ms: each car updates once per cycle, and a file sent
++  during the race can't stretch the cycle (files and beacons wait for the race to end; short messages still go
++  beside the car updates, on their own codes). Racers say so in a *game* section of their headers (older stations
++  skip it), and the lead knows its own races' players at once. A car update carries at most 2 events, newest first
++  (each still goes out in 1 + 4 updates). In a game-mode header the ACK records come before the optional sections;
++  a member repeats the lead's plan (for a station that can't hear the lead) only if it fits beside its car update,
++  and a lead that doesn't race has room for the next plan too (a racing lead's car update makes way for it while a
++  station joins or leaves). With `--key` (a car update is then 94 bytes, 14 ms at QPSK ½) and every station racing:
++  2 stations 60.5 ms (16.5 updates per car per second instead of 10), 3 stations 84 ms (11.9), 4 stations 107 ms
++  (9.3, about what the normal plan needs then). A lead that only watches shortens it (3 stations: 74 ms).
+ - **Leaving.** A station whose headers stop for 6 cycles and 1.5 s loses its slot (another member reporting that
+   it hears the station counts too); back on the air, it asks for a slot in every join slot and has one at the next
+   plan change. If the *lead* goes silent for 2 cycles, the next lowest address takes over (the cycle numbering and
+@@ -1051,6 +1063,7 @@ Useful flags:
+ | `--codes` | `walsh` (`gold` with `--mac aloha`) | Spreading codes (flowgraph parameter *Codes*): `walsh` = 32-chip Walsh codes × one scrambling sequence, orthogonal inside a time slot; `gold` = 31-chip Gold codes. Spread ALOHA needs Gold codes. Every station must use the same |
+ | `--relay` | `on` | TD-CDMA: pass on messages for stations that can't hear each other, and use relays (section 3.2); also a switch on the dashboard |
+ | `--tx-buffer` | 65536 | ANTSDR TX buffer in samples (16 ms; no underruns measured in the GNU Radio simulator). Raise it if the dashboard shows TX underruns; it only changes the TX → RX offset, which TD-CDMA measures |
++| `--game-mode` | `on` | TD-CDMA, while a Slot Rush race is on: slots of a header + one car update, no 100 ms minimum cycle (section 3.1). `off` keeps the normal plan; it is the lead's setting |
+ | `--tx-lead-min`, `--tx-lead-spare` | 40 ms, 30 ms | TD-CDMA: the transmit lead's floor, and the spare it keeps over the slowest burst's way to the Burst Combiner. `--tx-lead-min 120 --tx-lead-spare 80` is the lead before 8 Dec 2026 (car updates ~75 ms older); `--low-latency` is the same as the defaults |
+ | `--ack-gap` | 0.15 s | Spread ALOHA: minimum pause after an ACK request, so the receiver can answer while the sender is silent. The link layer stretches it automatically to the measured round-trip time. |
+ | `--hd-defer` | 0.25 s | Spread ALOHA: holds new transmissions while a burst for us is arriving, to limit self-interference |
+diff --git a/tests/test_game_mode.py b/tests/test_game_mode.py
+new file mode 100644
+index 0000000..66e8333
+--- /dev/null
++++ b/tests/test_game_mode.py
+@@ -0,0 +1,105 @@
++"""Game mode (TD-CDMA, while a Slot Rush race is on): every slot is a header + one car update, and the cycle
++is not padded to the 100 ms minimum - so each car updates about twice as often.  Simulated air, three
++stations.
++
++    python3 -m tests.test_game_mode
++"""
++import threading
++import time
++
++from tests.test_games import make_stations, run_race, wait
++
++results = []
++
++
++def check(name, ok, detail=""):
++    results.append(bool(ok))
++    print(f"  {'ok  ' if ok else 'FAIL'} {name}" + (f": {detail}" if detail else ""))
++
++
++def cycles(nodes):
++    return {nd.addr: round(nd.mac.tdma.cycle_ms() or 0, 2) for nd in nodes}
++
++
++def heard(nodes, rid):
++    """Car updates each station has heard so far (all other cars)."""
++    return {nd.addr: sum(v.get("seqs", 0) for v in (nd.hub.race_stats(rid).get("rx") or {}).values()) for nd in nodes}
++
++
++def main():
++    air, nodes, tmp = make_stations(3, 25.0)
++    lead = next(nd for nd in nodes if nd.mac.tdma.role == "lead")
++    print(f"three stations on the simulated air, the lead is station {lead.addr}")
++    out = {}
++    try:
++        c0 = cycles(nodes)
++        check("before the race: the normal cycle (padded to 100 ms)", all(99 <= c <= 101 for c in c0.values()), f"{c0} ms")
++
++        th = threading.Thread(target=lambda: out.update(run_race(nodes, 40.0, finish_at={0: 36, 1: 37, 2: 38})),
++                              daemon=True)
++        th.start()
++        assert wait(lambda: any(r["g"] == "race" and r["state"] == "playing" for r in nodes[0].hub.rooms.values()), 60)
++        rid = next(r for r, room in nodes[0].hub.rooms.items() if room["g"] == "race")
++        ok = wait(lambda: all(nd.mac.tdma.status()["game"] for nd in nodes)
++                  and all(0 < c < 90 for c in cycles(nodes).values()), 30)
++        cyc = cycles(nodes)
++        racing = lead.mac.tdma.status()["racing"]
++        check("in the race: game mode on every station, a shorter cycle", ok, f"cycle {cyc} ms, the lead sees racers {racing}")
++        plan = lead.mac.tdma.tl.plan(lead.mac.tdma.next_n).describe()
++        print("     plan: " + ", ".join(f"{'join' if d['owner'] == 0 else 'st ' + str(d['owner'])} {d['len_ms']:.2f} ms"
++                                       for d in plan))
++
++        # car updates per second of air (the simulator may run slower than real time)
++        a0, h0 = lead.radio.now(), heard(nodes, rid)
++        time.sleep(6)
++        a1, h1 = lead.radio.now(), heard(nodes, rid)
++        per_car = {a: round((h1[a] - h0[a]) / 2 / (a1 - a0), 1) for a in h0}
++        want = 1000 / max(cyc.values())
++        check(f"each car updates about once per cycle ({want:.1f}/s of air, was 10)",
++              all(r >= 0.85 * want for r in per_car.values()), f"per car, at each station: {per_car}/s")
++
++        # a short message still gets through beside the car updates
++        rec = nodes[1].send(f"u:{nodes[2].addr}", "text", b"gg", text="gg")
++        ok = wait(lambda: nodes[1].messages[rec["uid"]]["status"] in ("delivered", "read"), 30)
++        check("a short message during the race is delivered", ok, nodes[1].messages[rec["uid"]]["status"])
++
++        # a station that must repeat the lead's plan (for one that can't hear the lead): in a game-mode
++        # slot there is no room for it beside the car update, which comes first
++        relay = nodes[2].mac.tdma
++        relay._relay_sync_needed = lambda now: True
++        a0, h0, s0 = lead.radio.now(), heard(nodes, rid), relay.stats.get("plan_relay_skipped", 0)
++        time.sleep(4)
++        a1, h1 = lead.radio.now(), heard(nodes, rid)
++        del relay._relay_sync_needed
++        per_car = {a: round((h1[a] - h0[a]) / 2 / (a1 - a0), 1) for a in h0}
++        skipped = relay.stats.get("plan_relay_skipped", 0) - s0
++        check("a station that must repeat the lead's plan still sends its car every cycle",
++              skipped > 0 and all(r >= 0.85 * want for r in per_car.values()),
++              f"plans not repeated {skipped}, per car, at each station: {per_car}/s")
++
++        # --game-mode off (the lead's switch): the normal plan comes back while the race goes on
++        lead.mac.tdma.allow_game_mode = False
++        ok = wait(lambda: all(99 <= c <= 101 for c in cycles(nodes).values())
++                  and not any(nd.mac.tdma.status()["game"] for nd in nodes), 20)
++        check("--game-mode off: back to the 100 ms cycle during the race", ok, f"{cycles(nodes)} ms")
++        lead.mac.tdma.allow_game_mode = True
++        ok = wait(lambda: all(0 < c < 90 for c in cycles(nodes).values()), 20)
++        check("... and on again", ok, f"{cycles(nodes)} ms")
++
++        th.join(timeout=120)
++        check("the race: every event reached every station, none twice",
++              out and not out.get("missing") and not out.get("dups"),
++              f"{out.get('events')} events, missing {len(out.get('missing') or [])}, duplicates {out.get('dups')}")
++        ok = wait(lambda: all(99 <= c <= 101 for c in cycles(nodes).values())
++                  and not any(nd.mac.tdma.status()["game"] for nd in nodes), 30)
++        check("after the race: game mode off, the normal cycle again", ok, f"{cycles(nodes)} ms")
++    finally:
++        for nd in nodes:
++            nd.stop()
++    ok = all(results)
++    print(f"game mode: {'PASS' if ok else 'FAIL'} ({sum(results)}/{len(results)} checks)")
++    raise SystemExit(0 if ok else 1)
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/tools/race_latency.py b/tools/race_latency.py
+index f84f874..cc1d6d5 100644
+--- a/tools/race_latency.py
++++ b/tools/race_latency.py
+@@ -38,7 +38,8 @@ COLS = ["time", "station", "room", "car_seat", "car_station", "rate", "age_med",
+         "lead_med", "lead_p90", "rx_med", "rest_med", "sum_med", "lost", "seqs", "my_built_med", "my_lead_med",
+         "my_lead_p90", "tx_lead_setting_ms", "tx_margin_ms", "tx_buffered_ms", "rx_queued_ms", "tx_late",
+         "tx_underruns", "rx_overflows", "cycle_ms", "clock_synced", "clock_rtt_ms", "tx_buffer",
+-        "tx_lead_floor_ms", "tx_lead_spare_ms", "tx_transit_ms", "tx_transit_small_ms", "tx_lead_jumps"]
++        "tx_lead_floor_ms", "tx_lead_spare_ms", "tx_transit_ms", "tx_transit_small_ms", "tx_lead_jumps", "game_mode",
++        "slots_missed"]
+ 
+ 
+ def get(url: str, timeout: float = 3.0):
+@@ -99,7 +100,9 @@ def main():
+                 time.sleep(a.every)
+                 continue
+             r = radio.get("radio", {})
+-            plan = ((radio.get("tdma") or {}).get("plan") or {})
++            tdma = radio.get("tdma") or {}
++            plan = tdma.get("plan") or {}
++            missed = (tdma.get("stats") or {}).get("slots_missed", 0)
+             clk = room.get("clock") or {}
+             players = room.get("players") or []
+             names = room.get("names") or {}
+@@ -120,14 +123,14 @@ def main():
+                 clock = (f"clock {'synced' if clk.get('synced') else 'NOT synced yet'}"
+                          + (f" (rtt {rtt:g} ms)" if rtt is not None else ""))
+             print(f"\n{now}  station {me} ({names.get(str(me), '?')}) · race {rid} · last {a.window:g} s · "
+-                  f"cycle {plan.get('cycle_ms', '?')} ms · {clock}")
++                  f"cycle {plan.get('cycle_ms', '?')} ms{' (game mode)' if tdma.get('game') else ''} · {clock}")
+             print(f"  my car: built {ms(tx.get('built_med'))} ms + lead {ms(tx.get('lead_med'))} ms "
+                   f"(p90 {ms(tx.get('lead_p90'))})")
+             print(f"  TX: lead {r.get('tx_lead_ms', '?')} ms (floor {r.get('tx_lead_floor_ms', '?')}, spare "
+                   f"{r.get('tx_lead_spare_ms', '?')}) · slowest burst to the combiner {r.get('tx_transit_ms', '?')} ms "
+                   f"(small ones {r.get('tx_transit_small_ms', '?')}) · buffers {r.get('tx_buffered_ms', '?')} ms "
+                   f"({r.get('tx_buffer', '?')} samples each) · late {r.get('tx_late', 0)} · underruns "
+-                  f"{r.get('tx_underruns', 0)} · RX overflows {r.get('rx_overflow_chunks', 0)}")
++                  f"{r.get('tx_underruns', 0)} · RX overflows {r.get('rx_overflow_chunks', 0)} · slots missed {missed}")
+             print("  car  from          updates/s   age med  p90  =  built + lead +  rx  + rest   lost")
+             for seat, v in sorted(st.get("rx", {}).items(), key=lambda kv: int(kv[0])):
+                 w = v.get("win") or {}
+@@ -152,7 +155,7 @@ def main():
+                     clock_synced=clk.get("synced"), clock_rtt_ms=clk.get("rtt_ms"), tx_buffer=r.get("tx_buffer"),
+                     tx_lead_floor_ms=r.get("tx_lead_floor_ms"), tx_lead_spare_ms=r.get("tx_lead_spare_ms"),
+                     tx_transit_ms=r.get("tx_transit_ms"), tx_transit_small_ms=r.get("tx_transit_small_ms"),
+-                    tx_lead_jumps=r.get("tx_lead_jumps")))
++                    tx_lead_jumps=r.get("tx_lead_jumps"), game_mode=bool(tdma.get("game")), slots_missed=missed))
+             fh.flush()
+             time.sleep(a.every)
+     except KeyboardInterrupt:
+diff --git a/wavelink/__main__.py b/wavelink/__main__.py
+index b4e15d4..55f2b9c 100644
+--- a/wavelink/__main__.py
++++ b/wavelink/__main__.py
+@@ -103,6 +103,11 @@ def add_phy_args(p):
+     t.add_argument("--low-latency", action="store_true",
+                    help="the TX lead the game was tested with (30 ms spare over a 40 ms floor): the default since "
+                         "8 Dec 2026, kept so older commands work")
++    t.add_argument("--game-mode", default="on", choices=["on", "off"],
++                   help="TD-CDMA, while a Slot Rush race is on (the lead's setting): slots of a header + one "
++                        "car update and no 100 ms minimum cycle, so each car updates once per cycle (2 stations: "
++                        "16.5 times a second instead of 10, 3 stations: 12); files and beacons wait for the race "
++                        "to end")
+     t.add_argument("--tx-lead-min", type=float, default=None, metavar="MS",
+                    help="TD-CDMA: the transmit lead never goes below this (default 40; 120 before 8 Dec 2026)")
+     t.add_argument("--tx-lead-spare", type=float, default=None, metavar="MS",
+@@ -208,6 +213,8 @@ def cmd_run(a):
+     node = Node(radio, a.id, a.name or NAMES[(a.id - 1) % len(NAMES)], data, a.key, mode=mode,
+                 mac=a.mac, relay=a.relay == "on")
+     tune_mac(node.mac, a, hardware=True)
++    if node.mac.tdma is not None:
++        node.mac.tdma.allow_game_mode = getattr(a, "game_mode", "on") == "on"
+     node.start()
+     serve(node, a.host, a.port)
+     print(f"WaveLink Chat: station {a.id} ({node.name}) on code #{code_index_for(a.id)}  ->  open http://localhost:{a.port}")
+diff --git a/wavelink/games/hub.py b/wavelink/games/hub.py
+index 1e021f8..336713d 100644
+--- a/wavelink/games/hub.py
++++ b/wavelink/games/hub.py
+@@ -277,6 +277,9 @@ class GameHub:
+         self._running = True
+         if self.tdcdma:
+             self.node.mac.add_slot_source(self._slot_datagrams)
++            td = getattr(self.node.mac, "tdma", None)
++            if td is not None:                       # game mode: what we play, how long a car update is
++                td.game_hook, td.car_bytes, td.race_peers = self._game_flags, self._car_bytes, self._race_peers
+         threading.Thread(target=self._loop, name=f"games{self.addr}", daemon=True).start()
+ 
+     @property
+@@ -1672,7 +1675,9 @@ class GameHub:
+                     st = rt["state"]
+                     if st is None or now - rt["state_at"] > 1.5:
+                         continue                             # browser not posting (tab closed?)
+-                    items = list(rt["events"])[:R.MAX_EVENTS]
++                    # newest events first (they have all their repeats left), at most SLOT_EVENTS: a
++                    # game-mode slot fits one car update with that many
++                    items = sorted(rt["events"], key=lambda it: -it[1])[:R.SLOT_EVENTS]
+                     seq = (rt["seq"] + 1) & 0xFF
+                     lat = None
+                     if lead_s is not None and clock is not None and _is_num(st.get("t")):
+@@ -1737,6 +1742,39 @@ class GameHub:
+                 out.append((BROADCAST_ADDR, self.node.crypto.seal(mon_pkt, self.addr, BROADCAST_ADDR), commit_mon))
+         return out
+ 
++    def _game_flags(self) -> int:
++        """For the game section of our TD-CDMA slot header (game mode): GAME_RACE (1) while we race, GAME_OTHER
++        (2) while we play a real-time game whose packets don't fit a game-mode slot (Code Lyoko), else 0."""
++        flags, now = 0, self.mono()
++        for rid, rt in list(self.rt.items()):
++            room = self.rooms.get(rid)
++            if not room or rt.get("seat") is None or room.get("g") not in ("race", "lyoko"):
++                continue
++            if room["state"] == "playing" or (room["state"] == "over" and rt.get("over_at")
++                                              and now - rt["over_at"] < 2.0):
++                flags |= 1 if room["g"] == "race" else 2
++        return flags
++
++    def _race_peers(self) -> set:
++        """The stations racing with us (the players of our live races): a lead sizes their game-mode slots for
++        a car update before their own game sections reach it."""
++        out, now = set(), self.mono()
++        for rid, rt in list(self.rt.items()):
++            room = self.rooms.get(rid)
++            if not room or room.get("g") != "race" or rt.get("seat") is None:
++                continue
++            if room["state"] == "playing" or (room["state"] == "over" and rt.get("over_at")
++                                              and now - rt["over_at"] < 2.0):
++                out.update(a for a in room.get("players") or [] if a != self.addr)
++        return out
++
++    def _car_bytes(self) -> int:
++        """The longest car update a game-mode slot must fit: SLOT_EVENTS events and the latency trailer,
++        sealed, behind the datagram's MAC header."""
++        from ..mac import HDR
++        n = R.HEAD.size + R.SLOT_EVENTS * R.EVENT.size + R.LAT.size
++        return HDR.size + len(self.node.crypto.seal(bytes(n), self.addr, BROADCAST_ADDR))
++
+     def _slot_lead(self) -> float | None:
+         """For the slot being built: how long its first burst on the broadcast code takes to leave the
+         antenna (the time until the combiner makes it, plus the transmit chain's buffers), or None."""
+diff --git a/wavelink/games/race.py b/wavelink/games/race.py
+index af1a3b3..d783d92 100644
+--- a/wavelink/games/race.py
++++ b/wavelink/games/race.py
+@@ -30,7 +30,9 @@ EVENT = struct.Struct(">BBihhHB")
+ assert HEAD.size == 28 and EVENT.size == 13
+ D_BIAS = 4096
+ REPEATS = 4                       # each event is sent in 1 + REPEATS packets
+-MAX_EVENTS = 6                    # per packet
++MAX_EVENTS = 6                    # per packet (the most a receiver takes)
++SLOT_EVENTS = 2                   # per car update we send: a game-mode slot fits this many (newest first;
++                                  # each event still goes out in 1 + REPEATS packets)
+ # Latency trailer (optional, after the events; older stations ignore it): how old the state already was
+ # when the sender's time slot was built, and how long that slot took from being built to leaving the
+ # antenna, both in ms and measured by the sender.  The receiver adds its own part of the age.
+diff --git a/wavelink/tdma.py b/wavelink/tdma.py
+index c4d5e61..348fef5 100644
+--- a/wavelink/tdma.py
++++ b/wavelink/tdma.py
+@@ -122,6 +122,13 @@ def plan_window(latest) -> int:
+ ST_LEAD, ST_MEMBER, ST_RELAY, ST_JOIN, ST_YIELD, ST_DOK, ST_RSYNC = 1, 2, 4, 8, 16, 32, 64
+ ST_NOLEAD = 128                          # a member that has stopped hearing the lead: repeat its plan
+ SEC_PLAN, SEC_NEXT, SEC_ACK, SEC_LINK, SEC_TFB, SEC_DUP, SEC_JREQ = 1, 2, 3, 4, 5, 6, 7
++SEC_GAME = 8                             # 1 byte: the sender's game flags (older stations skip it)
++GAME_RACE, GAME_OTHER, GAME_PLAN = 1, 2, 4   # racing / a real-time game needing normal slots / (the lead)
++                                             # the plan in force is a game-mode plan
++GAME_HOLD_S = 1.5                        # a station races this long after its last game section
++GAME_GATHER_S = 0.4                      # (lead) a race seen: wait this long for every racer's game section
++GAME_HDR_BYTES = 40                      # a game-mode slot's room for the header (MAC header, FIX, game,
++                                         # timing feedback, link table); the lead's adds its plan
+ 
+ FIX = struct.Struct(">IHBBBH")           # tx_sample, nonce, status, want_ms, lead, lead_seen
+ REC = struct.Struct(">BBHHHHbB")         # sender, acker, msg_id, count, base, trigger, snr, nbm
+@@ -337,6 +344,14 @@ class Tdma:
+         self.sources: list = []              # fn() -> [(dst, payload, commit)] called when a slot is built
+         self.slot_ctx: dict | None = None    # for those sources: k (their first burst's start), tx_now, fs
+         self.beacon: bytes | None = None
++        # game mode (while a Slot Rush race is on: slots of a header + one car update, no padding)
++        self.game_hook = None                # () -> our game flags (the game hub)
++        self.car_bytes = None                # () -> bytes of the longest car update we send
++        self.race_peers = None               # () -> stations racing with us (our game hub)
++        self.games: dict[int, tuple] = {}    # station -> (its game flags, when heard)
++        self.game_mode = False               # the plan in force is a game-mode plan
++        self.allow_game_mode = True          # (lead) --game-mode off: never
++        self._game_t = None                  # (lead) since when a race is seen
+         self.want_ms = IDLE_MS
+         self._want_hi_t = 0.0
+         self._grow_t = None                  # (lead) since when a slot has wanted to grow
+@@ -517,9 +532,13 @@ class Tdma:
+         if eff_last > n:
+             return                                 # a change is pending: one at a time
+         old = {o: l for o, _, l in latest.slots}
+-        own, self._want_hi_t = self._settle(self._own_len(), old.get(self.addr), self._want_hi_t, now)
+-        lens = [(self.addr, own)]
+-        for a in sorted(self.members):
++        game = self._game_lens(now)                # game mode: fixed slots, else None
++        if game is not None:
++            lens = [(a, game[a]) for a in [self.addr] + sorted(self.members)]
++        else:
++            own, self._want_hi_t = self._settle(self._own_len(), old.get(self.addr), self._want_hi_t, now)
++            lens = [(self.addr, own)]
++        for a in (sorted(self.members) if game is None else ()):
+             m = self.members[a]
+             want = int(math.ceil(max(IDLE_MS * 0.6, min(MAX_SLOT_MS, m["want"] or IDLE_MS)) * 1e-3 / TICK_S))
+             want, m["hi_t"] = self._settle(want, old.get(a), m.get("hi_t", 0.0), now)
+@@ -527,7 +546,7 @@ class Tdma:
+         # growth waits GATHER_S for the wishes of the others (ours is known at once, a member's arrives
+         # cycles later): one change for all of them instead of one plan window (1 s) per station
+         same_owners = {o for o, _ in lens} == set(latest.owners())
+-        if same_owners and any(l > old.get(o, 0) for o, l in lens):
++        if game is None and same_owners and any(l > old.get(o, 0) for o, l in lens):
+             if self._grow_t is None:
+                 self._grow_t = now
+             waited = now - self._grow_t
+@@ -542,10 +561,10 @@ class Tdma:
+         total = sum(l for _, l in lens) + self._join_len()
+         cap = int(MAX_CYCLE_MS * 1e-3 / TICK_S)
+         low = int(MIN_CYCLE_MS * 1e-3 / TICK_S)
+-        if (total < low and abs(latest.T - low) <= len(lens) and {o for o, _ in lens} == set(latest.owners())
+-                and all(l <= old.get(o, 0) for o, l in lens)):
++        if (game is None and total < low and abs(latest.T - low) <= len(lens)
++                and {o for o, _ in lens} == set(latest.owners()) and all(l <= old.get(o, 0) for o, l in lens)):
+             return                                 # the cycle we have, padded to the minimum, fits every wish
+-        if total < low:                            # spare time: room in every slot for small things
++        if game is None and total < low:           # spare time: room in every slot for small things
+             extra = (low - total) // len(lens)
+             lens = [(a, l + extra) for a, l in lens]
+         if total > cap:                            # too long: share the data airtime
+@@ -568,6 +587,62 @@ class Tdma:
+             if o in self.members and o not in latest.owners():
+                 self.members[o]["grace"] = until
+ 
++    def _own_game_flags(self) -> int:
++        fn = self.game_hook
++        try:
++            return int(fn()) if callable(fn) else 0
++        except Exception:
++            return 0
++
++    def _car_len(self) -> int:
++        """Samples of the longest car update we send (QPSK 1/2, like every datagram)."""
++        fn = self.car_bytes
++        try:
++            n = int(fn()) if callable(fn) else 0
++        except Exception:
++            n = 0
++        return self._blen(n, self.mac.control_mcs()) if n else 0
++
++    def _game_lens(self, now: float):
++        """Game mode (lead): while a station of the plan races (its game section, or our own game hub) and
++        nobody plays a real-time game that needs more, every slot is fixed - a racer's fits its header and
++        one car update, anybody else's its header - and the cycle is not padded to MIN_CYCLE_MS.  So a slot
++        carries only car updates and what fits beside them (short messages on other codes); files and
++        beacons wait for the race to end.  {owner: ticks}, or None: the normal plan."""
++        flags = {a: f for a, (f, t) in self.games.items() if now - t < GAME_HOLD_S and a in self.members}
++        own = self._own_game_flags() & (GAME_RACE | GAME_OTHER)
++        if own:
++            flags[self.addr] = own
++        try:                                       # (our own races' players: before their game sections arrive)
++            peers = set(self.race_peers()) if callable(self.race_peers) else set()
++        except Exception:
++            peers = set()
++        for a in peers & set(self.members):
++            flags[a] = flags.get(a, 0) | GAME_RACE
++        if (not self.allow_game_mode or not any(f & GAME_RACE for f in flags.values())
++                or any(f & GAME_OTHER for f in flags.values())):
++            self.game_mode, self._game_t = False, None
++            return None
++        if self._game_t is None:
++            self._game_t = now
++        if not self.game_mode and now - self._game_t < GAME_GATHER_S:
++            return None                            # (one plan change for all the racers, not one each)
++        self.game_mode = True
++        hmcs = self.mac.control_mcs()
++        # (a racer's car update: the same length on every station - the hub's longest one, sealed)
++        car = self._car_len() or self._blen(100, hmcs)
++        plan = 2 + PLAN_HEAD.size + SLOT.size * (len(self.members) + 2)     # (the lead's plan section)
++        out = {}
++        for a in [self.addr] + list(self.members):
++            race = flags.get(a, 0) & GAME_RACE
++            # (the lead's header carries its plan, and the next one while a change is announced: a lead
++            #  that doesn't race has room for both, or its header would run past its slot; a racing
++            #  lead's car update makes way for it instead - only while a station joins or leaves)
++            room = GAME_HDR_BYTES + (plan * (1 if race else 2) if a == self.addr else 0)
++            ms = (self._blen(room, hmcs) + (car if race else 0)) / self.fs * 1e3 + GUARD_S * 1e3 + 1.0
++            out[a] = int(math.ceil(ms * 1e-3 / TICK_S))
++        return out
++
+     @staticmethod
+     def _settle(want: int, cur: int | None, hi_t: float, now: float) -> tuple:
+         """A slot's length (ticks) in the next plan, and when its owner last wanted (about) as much:
+@@ -767,7 +842,8 @@ class Tdma:
+         now = self.now()
+         k0 = -(-k0 // self.q) * self.q                 # (the PHY's start granularity)
+         if self._tx_doubt and self._doubt_probes < DOUBT_PROBES:   # (after a slip: measure D again first)
+-            body = self._header_body(n, k0)
++            body = self._header_body(n, k0, budget=self._max_body(max(0, k_end - k0), mac.control_mcs())
++                                     if self.game_mode else None)   # (game mode: no room to spare)
+             self._emit(k0, code_index_for(self.addr), body, mac.control_mcs(), PROBE_BACKOFF_DB)
+             self._doubt_probes += 1
+             self.stats["probes"] += 1
+@@ -779,7 +855,9 @@ class Tdma:
+         if self.D is not None:
+             self._own_hdr.append((k0 + self.D, k0))
+         hmcs = mac.control_mcs()
+-        hdr = self._header_body(n, k0, budget=self._max_body(k_end - k0, hmcs))
++        # (racing: the header leaves room for our car update - in a game-mode slot there is no more)
++        reserve = self._car_len() if self._own_game_flags() & GAME_RACE else 0
++        hdr = self._header_body(n, k0, budget=self._max_body(max(0, k_end - k0 - reserve), hmcs))
+         h_len = self._blen(len(hdr), hmcs)
+         # (slot sources' first burst on the broadcast code starts right after the header: with the
+         #  transmit sample count now, a game state can carry how long its slot takes to reach the air)
+@@ -1022,7 +1100,6 @@ class Tdma:
+             if eff > n:
+                 secs += _sec(SEC_NEXT, latest.encode(eff))
+             if relay_sync:
+-                self.stats["plan_relayed"] += 1
+                 # join requests and airtime wishes of stations the lead may not hear
+                 jr = b"".join(JREQ.pack(a, h["nonce"], h["want"]) for a, h in self.heard.items()
+                               if h["status"] & (ST_JOIN | ST_RSYNC) and h["lead"] in (0, self.lead_id)
+@@ -1030,6 +1107,15 @@ class Tdma:
+                 if jr:
+                     secs += _sec(SEC_JREQ, jr)
+         head = HDR.pack(T_SLOT, PRIO_CONTROL, BROADCAST_ADDR, self.addr, n & 0xFFFF) + fix
++        if relay_sync and self.game_mode and budget is not None and len(head) + len(secs) + 3 > budget:
++            secs = b""                             # (game mode: no room for the lead's plan beside our car
++            self.stats["plan_relay_skipped"] += 1  #  update, which comes first - the lead sends it anyway)
++        elif relay_sync:
++            self.stats["plan_relayed"] += 1
++        gf = (self._own_game_flags() & (GAME_RACE | GAME_OTHER)) | (GAME_PLAN if self.role == LEAD
++                                                                    and self.game_mode else 0)
++        if gf and not join:                        # (game mode: tells the lead we race; the lead: its plan)
++            secs += _sec(SEC_GAME, bytes([gf]))
+         opt = []                                   # optional sections, most important first
+         if not join:
+             dup = b"".join(DUP.pack(a, x, y) for a, (x, y, t) in self.dups.items() if now - t < 15)
+@@ -1046,17 +1132,23 @@ class Tdma:
+         if rep:
+             opt.append(_sec(SEC_LINK, rep))
+         room = None if budget is None else budget - len(head) - len(secs)
++
++        def acks(room):
++            cap = MAX_ACK_BYTES if room is None else min(MAX_ACK_BYTES, _sec_room(room))
++            recs = self._ack_records(cap) if cap > REC.size else b""
++            return _sec(SEC_ACK, recs) if recs else b""
++        if not join and self.game_mode:            # (game mode: acknowledgements first - in a short slot the
++            a = acks(room)                         #  optional sections, resent every cycle, would starve them)
++            secs += a
++            room = None if room is None else room - len(a)
+         for x in opt:
+             if room is None or len(x) <= room:
+                 secs += x
+                 room = None if room is None else room - len(x)
+             else:
+                 self.stats["hdr_sections_deferred"] += 1
+-        if not join:
+-            cap = MAX_ACK_BYTES if room is None else min(MAX_ACK_BYTES, _sec_room(room))
+-            recs = self._ack_records(cap) if cap > REC.size else b""
+-            if recs:
+-                secs += _sec(SEC_ACK, recs)
++        if not join and not self.game_mode:
++            secs += acks(room)
+         return head + secs
+ 
+     def _ack_records(self, cap: int = MAX_ACK_BYTES) -> bytes:
+@@ -1128,6 +1220,7 @@ class Tdma:
+                 self.mac.peer_restarted(src)
+         plan_cur = plan_next = None
+         acks, link, jreqs, seen = [], None, [], []
++        game = 0
+         for tag, data in _sections(secs):
+             try:
+                 if tag == SEC_PLAN:
+@@ -1156,8 +1249,13 @@ class Tdma:
+                         a, x, y = DUP.unpack_from(data, i)
+                         if a == self.addr:
+                             self._dup_about_me(x, y, now)
++                elif tag == SEC_GAME and data:
++                    game = data[0]
++                    self.games[src] = (game, now)
+             except struct.error:
+                 self.stats["bad_sections"] += 1
++        if self.role != LEAD and src == self.lead_id:
++            self.game_mode = bool(game & GAME_PLAN)    # (members: what the lead says)
+         n_full = plan_cur[0] if plan_cur else self._full_cycle(msg_id)
+         seen_full = None
+         if n_full is not None:                     # (lead_seen: a cycle number up to the header's own)
+@@ -1661,4 +1759,6 @@ class Tdma:
+                     recal=now < self.recal_until,
+                     heard={str(a): dict(age=round(now - h["t"], 2), status=h["status"], lead=h["lead"])
+                            for a, h in self.heard.items() if now - h["t"] < 30},
+-                    slots=list(self.slot_log)[-12:], stats=dict(self.stats))
++                    slots=list(self.slot_log)[-12:], stats=dict(self.stats),
++                    game=self.game_mode, racing=sorted(a for a, (f, t) in self.games.items()
++                                                       if f & GAME_RACE and now - t < GAME_HOLD_S))
