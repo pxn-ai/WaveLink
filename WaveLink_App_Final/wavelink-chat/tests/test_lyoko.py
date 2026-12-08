@@ -317,7 +317,10 @@ async def _browser_checks(base_a, base_b, base_c, alice, bob, carol):
             await da.wait_for_selector(".lobby.lyoko .primary")
             await da.click(".lobby.lyoko .primary")
             await da.wait_for_function("() => !!LYOKO.state && document.querySelectorAll('#lyWName').length === 1", timeout=15000)
-            await asyncio.sleep(0.6)
+            await da.wait_for_function("""() => {
+              const st = LYOKO.state;
+              return st.scene?.getObjectByName("Desert sector") && st.warriors[0].model?.source === "glb";
+            }""", timeout=20000)
 
             desk_hud = await da.evaluate("""(() => {
               const t = document.querySelector('#lyTouch');
@@ -369,8 +372,13 @@ async def _browser_checks(base_a, base_b, base_c, alice, bob, carol):
                 f"() => Math.hypot(LYOKO.state.warriors[0].x - ({x0}), LYOKO.state.warriors[0].z - ({z0})) > 0.25",
                 timeout=5000,
             )
+            await da.wait_for_function("""() => {
+              const model = LYOKO.state.warriors[0].model;
+              return model.activeAction === model.actions.run;
+            }""")
             await da.keyboard.up("w")
             await da.keyboard.press("e")
+            await da.wait_for_function("() => LYOKO.state.warriors[0].model.wings.userData.open > 0.9")
             await da.wait_for_function(
                 "() => LYOKO.state.warriors[0].cooldown > 0 && document.querySelector('#lySkillCd')?.textContent !== 'READY'",
                 timeout=5000,

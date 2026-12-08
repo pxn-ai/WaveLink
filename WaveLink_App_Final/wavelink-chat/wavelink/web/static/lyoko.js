@@ -28,8 +28,8 @@ const LY_SECTORS = [
   },
   {
     id: 1, name: "Desert Sector", friction: 0.86,
-    sky: 0xffead0, zenith: 0xe6821c, mid: 0xf7b068, horizon: 0xffead0,
-    fog: 0xffead0, fogDensity: 0.0056,
+    sky: 0xffdfc1, zenith: 0x508fbe, mid: 0xd2bdba, horizon: 0xffdfc1,
+    fog: 0xf3cfae, fogDensity: 0.0085,
     plat: 0xe09d54, cliff: 0x9c5126, edge: 0xffd166, accent: 0xfde68a,
     sunCol: 0xfff0cc, sunInt: 2.45, hemiSky: 0xffe8bf, hemiGround: 0x8f4e28,
     sunDir: [0.55, 0.52, -0.65],
@@ -390,30 +390,15 @@ function makeSectorTextures(sec, seed) {
 function normalizeLoadedModel(obj, targetH) {
   const T = window.THREE;
   const wrap = new T.Group();
-  wrap.add(obj);
-  obj.updateMatrixWorld(true);
-  const box = new T.Box3();
-  let hasMesh = false;
-  obj.traverse((n) => {
-    if (n.isMesh || n.isSkinnedMesh) {
-      box.expandByObject(n);
-      hasMesh = true;
-    }
-  });
-  if (!hasMesh) box.setFromObject(obj);
-  const size = new T.Vector3();
-  const center = new T.Vector3();
-  box.getSize(size);
-  box.getCenter(center);
-  const h = Math.max(0.05, size.y || size.x || size.z || 1.0);
-  const sc = targetH / h;
-  obj.scale.multiplyScalar(sc);
-  obj.updateMatrixWorld(true);
-
-  const b2 = new T.Box3();
-  b2.setFromObject(obj);
-  b2.getCenter(center);
-  obj.position.set(-center.x, -b2.min.y, -center.z);
+  const modelSpace = new T.Group();
+  modelSpace.add(obj);
+  wrap.add(modelSpace);
+  const box = new T.Box3().setFromObject(obj, true);
+  const size = box.getSize(new T.Vector3());
+  const center = box.getCenter(new T.Vector3());
+  const scale = targetH / Math.max(0.05, size.y || size.x || size.z || 1);
+  modelSpace.scale.setScalar(scale);
+  modelSpace.position.set(-center.x * scale, -box.min.y * scale, -center.z * scale);
   obj.traverse((n) => {
     if (n.isMesh || n.isSkinnedMesh) {
       n.castShadow = true;
@@ -482,7 +467,18 @@ LYOKO.loadModel = async function (name, opts = {}) {
           if (cAtk) actions.attack = mixer.clipAction(cAtk);
           if (actions.idle) actions.idle.play();
         }
-        return { root, source: "glb", name: clean, mixer, actions, activeAction: actions.idle || null, rig: null };
+        let wings = null;
+        if (clean === "aelita") {
+          wings = makeAngelWings();
+          root.add(wings);
+        }
+        const hover = wings ? makeHoverDeck(LYOKO.state?.grad) : null;
+        const rider = hover ? new THREE.Group() : null;
+        if (hover) {
+          rider.add(...root.children.slice());
+          root.add(rider, hover);
+        }
+        return { root, source: "glb", name: clean, mixer, actions, activeAction: actions.idle || null, wings, hover, rider, rig: null };
       }
     } catch (e) {
       LYOKO._absCache.set(clean, true);
@@ -528,6 +524,42 @@ function makeWingBladeGeo() {
   sh.quadraticCurveTo(0.75, -0.08, 0.25, -0.14);
   sh.closePath();
   return new T.ShapeGeometry(sh, 10);
+}
+
+function makeAngelWings() {
+  const T = window.THREE;
+  const wings = new T.Group();
+  wings.position.set(0, 1.24, -0.14);
+  const bladeGeo = makeWingBladeGeo();
+  const wOuterMat = new T.MeshBasicMaterial({ color: 0xff5fa2, transparent: true, opacity: 0.62, side: T.DoubleSide, blending: T.AdditiveBlending, depthWrite: false });
+  const wInnerMat = new T.MeshBasicMaterial({ color: 0xffcce6, transparent: true, opacity: 0.72, side: T.DoubleSide, blending: T.AdditiveBlending, depthWrite: false });
+  for (const dir of [-1, 1]) {
+    const wing = new T.Group();
+    wing.scale.x = dir;
+    wing.position.set(dir * 0.10, 0, 0);
+    [0.68, 0.39, 0.11].forEach((rotZ, idx) => {
+      const feather = new T.Mesh(bladeGeo, idx === 1 ? wInnerMat : wOuterMat);
+      feather.scale.set(1.18 - idx * 0.16, 1.0 - idx * 0.12, 1);
+      feather.rotation.z = rotZ;
+      feather.rotation.y = -0.22 - idx * 0.05;
+      wing.add(feather);
+    });
+    wings.add(wing);
+  }
+  wings.add(makeGlowSprite(0xff5fa2, 1.6, 0.55));
+  wings.visible = false;
+  return wings;
+}
+
+function makeHoverDeck(grad) {
+  const T = window.THREE;
+  const hover = new T.Group();
+  const hDeck = new T.Mesh(new T.BoxGeometry(0.62, 0.11, 1.85), toon(0x38bdf8, grad, 0x00f0ff, 0.5));
+  hDeck.position.y = 0.16;
+  hover.add(hDeck);
+  hover.add(makeGlowSprite(0x00f0ff, 1.4, 0.45));
+  hover.visible = false;
+  return hover;
 }
 
 function buildProceduralWarrior(charId, grad) {
@@ -714,34 +746,10 @@ function buildProceduralWarrior(charId, grad) {
   shield.visible = false;
   root.add(shield);
 
-  const wings = new T.Group();
-  wings.position.set(0, 1.24, -0.14);
-  const bladeGeo = makeWingBladeGeo();
-  const wOuterMat = new T.MeshBasicMaterial({ color: 0xff5fa2, transparent: true, opacity: 0.62, side: T.DoubleSide, blending: T.AdditiveBlending, depthWrite: false });
-  const wInnerMat = new T.MeshBasicMaterial({ color: 0xffcce6, transparent: true, opacity: 0.72, side: T.DoubleSide, blending: T.AdditiveBlending, depthWrite: false });
-  for (const dir of [-1, 1]) {
-    const wing = new T.Group();
-    wing.scale.x = dir;
-    wing.position.set(dir * 0.10, 0, 0);
-    [0.32, 0.05, -0.22].forEach((rotZ, idx) => {
-      const feather = new T.Mesh(bladeGeo, idx === 1 ? wInnerMat : wOuterMat);
-      feather.scale.set(1.15 - idx * 0.16, 1.0 - idx * 0.12, 1);
-      feather.rotation.z = rotZ;
-      feather.rotation.y = -0.22 - idx * 0.05;
-      wing.add(feather);
-    });
-    wings.add(wing);
-  }
-  wings.add(makeGlowSprite(0xff5fa2, 1.6, 0.55));
-  wings.visible = false;
+  const wings = makeAngelWings();
   body.add(wings);
 
-  const hover = new T.Group();
-  const hDeck = new T.Mesh(new T.BoxGeometry(0.62, 0.11, 1.85), toon(0x38bdf8, grad, 0x00f0ff, 0.5));
-  hDeck.position.y = 0.16;
-  hover.add(hDeck);
-  hover.add(makeGlowSprite(0x00f0ff, 1.4, 0.45));
-  hover.visible = false;
+  const hover = makeHoverDeck(grad);
   root.add(hover);
 
   enableMeshShadows(root);
@@ -1054,21 +1062,23 @@ function buildWayTower(st, world, rng) {
   towerCol.position.y = 10.75;
   towerCol.castShadow = true;
   towerCol.receiveShadow = true;
-  towerGrp.add(towerCol);
+  const facade = new T.Group();
+  towerGrp.add(facade);
+  facade.add(towerCol);
 
   // Pearlescent upper crown spire
   const crownMat = new T.MeshStandardMaterial({ color: 0xf4f9ff, emissive: 0x99dcff, emissiveIntensity: 0.35, roughness: 0.2, metalness: 0.35 });
   const towerCap = new T.Mesh(new T.CylinderGeometry(0.65, 2.02, 3.0, 24), crownMat);
   towerCap.position.y = 22.8;
   towerCap.castShadow = true;
-  towerGrp.add(towerCap);
+  facade.add(towerCap);
 
   // Sculpted glowing entrance alcoves (+Z & -Z)
   const portalMat = new T.MeshBasicMaterial({ color: 0x99f6ff, transparent: true, opacity: 0.78 });
   for (const sz of [-2.12, 2.12]) {
     const door = new T.Mesh(new T.BoxGeometry(1.3, 3.0, 0.16), portalMat);
     door.position.set(0, 1.5, sz);
-    towerGrp.add(door);
+    facade.add(door);
   }
 
   // Translucent additive outer aura shell (pulsing crimson for X.A.N.A., ice-cyan/white when neutral/deactivated)
@@ -1173,7 +1183,7 @@ function buildWayTower(st, world, rng) {
 
   world.add(towerGrp);
   st.towerMesh = {
-    grp: towerGrp,
+    grp: towerGrp, facade, auraMesh, beamMesh, ringMesh,
     auraMat,
     ringMat,
     beamMat,
@@ -1245,6 +1255,90 @@ function buildDigitalSea(st, world, sec) {
   st.seaMat = mat;
 }
 
+// Boundary of the flat, walkable cap in desert-tower.glb, in game metres.
+// Physics uses the same outline before textures arrive and in the 2D fallback.
+const DESERT_RIM = [
+  [-21.34, -31.84], [-17.67, -35.85], [-9.99, -38.91], [3.59, -37.21],
+  [22.15, -28.91], [29.44, -22.81], [34.37, -16.91], [39.92, -1.76],
+  [29.24, 26.24], [21.69, 31.8], [12.12, 35.86], [-9.77, 36.11],
+  [-19.22, 33.99], [-28.27, 28.17], [-35.17, 20.31], [-38.93, 15.34],
+  [-40.12, -6.85], [-36.05, -14.67], [-20.75, -26.25], [-21.35, -29.08],
+];
+
+function onDesertPlateau(x, z) {
+  let inside = false;
+  for (let i = 0, j = DESERT_RIM.length - 1; i < DESERT_RIM.length; j = i++) {
+    const [x1, z1] = DESERT_RIM[i], [x2, z2] = DESERT_RIM[j];
+    if ((z1 > z) !== (z2 > z) && x < x1 + (x2 - x1) * (z - z1) / (z2 - z1)) inside = !inside;
+  }
+  return inside;
+}
+
+function setDesertLayout(st) {
+  st.spawnPads = [[-24, 7], [7, 24], [24, -5], [-5, -24]].map(([x, z]) => ({
+    x, z, y: 0.1, yaw: Math.atan2(x, z), pitch: 0.12,
+  }));
+  st.pickups = [[-15, -14], [15, -17], [19, 14], [-18, 16]].map(([x, z], id) => ({
+    id, kind: id, x, y: 0, z, cd: 0,
+  }));
+  st.jumpPads = [];
+  st.colliders = [
+    { minX: -1.78, maxX: 1.78, minZ: -1.78, maxZ: 1.78, minY: 0, maxY: 20.94, kind: "cover" },
+    { minX: -14.55, maxX: -11.45, minZ: 8.55, maxZ: 11.45, minY: 0, maxY: 3.1, kind: "cover" },
+    { minX: 12.25, maxX: 15.75, minZ: -11.05, maxZ: -6.95, minY: 0, maxY: 3.55, kind: "cover" },
+    { minX: 4.85, maxX: 7.15, minZ: 17.95, maxZ: 20.05, minY: 0, maxY: 2.29, kind: "cover" },
+  ];
+}
+
+function buildDesertScene(st, world) {
+  setDesertLayout(st);
+  const rim = new THREE.Shape(DESERT_RIM.map(([x, z]) => new THREE.Vector2(x, -z)));
+  const terrain = new THREE.Mesh(
+    new THREE.ExtrudeGeometry(rim, { depth: 9, bevelEnabled: false }),
+    new THREE.MeshStandardMaterial({ color: 0xe3b38e, roughness: 1 }),
+  );
+  terrain.rotation.x = -Math.PI / 2;
+  terrain.position.y = -9;
+  terrain.receiveShadow = true;
+  const placeholder = new THREE.Group();
+  placeholder.add(terrain);
+  for (const rock of st.colliders.slice(1)) {
+    const mesh = new THREE.Mesh(new THREE.DodecahedronGeometry(1), terrain.material);
+    mesh.scale.set((rock.maxX - rock.minX) / 2, rock.maxY, (rock.maxZ - rock.minZ) / 2);
+    mesh.position.set((rock.minX + rock.maxX) / 2, 0, (rock.minZ + rock.maxZ) / 2);
+    placeholder.add(mesh);
+  }
+  world.add(placeholder);
+  buildWayTower(st, world);
+  for (const pk of st.pickups) {
+    pk.mesh = buildPickupMesh(pk.kind, st.grad);
+    pk.mesh.position.set(pk.x, 0.9, pk.z);
+    world.add(pk.mesh);
+  }
+
+  new THREE.GLTFLoader().load("/static/models/lyoko/desert-tower.glb", ({ scene }) => {
+    if (LYOKO.state !== st) {
+      disposeLyokoObject(scene);
+      return;
+    }
+    scene.name = "Desert sector";
+    scene.traverse((obj) => {
+      if (!obj.isMesh) return;
+      obj.receiveShadow = true;
+      obj.castShadow = !obj.name.startsWith("Horizon");
+    });
+    world.add(scene);
+    world.remove(placeholder);
+    disposeLyokoObject(placeholder);
+    const tower = st.towerMesh;
+    tower.facade.visible = false;
+    tower.beamMesh.visible = false;
+    tower.ringMesh.visible = false;
+    tower.auraMesh.scale.set(0.88, 0.95, 0.88);
+    tower.auraMesh.position.y = 10.45;
+  }, undefined, () => { /* The matching local plateau and tower remain playable. */ });
+}
+
 function buildSectorWorld(st) {
   const T = window.THREE;
   const rng = mulberry32(st.seed);
@@ -1259,6 +1353,12 @@ function buildSectorWorld(st) {
   st.covers = [];
 
   buildSkyDome(st, world, sec);
+
+  if (sec.id === 1) {
+    buildDesertScene(st, world);
+    buildDigitalSea(st, world, sec);
+    return;
+  }
 
   const { diffTex, bumpTex } = makeSectorTextures(sec, st.seed);
   st.disposables.push(diffTex, bumpTex);
@@ -1488,7 +1588,7 @@ function buildPickupMesh(kind, grad) {
 }
 
 function groundHeightAt(st, x, y, z, rad) {
-  let best = null;
+  let best = st.sector === 1 && y >= -0.85 && onDesertPlateau(x, z) ? 0 : null;
   for (const c of st.colliders) {
     if (x + rad > c.minX && x - rad < c.maxX && z + rad > c.minZ && z - rad < c.maxZ) {
       if (y >= c.maxY - 0.85 && (best === null || c.maxY > best)) {
@@ -1800,6 +1900,7 @@ LYOKO.show = function (room, box) {
           w.y = pad.y;
           w.z = pad.z;
           w.yaw = pad.yaw;
+          w.pitch = pad.pitch ?? w.pitch;
         }
       });
       spawnMonstersForWave(st, st.wave);
@@ -1808,7 +1909,10 @@ LYOKO.show = function (room, box) {
       st.warriors.forEach((w) => {
         const slug = LY_CHARS[w.charId]?.slug || "odd";
         LYOKO.loadModel(slug, { targetHeight: 1.80 }).then((res) => {
-          if (LYOKO.state !== st || !st.scene || !res.root) return;
+          if (LYOKO.state !== st || !st.scene || !res.root) {
+            disposeLyokoObject(res.root);
+            return;
+          }
           w.model = res;
           res.root.position.set(w.x, w.y, w.z);
           st.scene.add(res.root);
@@ -1824,6 +1928,13 @@ LYOKO.show = function (room, box) {
     st.jumpPads = [];
     st.pickups = [];
     st.spawnPads = st.warriors.map((w, i) => ({ x: Math.cos(i) * 8, y: 0.1, z: Math.sin(i) * 8, yaw: 0 }));
+    if (sector === 1) {
+      setDesertLayout(st);
+      st.warriors.forEach((w, index) => {
+        if (index === meSeat && room.mine) return;
+        Object.assign(w, st.spawnPads[index % st.spawnPads.length]);
+      });
+    }
     if (st.mode === 1) spawnMonstersForWave(st, st.wave);
   }
 
@@ -1857,6 +1968,27 @@ LYOKO.updateRoomMeta = function (room) {
   if (room.results && !st.matchOver) LYOKO.showResults(room.results);
 };
 
+function disposeLyokoObject(root) {
+  const resources = new Set();
+  const bitmaps = new Set();
+  root?.traverse((obj) => {
+    if (obj.geometry) resources.add(obj.geometry);
+    if (obj.skeleton) resources.add(obj.skeleton);
+    if (!obj.material) return;
+    for (const mat of [].concat(obj.material)) {
+      resources.add(mat);
+      for (const value of Object.values(mat)) {
+        if (value?.isTexture) {
+          resources.add(value);
+          if (typeof value.image?.close === "function") bitmaps.add(value.image);
+        }
+      }
+    }
+  });
+  resources.forEach((resource) => resource.dispose());
+  bitmaps.forEach((bitmap) => bitmap.close());
+}
+
 LYOKO.unmount = function () {
   const st = LYOKO.state;
   if (!st) return;
@@ -1875,18 +2007,7 @@ LYOKO.unmount = function () {
   }
   if (st.renderer) {
     try {
-      st.scene?.traverse((obj) => {
-        if (obj.geometry) obj.geometry.dispose();
-        if (obj.material) {
-          const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-          for (const m of mats) {
-            if (m.map) m.map.dispose();
-            if (m.bumpMap) m.bumpMap.dispose();
-            if (m.emissiveMap) m.emissiveMap.dispose();
-            m.dispose();
-          }
-        }
-      });
+      disposeLyokoObject(st.scene);
       st.renderer.dispose();
     } catch (e) { /* ignore */ }
   }
@@ -2408,6 +2529,7 @@ function stepLocalPlayer(st, dt) {
       const pad = st.spawnPads[me.seat % Math.max(1, st.spawnPads.length)] || { x: 0, y: 0.2, z: 10, yaw: Math.PI };
       me.x = pad.x; me.y = pad.y + 0.5; me.z = pad.z;
       me.vx = 0; me.vy = 0; me.vz = 0;
+      me.pitch = pad.pitch ?? me.pitch;
       me.yaw = pad.yaw || 0; me.hp = 100; me.alive = true;
     }
     me.flags = (me.alive ? FLAG_ALIVE : 0);
@@ -2540,6 +2662,8 @@ function interpolateRemotes(st, dt) {
     w.pitch = lerp(w.pitch, r.pitch, t);
     w.hp = r.hp;
     w.flags = r.flags;
+    w.grounded = !!(r.flags & FLAG_GROUNDED);
+    w.attackT = r.flags & FLAG_ATTACK ? 1 : 0;
     w.alive = !!(r.flags & FLAG_ALIVE);
     w.vehicleT = (r.flags & FLAG_VEHICLE) ? 1 : 0;
     w.shieldT = (r.flags & FLAG_SHIELD) ? 1 : 0;
@@ -2820,14 +2944,25 @@ function stepVisuals(st, dt) {
       r.armL.rotation.x = -swing * 0.7;
       r.armR.rotation.x = w.attackT > 0 ? -1.4 : swing * 0.7;
       r.shield.visible = w.shieldT > 0;
-      r.wings.visible = w.charId === 1 && w.abilityT > 0;
       r.hover.visible = w.vehicleT > 0;
-      if (r.wings.visible) {
-        const flap = Math.sin(st.elapsed * 10) * 0.28;
-        if (r.wings.children[0]) r.wings.children[0].rotation.y = flap;
-        if (r.wings.children[1]) r.wings.children[1].rotation.y = -flap;
-      }
       r.body.position.y = w.vehicleT > 0 ? 0.32 : 0;
+    }
+    if (mod.hover) {
+      mod.hover.visible = w.vehicleT > 0;
+      mod.rider.position.y = mod.hover.visible ? 0.32 : 0;
+    }
+    const wings = mod.wings || mod.rig?.wings;
+    if (w.charId === 1 && wings) {
+      const deployed = w.abilityT > 0;
+      const amount = clamp((wings.userData.open || 0) + dt * (deployed ? 4.5 : -5.5), 0, 1);
+      wings.userData.open = amount;
+      wings.visible = amount > 0;
+      if (wings.visible) {
+        const sweep = (1 - amount) * 1.30 + Math.sin(st.elapsed * 8) * 0.19;
+        wings.scale.setScalar(0.25 + 0.75 * amount);
+        wings.children[0].rotation.y = -sweep;
+        wings.children[1].rotation.y = sweep;
+      }
     }
   }
 
@@ -2996,7 +3131,14 @@ function draw2DFallback(st) {
   c.fillStyle = "#040a18";
   c.fillRect(0, 0, w, h);
   c.strokeStyle = "#00e5ff";
-  c.beginPath(); c.arc(cx, cy, 13 * sc, 0, Math.PI * 2); c.stroke();
+  c.beginPath();
+  if (st.sector === 1) {
+    for (const [x, z] of DESERT_RIM) c.lineTo(cx + x * sc, cy + z * sc);
+    c.closePath();
+  } else {
+    c.arc(cx, cy, 13 * sc, 0, Math.PI * 2);
+  }
+  c.stroke();
   for (const wr of st.warriors) {
     if (!wr.alive) continue;
     c.fillStyle = LY_CHARS[wr.charId]?.hex || "#fff";
