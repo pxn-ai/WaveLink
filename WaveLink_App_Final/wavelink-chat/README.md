@@ -384,6 +384,18 @@ Two ways to share the air, chosen with `--mac` (every station must use the same 
   down, and leave room in an idle slot for a beacon or a short message without asking for more (while every wish
   fits into those padded slots the plan is not changed at all). A cycle longer than 700 ms gets its data slots
   shortened in proportion.
+- **Game mode** (`--game-mode on`, the default; it is the lead's switch). While a Slot Rush race is on (and nobody
+  plays Code Lyoko, whose packets are bigger), every racer's slot is its header plus one car update and everybody
+  else's just a header, and the cycle is not padded to 100 ms: each car updates once per cycle, and a file sent
+  during the race can't stretch the cycle (files and beacons wait for the race to end; short messages still go
+  beside the car updates, on their own codes). Racers say so in a *game* section of their headers (older stations
+  skip it), and the lead knows its own races' players at once. A car update carries at most 2 events, newest first
+  (each still goes out in 1 + 4 updates). In a game-mode header the ACK records come before the optional sections;
+  a member repeats the lead's plan (for a station that can't hear the lead) only if it fits beside its car update,
+  and a lead that doesn't race has room for the next plan too (a racing lead's car update makes way for it while a
+  station joins or leaves). With `--key` (a car update is then 94 bytes, 14 ms at QPSK ½) and every station racing:
+  2 stations 60.5 ms (16.5 updates per car per second instead of 10), 3 stations 84 ms (11.9), 4 stations 107 ms
+  (9.3, about what the normal plan needs then). A lead that only watches shortens it (3 stations: 74 ms).
 - **Leaving.** A station whose headers stop for 6 cycles and 1.5 s loses its slot (another member reporting that
   it hears the station counts too); back on the air, it asks for a slot in every join slot and has one at the next
   plan change. If the *lead* goes silent for 2 cycles, the next lowest address takes over (the cycle numbering and
@@ -1051,6 +1063,7 @@ Useful flags:
 | `--codes` | `walsh` (`gold` with `--mac aloha`) | Spreading codes (flowgraph parameter *Codes*): `walsh` = 32-chip Walsh codes × one scrambling sequence, orthogonal inside a time slot; `gold` = 31-chip Gold codes. Spread ALOHA needs Gold codes. Every station must use the same |
 | `--relay` | `on` | TD-CDMA: pass on messages for stations that can't hear each other, and use relays (section 3.2); also a switch on the dashboard |
 | `--tx-buffer` | 65536 | ANTSDR TX buffer in samples (16 ms; no underruns measured in the GNU Radio simulator). Raise it if the dashboard shows TX underruns; it only changes the TX → RX offset, which TD-CDMA measures |
+| `--game-mode` | `on` | TD-CDMA, while a Slot Rush race is on: slots of a header + one car update, no 100 ms minimum cycle (section 3.1). `off` keeps the normal plan; it is the lead's setting |
 | `--tx-lead-min`, `--tx-lead-spare` | 40 ms, 30 ms | TD-CDMA: the transmit lead's floor, and the spare it keeps over the slowest burst's way to the Burst Combiner. `--tx-lead-min 120 --tx-lead-spare 80` is the lead before 8 Dec 2026 (car updates ~75 ms older); `--low-latency` is the same as the defaults |
 | `--ack-gap` | 0.15 s | Spread ALOHA: minimum pause after an ACK request, so the receiver can answer while the sender is silent. The link layer stretches it automatically to the measured round-trip time. |
 | `--hd-defer` | 0.25 s | Spread ALOHA: holds new transmissions while a burst for us is arriving, to limit self-interference |

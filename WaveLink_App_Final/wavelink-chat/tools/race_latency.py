@@ -38,7 +38,8 @@ COLS = ["time", "station", "room", "car_seat", "car_station", "rate", "age_med",
         "lead_med", "lead_p90", "rx_med", "rest_med", "sum_med", "lost", "seqs", "my_built_med", "my_lead_med",
         "my_lead_p90", "tx_lead_setting_ms", "tx_margin_ms", "tx_buffered_ms", "rx_queued_ms", "tx_late",
         "tx_underruns", "rx_overflows", "cycle_ms", "clock_synced", "clock_rtt_ms", "tx_buffer",
-        "tx_lead_floor_ms", "tx_lead_spare_ms", "tx_transit_ms", "tx_transit_small_ms", "tx_lead_jumps"]
+        "tx_lead_floor_ms", "tx_lead_spare_ms", "tx_transit_ms", "tx_transit_small_ms", "tx_lead_jumps", "game_mode",
+        "slots_missed"]
 
 
 def get(url: str, timeout: float = 3.0):
@@ -99,7 +100,9 @@ def main():
                 time.sleep(a.every)
                 continue
             r = radio.get("radio", {})
-            plan = ((radio.get("tdma") or {}).get("plan") or {})
+            tdma = radio.get("tdma") or {}
+            plan = tdma.get("plan") or {}
+            missed = (tdma.get("stats") or {}).get("slots_missed", 0)
             clk = room.get("clock") or {}
             players = room.get("players") or []
             names = room.get("names") or {}
@@ -120,14 +123,14 @@ def main():
                 clock = (f"clock {'synced' if clk.get('synced') else 'NOT synced yet'}"
                          + (f" (rtt {rtt:g} ms)" if rtt is not None else ""))
             print(f"\n{now}  station {me} ({names.get(str(me), '?')}) · race {rid} · last {a.window:g} s · "
-                  f"cycle {plan.get('cycle_ms', '?')} ms · {clock}")
+                  f"cycle {plan.get('cycle_ms', '?')} ms{' (game mode)' if tdma.get('game') else ''} · {clock}")
             print(f"  my car: built {ms(tx.get('built_med'))} ms + lead {ms(tx.get('lead_med'))} ms "
                   f"(p90 {ms(tx.get('lead_p90'))})")
             print(f"  TX: lead {r.get('tx_lead_ms', '?')} ms (floor {r.get('tx_lead_floor_ms', '?')}, spare "
                   f"{r.get('tx_lead_spare_ms', '?')}) · slowest burst to the combiner {r.get('tx_transit_ms', '?')} ms "
                   f"(small ones {r.get('tx_transit_small_ms', '?')}) · buffers {r.get('tx_buffered_ms', '?')} ms "
                   f"({r.get('tx_buffer', '?')} samples each) · late {r.get('tx_late', 0)} · underruns "
-                  f"{r.get('tx_underruns', 0)} · RX overflows {r.get('rx_overflow_chunks', 0)}")
+                  f"{r.get('tx_underruns', 0)} · RX overflows {r.get('rx_overflow_chunks', 0)} · slots missed {missed}")
             print("  car  from          updates/s   age med  p90  =  built + lead +  rx  + rest   lost")
             for seat, v in sorted(st.get("rx", {}).items(), key=lambda kv: int(kv[0])):
                 w = v.get("win") or {}
@@ -152,7 +155,7 @@ def main():
                     clock_synced=clk.get("synced"), clock_rtt_ms=clk.get("rtt_ms"), tx_buffer=r.get("tx_buffer"),
                     tx_lead_floor_ms=r.get("tx_lead_floor_ms"), tx_lead_spare_ms=r.get("tx_lead_spare_ms"),
                     tx_transit_ms=r.get("tx_transit_ms"), tx_transit_small_ms=r.get("tx_transit_small_ms"),
-                    tx_lead_jumps=r.get("tx_lead_jumps")))
+                    tx_lead_jumps=r.get("tx_lead_jumps"), game_mode=bool(tdma.get("game")), slots_missed=missed))
             fh.flush()
             time.sleep(a.every)
     except KeyboardInterrupt:

@@ -103,6 +103,11 @@ def add_phy_args(p):
     t.add_argument("--low-latency", action="store_true",
                    help="the TX lead the game was tested with (30 ms spare over a 40 ms floor): the default since "
                         "8 Dec 2026, kept so older commands work")
+    t.add_argument("--game-mode", default="on", choices=["on", "off"],
+                   help="TD-CDMA, while a Slot Rush race is on (the lead's setting): slots of a header + one "
+                        "car update and no 100 ms minimum cycle, so each car updates once per cycle (2 stations: "
+                        "16.5 times a second instead of 10, 3 stations: 12); files and beacons wait for the race "
+                        "to end")
     t.add_argument("--tx-lead-min", type=float, default=None, metavar="MS",
                    help="TD-CDMA: the transmit lead never goes below this (default 40; 120 before 8 Dec 2026)")
     t.add_argument("--tx-lead-spare", type=float, default=None, metavar="MS",
@@ -208,6 +213,8 @@ def cmd_run(a):
     node = Node(radio, a.id, a.name or NAMES[(a.id - 1) % len(NAMES)], data, a.key, mode=mode,
                 mac=a.mac, relay=a.relay == "on")
     tune_mac(node.mac, a, hardware=True)
+    if node.mac.tdma is not None:
+        node.mac.tdma.allow_game_mode = getattr(a, "game_mode", "on") == "on"
     node.start()
     serve(node, a.host, a.port)
     print(f"WaveLink Chat: station {a.id} ({node.name}) on code #{code_index_for(a.id)}  ->  open http://localhost:{a.port}")

@@ -30,7 +30,9 @@ EVENT = struct.Struct(">BBihhHB")
 assert HEAD.size == 28 and EVENT.size == 13
 D_BIAS = 4096
 REPEATS = 4                       # each event is sent in 1 + REPEATS packets
-MAX_EVENTS = 6                    # per packet
+MAX_EVENTS = 6                    # per packet (the most a receiver takes)
+SLOT_EVENTS = 2                   # per car update we send: a game-mode slot fits this many (newest first;
+                                  # each event still goes out in 1 + REPEATS packets)
 # Latency trailer (optional, after the events; older stations ignore it): how old the state already was
 # when the sender's time slot was built, and how long that slot took from being built to leaving the
 # antenna, both in ms and measured by the sender.  The receiver adds its own part of the age.
