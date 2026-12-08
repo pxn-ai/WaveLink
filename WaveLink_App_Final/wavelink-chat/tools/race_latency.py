@@ -19,7 +19,8 @@ built + lead + rx is measured on each PC's own clock, so unlike the age it doesn
 clock sync.  Next to it, this station's transmit side (/api/radio): the transmit lead (how early a
 slot is handed to the flowgraph) with its floor and spare, the slowest burst's way to the Burst Combiner
 over the last 5 s (all bursts, and small ones like a car update), what the TX buffers hold, late bursts,
-TX underruns, RX overflows, the cycle.  Start WaveLink with and without --low-latency to compare.
+TX underruns, RX overflows, the cycle.  To compare with the lead before 8 Dec 2026, start WaveLink with
+--tx-lead-min 120 --tx-lead-spare 80 (every station the same way: a car's lead is its sender's).
 
 Every printout is also written to a CSV file, one row per car, to compare stations afterwards.
 Needs only Python 3 (no packages).  Ctrl+C to stop.
