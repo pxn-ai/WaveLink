@@ -175,8 +175,6 @@ LYOKO.backdrop = function (c, w, h, t, sectorOpt = 255) {
 };
 
 // ------------------------------------------------------------------ Three.js Cel Materials, Shaders & Models
-let _sharedGlowTex = null;
-
 function makeToonGradient() {
   const T = window.THREE;
   const data = new Uint8Array([
@@ -193,7 +191,8 @@ function makeToonGradient() {
 }
 
 function makeGlowTexture() {
-  if (_sharedGlowTex) return _sharedGlowTex;
+  const st = LYOKO.state;
+  if (st && st.glowTex) return st.glowTex;
   const T = window.THREE;
   const cv = document.createElement("canvas");
   cv.width = 128; cv.height = 128;
@@ -206,7 +205,10 @@ function makeGlowTexture() {
   c.fillStyle = g;
   c.fillRect(0, 0, 128, 128);
   const tex = new T.CanvasTexture(cv);
-  _sharedGlowTex = tex;
+  if (st) {
+    st.glowTex = tex;
+    st.disposables.push(tex);
+  }
   return tex;
 }
 
@@ -2829,14 +2831,15 @@ function stepVisuals(st, dt) {
     }
   }
 
-  // Monsters
+  // Monsters (including GLB animations & spinning Blok)
   for (const m of st.monsters) {
     if (!m.mesh) continue;
     m.mesh.visible = m.alive;
     if (!m.alive) continue;
     m.mesh.position.set(m.x, m.y, m.z);
     m.mesh.rotation.y = m.yaw;
-    if (m.type === 1) m.mesh.children[0].rotation.y += dt * 0.6;
+    if (m.model?.mixer) m.model.mixer.update(dt);
+    else if (m.type === 1 && m.mesh.children[0]) m.mesh.children[0].rotation.y += dt * 0.6;
   }
 
   // Voxel devirtualization particles
