@@ -309,31 +309,57 @@ async def _browser_checks(base_a, base_b, base_c, alice, bob, carol):
             cols = await da.evaluate("getComputedStyle(document.querySelector('.gc-home')).gridTemplateColumns.split(' ').length")
             check("Game Center renders all 3 game posters side-by-side on desktop", cols == 3, f"cols={cols}")
 
-            # Solo Co-op launch with Aelita + Forest
+            # Solo Co-op launch with Aelita + Desert Sector (verifies bright sky + sandstone spires/arches)
             await da.click(".poster.p-lyoko [data-lymode='1']")
             await da.click(".poster.p-lyoko [data-lychar='1']")
-            await da.click(".poster.p-lyoko [data-lysec='0']")
+            await da.click(".poster.p-lyoko [data-lysec='1']")
             await da.click(".poster.p-lyoko .go")
             await da.wait_for_selector(".lobby.lyoko .primary")
             await da.click(".lobby.lyoko .primary")
             await da.wait_for_function("() => !!LYOKO.state && document.querySelectorAll('#lyWName').length === 1", timeout=15000)
-            await asyncio.sleep(0.5)
+            await asyncio.sleep(0.6)
 
             desk_hud = await da.evaluate("""(() => {
               const t = document.querySelector('#lyTouch');
+              const st = LYOKO.state;
+              let skySample = null;
+              if (st?.renderer && st.scene && st.cam) {
+                st.renderer.render(st.scene, st.cam);
+                const gl = st.renderer.getContext();
+                const w = st.cv.width, h = st.cv.height;
+                const px = new Uint8Array(4 * 5);
+                let rSum = 0, gSum = 0, bSum = 0;
+                for (let k = 0; k < 5; k++) {
+                  const buf = new Uint8Array(4);
+                  gl.readPixels(Math.floor(w * (0.2 + k * 0.15)), Math.floor(h * 0.82), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+                  rSum += buf[0]; gSum += buf[1]; bSum += buf[2];
+                }
+                skySample = { avgR: Math.round(rSum / 5), avgG: Math.round(gSum / 5), avgB: Math.round(bSum / 5) };
+              }
               return {
                 wname: document.querySelector('#lyWName')?.textContent,
                 lp: document.querySelector('#lyLpVal')?.textContent,
                 touchDisplay: t ? getComputedStyle(t).display : 'missing',
                 cw: document.querySelector('canvas.ly-world')?.width,
                 ch: document.querySelector('canvas.ly-world')?.height,
-                source: LYOKO.state?.warriors[0]?.model?.source || 'pending',
+                source: st?.warriors[0]?.model?.source || 'pending',
+                shadowsOn: !!st?.renderer?.shadowMap?.enabled,
+                toneACES: st?.renderer?.toneMapping === THREE.ACESFilmicToneMapping,
+                hasSkyShader: !!st?.skyMat?.isShaderMaterial,
+                hasSeaShader: !!st?.seaMat?.isShaderMaterial,
+                hasTowerAura: !!st?.towerMesh?.auraMat?.isShaderMaterial,
+                seaY: st?.seaMesh?.position?.y,
+                skySample,
               };
             })()""")
-            check("Desktop Co-op mounts WebGL 3D scene with hidden mobile touch overlay",
+            check("Desktop Desert Co-op renders sunlit ACES + PCFSoft shaders (no black void)",
                   desk_hud["wname"] == "Aelita" and desk_hud["lp"] == "100"
                   and desk_hud["touchDisplay"] == "none"
-                  and desk_hud["cw"] > 300 and desk_hud["ch"] > 200,
+                  and desk_hud["cw"] > 300 and desk_hud["ch"] > 200
+                  and desk_hud["shadowsOn"] and desk_hud["toneACES"]
+                  and desk_hud["hasSkyShader"] and desk_hud["hasSeaShader"] and desk_hud["hasTowerAura"]
+                  and desk_hud["seaY"] <= -15
+                  and desk_hud["skySample"] and desk_hud["skySample"]["avgR"] >= 120 and desk_hud["skySample"]["avgG"] >= 70,
                   desk_hud)
 
             # Test Warrior movement + Angel Wings ability + Fire
@@ -375,14 +401,19 @@ async def _browser_checks(base_a, base_b, base_c, alice, bob, carol):
                 glb_res = await da.evaluate("""(async () => {
                   LYOKO.clearModelCache();
                   const r = await LYOKO.loadModel('odd', { forceProbe: true });
-                  return { source: r.source, children: r.root ? r.root.children.length : 0 };
+                  let hasShadow = false;
+                  r.root?.traverse((n) => { if (n.isMesh && n.castShadow) hasShadow = true; });
+                  const b = r.root ? new THREE.Box3().setFromObject(r.root) : null;
+                  const h = b ? (b.max.y - b.min.y) : 0;
+                  return { source: r.source, children: r.root ? r.root.children.length : 0, hasShadow, height: +h.toFixed(2) };
                 })()""")
             finally:
                 if os.path.exists(odd_glb_path):
                     os.remove(odd_glb_path)
-            check("hybrid loader falls back to procedural when .glb absent and loads valid .glb override",
+            check("hybrid loader falls back to procedural when .glb absent and loads/scales valid .glb override with shadows",
                   absent_res["source"] == "procedural" and absent_res["hasRoot"]
-                  and glb_res["source"] == "glb" and glb_res["children"] >= 1,
+                  and glb_res["source"] == "glb" and glb_res["children"] >= 1
+                  and glb_res["hasShadow"] and abs(glb_res["height"] - 1.80) < 0.05,
                   {"absent": absent_res, "glb": glb_res})
 
             # Exit Co-op room cleanly before mobile check
@@ -400,6 +431,7 @@ async def _browser_checks(base_a, base_b, base_c, alice, bob, carol):
             await mb.wait_for_selector(".poster.p-lyoko")
             await mb.click(".poster.p-lyoko [data-lymode='1']")
             await mb.click(".poster.p-lyoko [data-lychar='0']")
+            await mb.click(".poster.p-lyoko [data-lysec='4']")
             await mb.click(".poster.p-lyoko .go")
             await mb.wait_for_selector(".lobby.lyoko .primary")
             await mb.click(".lobby.lyoko .primary")
