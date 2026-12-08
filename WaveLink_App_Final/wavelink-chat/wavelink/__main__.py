@@ -94,18 +94,21 @@ def add_phy_args(p):
     g.add_argument("--rx-gain", type=float, default=40.0, help="RX gain dB (manual mode)")
     g.add_argument("--gain-mode", default="manual", choices=["manual", "slow_attack", "fast_attack"])
     g.add_argument("--buffer", type=int, default=32768, help="RX driver buffer size in samples")
-    g.add_argument("--tx-buffer", type=int, default=None,
-                   help="TX driver buffer in samples (default 65536 = 16 ms at 4 MS/s, no underruns measured; "
-                        "32768 with --low-latency). Raise it if the dashboard shows TX underruns.")
+    g.add_argument("--tx-buffer", type=int, default=65536,
+                   help="TX driver buffer in samples (65536 = 16 ms at 4 MS/s; no underruns measured). libiio "
+                        "holds 5 of them, so 32768 cuts ~40 ms of game latency, but it underran on the real "
+                        "flowgraph with fake ANTSDRs (2 cores): try it only with tools/race_latency.py watching "
+                        "the underruns. Raise it if the dashboard shows TX underruns.")
     t = p.add_argument_group("transmit latency (per station; compare with tools/race_latency.py)")
     t.add_argument("--low-latency", action="store_true",
-                   help="for the game: TX buffer 32768 and a TX lead keeping 30 ms spare over a 40 ms floor "
-                        "(default 65536, 80 ms over 120 ms). Watch late bursts and TX underruns.")
+                   help="the TX lead the game was tested with (30 ms spare over a 40 ms floor): the default since "
+                        "8 Dec 2026, kept so older commands work")
     t.add_argument("--tx-lead-min", type=float, default=None, metavar="MS",
-                   help="TD-CDMA: the transmit lead never goes below this (default 120, 40 with --low-latency)")
+                   help="TD-CDMA: the transmit lead never goes below this (default 40; 120 before 8 Dec 2026)")
     t.add_argument("--tx-lead-spare", type=float, default=None, metavar="MS",
                    help="TD-CDMA: the transmit lead shrinks while every recent burst reached the combiner with "
-                        "more than this to spare (default 80, 30 with --low-latency)")
+                        "more than this to spare (default 30; 80 before 8 Dec 2026). --tx-lead-min 120 "
+                        "--tx-lead-spare 80 brings back the old lead (car updates ~75 ms older)")
 
 
 def add_mac_args(g):
@@ -142,12 +145,6 @@ def link_gains(air, specs):
             air.gain_db[(a, b)] = air.gain_db[(b, a)] = float(g)
         except (ValueError, KeyError):
             raise SystemExit(f"--link-gain {spec!r}: use A:B=dB, e.g. 1:3=20")
-
-
-def resolve_tx(a):
-    """--tx-buffer from --low-latency when not given (samples)."""
-    if hasattr(a, "tx_buffer") and a.tx_buffer is None:
-        a.tx_buffer = 32768 if getattr(a, "low_latency", False) else 65536
 
 
 def set_tx_lead(radio, a) -> str:
@@ -534,7 +531,6 @@ def main(argv=None):
     st.set_defaults(fn=cmd_selftest, radio="loopback")
 
     a = p.parse_args(argv)
-    resolve_tx(a)
     a.fn(a)
 
 

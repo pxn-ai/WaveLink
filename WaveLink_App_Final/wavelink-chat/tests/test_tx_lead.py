@@ -15,7 +15,7 @@ import types
 
 import numpy as np
 
-from wavelink.__main__ import add_phy_args, resolve_tx, set_tx_lead
+from wavelink.__main__ import add_phy_args, set_tx_lead
 from wavelink.grc_phy import CombinerCore, GrcPhyRadio, TxLead
 
 results = []
@@ -56,19 +56,19 @@ def ms(x):
 
 def main():
     print("1. the lead follows the slowest burst's way to the combiner")
-    d = TxLead()
+    d = TxLead(0.12, 0.08)
     run(d, 0.062, 60)
-    check("default, idle (62 ms): settles at transit + 80 ms spare", ms(d.s) == 142, f"{ms(d.s)} ms")
-    d = TxLead()
+    check("the old lead (--tx-lead-min 120 --tx-lead-spare 80), idle (62 ms): transit + 80 ms spare", ms(d.s) == 142, f"{ms(d.s)} ms")
+    d = TxLead(0.12, 0.08)
     run(d, 0.102, 60)
-    check("default, loaded (102 ms): stays at 150 ms (48 ms to spare is enough)", ms(d.s) == 150, f"{ms(d.s)} ms")
+    check("the old lead, loaded (102 ms): stays at 150 ms (48 ms to spare is enough)", ms(d.s) == 150, f"{ms(d.s)} ms")
     low = TxLead(TxLead.LOW_FLOOR, TxLead.LOW_SPARE)
     late = run(low, 0.062, 60)
-    check("--low-latency, idle: transit + 30 ms, nothing late", ms(low.s) == 92 and late == 0,
+    check("the default (= --low-latency), idle: transit + 30 ms, nothing late", ms(low.s) == 92 and late == 0,
           f"{ms(low.s)} ms, {late} late")
     low = TxLead(TxLead.LOW_FLOOR, TxLead.LOW_SPARE)
     late = run(low, 0.102, 60)
-    check("--low-latency, loaded: transit + 30 ms, nothing late", ms(low.s) == 132 and late == 0,
+    check("the default, loaded: transit + 30 ms, nothing late", ms(low.s) == 132 and late == 0,
           f"{ms(low.s)} ms")
 
     print("2. a file transfer starts: the way to the combiner goes from 62 to 102 ms")
@@ -93,10 +93,10 @@ def main():
           f"{ms(trace[-1])} ms at 100 s")
 
     print("4. limits and the old rule")
-    low, d = TxLead(TxLead.LOW_FLOOR, TxLead.LOW_SPARE), TxLead()
+    low, d = TxLead(), TxLead(0.12, 0.08)
     run(low, 0.002, 40)
     run(d, 0.002, 40)
-    check("never below the floor: 40 ms --low-latency, 120 ms default", ms(low.s) == 40 and ms(d.s) == 120,
+    check("never below the floor: 40 ms by default, 120 ms with --tx-lead-min 120", ms(low.s) == 40 and ms(d.s) == 120,
           f"{ms(low.s)} / {ms(d.s)} ms")
     d = TxLead()
     run(d, 0.6, 10)
@@ -105,7 +105,7 @@ def main():
     check("a spare under the 15 ms 'too close' line is raised above it", x.spare > TxLead.TIGHT, f"{ms(x.spare)} ms")
     x = TxLead(floor=0.2)
     check("a floor above the start lifts the lead to it", ms(x.s) == 200, f"{ms(x.s)} ms")
-    x = TxLead()
+    x = TxLead(0.12, 0.08)
     for k in range(10):
         x.tick(float(k), 0, 0.2)
     check("no transits measured: the combiner's slack steers it (5 ms less a second above the spare)",
@@ -138,7 +138,7 @@ def main():
     check("each arrival gives a transit, matched by start chip and code",
           ms(r.lead.slowest(now)) == 140 and ms(r.lead.slowest(now, small=True)) == 20,
           f"slowest {ms(r.lead.slowest(now))} ms, small ones {ms(r.lead.slowest(now, small=True))} ms")
-    check("140 ms is within 15 ms of the 150 ms lead: it jumps to 140 + 80 at once", ms(r.lead.s) == 220,
+    check("140 ms is within 15 ms of the 150 ms lead: it jumps to 140 + 30 at once", ms(r.lead.s) == 170,
           f"{ms(r.lead.s)} ms")
 
     print("6. the options")
@@ -147,20 +147,23 @@ def main():
 
     def opts(*argv):
         a = p.parse_args(list(argv))
-        resolve_tx(a)
         rad = types.SimpleNamespace(lead=TxLead(), cfg=types.SimpleNamespace(samp_rate=4e6))
         line = set_tx_lead(rad, a)
         return a.tx_buffer, ms(rad.lead.floor), ms(rad.lead.spare), line
 
     got = opts()
-    check("default: TX buffer 65536, lead 80 ms spare over 120 ms", got[:3] == (65536, 120, 80), str(got[:3]))
+    check("default: TX buffer 65536, lead 30 ms spare over 40 ms", got[:3] == (65536, 40, 30), str(got[:3]))
     got = opts("--low-latency")
-    check("--low-latency: TX buffer 32768, 30 ms spare over 40 ms", got[:3] == (32768, 40, 30), str(got[:3]))
+    check("--low-latency: 30 ms spare over 40 ms, the TX buffer stays 65536", got[:3] == (65536, 40, 30),
+          str(got[:3]))
     print("     " + got[3])
-    got = opts("--low-latency", "--tx-buffer", "65536", "--tx-lead-spare", "50")
-    check("explicit options win over --low-latency", got[:3] == (65536, 40, 50), str(got[:3]))
+    got = opts("--low-latency", "--tx-buffer", "32768", "--tx-lead-spare", "50")
+    check("explicit options win over --low-latency", got[:3] == (32768, 40, 50), str(got[:3]))
     got = opts("--tx-lead-min", "90")
-    check("--tx-lead-min alone", got[:3] == (65536, 90, 80), str(got[:3]))
+    check("--tx-lead-min alone", got[:3] == (65536, 90, 30), str(got[:3]))
+    got = opts("--tx-lead-min", "120", "--tx-lead-spare", "80")
+    check("--tx-lead-min 120 --tx-lead-spare 80: the lead before 8 Dec 2026", got[:3] == (65536, 120, 80),
+          str(got[:3]))
 
     ok = all(results)
     print(f"TX lead: {'PASS' if ok else 'FAIL'} ({sum(results)}/{len(results)} checks)")

@@ -151,14 +151,15 @@ class TxLead:
     comes within 15 ms of the lead, the lead jumps to that transit + `spare` at once; while the lead is more
     than `spare` above the slowest, it shrinks 5 ms a second down to the slowest + `spare`, never below
     `floor`.  The car updates of the
-    game go out in these slots: every millisecond of lead is a millisecond of their age.  Default 80 ms spare
-    over a 120 ms floor; --low-latency 30 ms over 40 ms (--tx-lead-spare, --tx-lead-min).
+    game go out in these slots: every millisecond of lead is a millisecond of their age.  30 ms spare over a
+    40 ms floor (--tx-lead-spare, --tx-lead-min): the default since 8 Dec 2026, when it made car updates ~75 ms
+    younger on the ANTSDRs with no late burst; before, 80 ms over 120 ms (--tx-lead-min 120 --tx-lead-spare 80).
     Without transit measurements (none yet, or a flowgraph that can't) the combiner's smallest recent slack
     and its late bursts steer it as before: 30 ms more after a late burst or under 15 ms of slack, 5 ms less
     a second while the slack is above `spare`."""
     START, CEIL, TIGHT, UP, DOWN, WINDOW = 0.15, 0.45, 0.015, 0.03, 0.005, 5.0
-    FLOOR, SPARE = 0.12, 0.08                      # (the defaults)
-    LOW_FLOOR, LOW_SPARE = 0.04, 0.03              # --low-latency
+    FLOOR, SPARE = 0.04, 0.03                      # the defaults (until 8 Dec 2026: 0.12, 0.08)
+    LOW_FLOOR, LOW_SPARE = 0.04, 0.03              # --low-latency (now the same as the defaults)
     SMALL = 128                                    # bytes: a burst up to this long is a small one (a car update)
 
     def __init__(self, floor: float = FLOOR, spare: float = SPARE):
