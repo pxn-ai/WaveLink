@@ -170,14 +170,14 @@ GC.wire = function (root) {
           showDash(!S.dashOpen); b.blur();
         }
         else if (a === "home") { GC.focus = null; GC.render(); }
-        else if (a === "join") { await GC.post({ a: "answer", r: rid, ok: true }); GC.focus = rid; }
-        else if (a === "decline") { await GC.post({ a: "answer", r: rid, ok: false }); await GC.post({ a: "dismiss", r: rid }); GC.focus = null; }
+        else if (a === "join") { await GC.post({ a: "answer", r: rid, ok: true }); GC.focus = rid; await GC.load(); }
+        else if (a === "decline") { await GC.post({ a: "answer", r: rid, ok: false }); await GC.post({ a: "dismiss", r: rid }); GC.focus = null; await GC.load(); }
         else if (a === "open") { GC.focus = rid; GC.render(); }
-        else if (a === "watch") { GC.focus = null; await GC.post({ a: "watch", r: rid }); }
-        else if (a === "unwatch") { await GC.post({ a: "unwatch", r: rid || "" }); GC.focus = null; }
-        else if (a === "start") await GC.post({ a: "start", r: rid });
-        else if (a === "leave") { await GC.post({ a: "leave", r: rid }); }
-        else if (a === "dismiss") { await GC.post({ a: "dismiss", r: rid }); GC.focus = null; }
+        else if (a === "watch") { GC.focus = null; await GC.post({ a: "watch", r: rid }); await GC.load(); }
+        else if (a === "unwatch") { await GC.post({ a: "unwatch", r: rid || "" }); GC.focus = null; await GC.load(); }
+        else if (a === "start") { await GC.post({ a: "start", r: rid }); await GC.load(); }
+        else if (a === "leave") { await GC.post({ a: "leave", r: rid }); await GC.load(); }
+        else if (a === "dismiss") { await GC.post({ a: "dismiss", r: rid }); GC.focus = null; await GC.load(); }
         else if (a === "invite") await GC.invite(b.dataset.g);
       } catch (e) { toast(e.message, 4000); }
     };

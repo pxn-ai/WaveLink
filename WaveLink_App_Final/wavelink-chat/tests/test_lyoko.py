@@ -216,6 +216,24 @@ def part2_rf_air():
               {"fire_42_count": fire_42_count, "carol_events": len(carol_evs),
                "carol_tx": carol.hub.stats.get("lyoko_tx", 0)})
 
+        # Pickup event propagates vkind (Overbike = 1) to host, player, and late spectator
+        alice.hub.lyoko_post(
+            rid,
+            {"t": 140, "x": 3.5, "y": 0.0, "z": -4.2, "vx": 0.0, "vy": 0.0, "vz": 0.0,
+             "yaw": 1.2, "pitch": 0.0, "hp": 95, "char_id": 0, "flags": 7, "score": 20, "kills": 1, "deaths": 0},
+            events=[{"seq": 43, "k": "pickup", "a": 2.0, "b": 0.0, "c": 2.0, "by": 0, "tgt": 255, "v1": 1, "v2": 1}],
+        )
+        ok_vk = wait(lambda: (
+            drain(),
+            any(x["r"] == rid and x.get("vkind", {}).get("0") == 1 for x in alice.hub.snapshot()["rooms"])
+            and any(x["r"] == rid and x.get("vkind", {}).get("0") == 1 for x in bob.hub.snapshot()["rooms"])
+            and any(x["r"] == rid and x.get("vkind", {}).get("0") == 1 for x in carol.hub.snapshot()["live"]),
+        )[1], 8.0)
+        check("pickup vkind propagates over RF to host, player, and live spectator discovery",
+              ok_vk,
+              {"alice": [x.get("vkind") for x in alice.hub.snapshot()["rooms"] if x["r"] == rid],
+               "live": [x.get("vkind") for x in carol.hub.snapshot()["live"] if x["r"] == rid]})
+
         # Host finishes match -> over & rematch
         fin = {"winner": "Alice", "reason": "Target score reached", "wave": 1,
                "res": [{"s": 0, "a": 1, "name": "Alice", "char_id": 0, "score": 100, "kills": 4, "deaths": 0},
@@ -224,8 +242,9 @@ def part2_rf_air():
         check("match finish propagates reliably to Bob and Spectator",
               wait(lambda: (drain(), bob.hub.rooms[rid]["state"] == "over" and len(over_evs) >= 2)[1], 8.0))
         alice.hub.start_game(rid)
-        check("rematch cleanly restarts room with n == 2",
-              wait(lambda: alice.hub.rooms[rid]["n"] == 2 and bob.hub.rooms[rid]["n"] == 2, 8.0))
+        check("rematch cleanly restarts room with n == 2 and clears vkind",
+              wait(lambda: alice.hub.rooms[rid]["n"] == 2 and bob.hub.rooms[rid]["n"] == 2, 8.0)
+              and not any(x["r"] == rid and x.get("vkind") for x in alice.hub.snapshot()["rooms"]))
         alice.hub.leave(rid)
         carol.hub.unwatch(rid)
 
@@ -288,10 +307,11 @@ async def _browser_checks(base_a, base_b, base_c, alice, bob, carol):
             args=["--use-gl=angle", "--use-angle=swiftshader", "--enable-webgl", "--ignore-gpu-blocklist"],
         )
         try:
-            # --- Desktop non-touch context ---
+            # --- Desktop non-touch contexts (distinct contexts mirror independent stations) ---
             dctx = await browser.new_context(viewport={"width": 1280, "height": 800}, has_touch=False, is_mobile=False)
+            dctx_c = await browser.new_context(viewport={"width": 1280, "height": 800}, has_touch=False, is_mobile=False)
             da = await dctx.new_page()
-            dc = await dctx.new_page()
+            dc = await dctx_c.new_page()
             track_page(da, "desk-a")
             track_page(dc, "desk-c")
 
@@ -446,10 +466,100 @@ async def _browser_checks(base_a, base_b, base_c, alice, bob, carol):
                   and glb_res["hasShadow"] and abs(glb_res["height"] - 1.80) < 0.05,
                   {"absent": absent_res, "glb": glb_res})
 
+            # All 5 sectors produce distinct walkable layouts + Mountain elevated tower (towerY == 2.4)
+            sec_res = await da.evaluate("""(() => {
+              const out = {};
+              for (const sid of [0, 1, 2, 3, 4]) {
+                const mock = { sector: sid, towerY: 0, covers: [], spawnPads: [], pickups: [], jumpPads: [], terrainMeshes: [], terrainPolys: [], monSpawns: [], ramps: [] };
+                buildSectorLayoutSpec(mock, mulberry32(67));
+                const padOk = [...mock.spawnPads, ...mock.pickups].every((p) => {
+                  const gh = groundHeightAt(mock, p.x, p.y + 0.4, p.z, 0.42, true);
+                  return gh !== null && Math.abs(gh - p.y) < 0.35;
+                });
+                const gapFall = groundHeightAt(mock, 36.0, 2.0, 36.0, 0.42, true) === null;
+                const samples = [];
+                for (let x = -28; x <= 28; x += 7) {
+                  for (let z = -28; z <= 28; z += 7) {
+                    const v = groundHeightAt(mock, x, 10, z, 0.2, true);
+                    samples.push(v === null ? 'N' : v.toFixed(1));
+                  }
+                }
+                out[sid] = { towerY: mock.towerY, padOk, gapFall, hash: samples.join(',') };
+              }
+              return out;
+            })()""")
+            sec_hashes = {v["hash"] for v in sec_res.values()}
+            check("all 5 sectors have distinct walkable geographies and Mountain towerY == 2.4",
+                  len(sec_hashes) == 5
+                  and sec_res["3"]["towerY"] == 2.4
+                  and all(v["padOk"] and v["gapFall"] for v in sec_res.values()),
+                  {k: {kk: vv for kk, vv in v.items() if kk != "hash"} for k, v in sec_res.items()})
+
+            # Milestone 4 vehicles (Overboard/Overbike/Overwing) + HUD + zero-leak VFX bank
+            m4_res = await da.evaluate("""(() => {
+              const st = LYOKO.state;
+              const me = st.warriors[st.meSeat];
+              cancelAnimationFrame(st.animId);
+              const vehStates = [];
+              for (const vk of [0, 1, 2]) {
+                me.vehicleKind = vk;
+                me.vehicleT = 5.0;
+                me.shieldT = 1.0;
+                stepVisuals(st, 0.016);
+                updateHud(st);
+                const vis = me.model.hover.userData.vehicles.map((v) => v.visible);
+                vehStates.push({ vk, vis, label: st.dom.veh.textContent });
+              }
+              me.shieldT = 0; me.vehicleT = 0;
+              ensureVfxBank(st);
+              for (let c = 0; c <= 4; c++) {
+                spawnProjectile(st, 0, c, 0, 1.5, 4.0, 0, 0, -4, 10, 0.2, 0.5);
+                spawnAbilityVfx(st, c, 0, 1.0, 4.0, 0);
+              }
+              spawnProjectile(st, 254, 4, 0, 1.5, 4.0, 0, 0, -4, 10, 0.2, 0.5, true, 0);
+              spawnProjectile(st, 254, 4, 0, 1.5, 4.0, 0, 0, -4, 10, 0.2, 0.95, true, 3);
+              spawnVoxelBurst(st, 0, 0, 4.0, 0x00e5ff, 6);
+              stepVisuals(st, 0.016);
+              if (st.renderer.compile) st.renderer.compile(st.scene, st.cam);
+              st.renderer.render(st.scene, st.cam);
+              while (st.projectiles.length) { const p = st.projectiles.pop(); p.mesh?.removeFromParent(); }
+              while (st.voxels.length) { const v = st.voxels.pop(); v.mesh?.removeFromParent(); }
+              while (st.fxPulses.length) { const fx = st.fxPulses.pop(); fx.mesh?.removeFromParent(); fx.mat?.dispose(); }
+              st.renderer.render(st.scene, st.cam);
+              const memBefore = { ...st.renderer.info.memory };
+              for (let c = 0; c <= 4; c++) {
+                spawnProjectile(st, 0, c, 0, 1.5, 4.0, 0, 0, -4, 10, 0.25, 0.5);
+                spawnAbilityVfx(st, c, 0, 1.0, 4.0, 0);
+              }
+              spawnProjectile(st, 254, 4, 0, 1.5, 4.0, 0, 0, -4, 10, 0.25, 0.95, true, 3);
+              spawnVoxelBurst(st, 0, 0, 4.0, 0x00e5ff, 8);
+              for (let k = 0; k < 60; k++) {
+                stepProjectiles(st, 0.025);
+                stepVisuals(st, 0.025);
+                st.renderer.render(st.scene, st.cam);
+              }
+              const memAfter = { ...st.renderer.info.memory };
+              return {
+                vehStates,
+                geoDelta: memAfter.geometries - memBefore.geometries,
+                texDelta: memAfter.textures - memBefore.textures,
+              };
+            })()""")
+            check("Overboard/Overbike/Overwing switcher, HUD labels, and VFX bank have zero GPU leaks",
+                  m4_res["vehStates"][0]["vis"] == [True, False, False]
+                  and m4_res["vehStates"][0]["label"] == "OVERBOARD ACTIVE"
+                  and m4_res["vehStates"][1]["vis"] == [False, True, False]
+                  and m4_res["vehStates"][1]["label"] == "OVERBIKE ACTIVE"
+                  and m4_res["vehStates"][2]["vis"] == [False, False, True]
+                  and m4_res["vehStates"][2]["label"] == "OVERWING ACTIVE"
+                  and m4_res["geoDelta"] == 0 and m4_res["texDelta"] == 0,
+                  m4_res)
+
             # Exit Co-op room cleanly before mobile check
             await da.click("[data-act='leave']")
             await asyncio.sleep(0.3)
             await dc.click(".gc-close")
+            await dctx_c.close()
             await dctx.close()
 
             # --- Mobile portrait touch context ---
