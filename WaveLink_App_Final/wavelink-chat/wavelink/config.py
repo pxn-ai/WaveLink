@@ -97,6 +97,9 @@ CODE_FAMILIES = ("walsh", "gold")
 BROADCAST_ADDR = 0xFF
 BROADCAST_CODE = 0          # code index used for broadcast / beacons
 MAX_NODE_ID = 30            # node id N uses code index N (1..30)
+GAME_CODE = 5               # TD-CDMA game mode: car updates go on this code beside the slot header (codes are
+                            # numbered best first; no station of a network of up to 4 owns it, and the lead
+                            # doesn't use it while one with address 5 is in the plan)
 
 
 def code_index_for(addr: int) -> int:

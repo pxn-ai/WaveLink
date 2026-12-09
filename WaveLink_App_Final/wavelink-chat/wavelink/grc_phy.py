@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import collections
 import contextlib
+import heapq
 import importlib.util
 import os
 import shutil
@@ -27,13 +28,15 @@ import subprocess
 import sys
 import threading
 import time
+import zlib
 from dataclasses import dataclass, field
 
 import numpy as np
 
 from .config import PhyConfig, BROADCAST_CODE, code_index_for
 from . import ldpc
-from .modem import (Modulator, Demodulator, BITS_PER_SYM, frame_symbols, split_mcs)
+from .modem import (Modulator, Demodulator, BITS_PER_SYM, SYMBOL_TABLE, frame_symbols, split_mcs)
+from .codes import spreading_codes
 from .radio_base import TxMixer
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -142,6 +145,224 @@ class FramerCore:
         return idx
 
 
+class LateTx:
+    """Bursts built at the last moment (a racing car's state, tdma.LateDgram): the link layer keeps room in
+    its slot, and this thread asks for the bytes just before the Burst Combiner gets to the burst's start
+    chip, encodes them in numpy exactly as the flowgraph does (CRC-32, LDPC Encoder, Framer, Chunks to
+    Symbols, Repeat x code: see tests/test_grc_cores.py) and puts the chips straight into the combiner.
+    The burst skips the flowgraph's encoder chain and the TX lead that covers its transit: its state is
+    that much younger when it goes on air.
+
+    When: as soon as the combiner is within one of its output chunks (it makes 8192 chips at a time) plus
+    `margin` of the start chip.  The margin follows what the last 5 s needed (this thread waking late,
+    building and encoding while the combiner moved on) plus SAFETY, never below FLOOR, and shrinks by DOWN
+    a second; a burst that missed its chip anyway is not sent (its events go out with the next one) and
+    adds BUMP.
+
+    With the native radio engine (--native-io) the burst skips the rest of the flowgraph too: its chips go
+    through the flowgraph's RRC interpolator and TX scale here, in numpy (the same filter, sample for
+    sample), and straight into the engine's next device buffer, so it is built about one device buffer
+    plus `margin` before it goes on air."""
+    START, FLOOR, CEIL, SAFETY, BUMP, DOWN, WINDOW = 0.02, 0.006, 0.06, 0.004, 0.01, 0.001, 5.0
+
+    def __init__(self, radio):
+        self.radio = radio
+        self.cv = threading.Condition()
+        self.jobs: list = []                   # heap: (start chip, seq, code, mod, gain_db, build)
+        self._seq = 0
+        self.margin = self.START
+        self._need = collections.deque()       # (when, margin this burst needed)
+        self._down_t = time.monotonic()
+        self.counters = collections.Counter()
+        self.ahead = collections.deque(maxlen=256)   # ms between the push and the burst's start chip
+        self.build_ms = collections.deque(maxlen=256)
+        self._thread = None
+        self._stop = False
+        self._enc = None
+        self._shape = None                     # (flowgraph, RRC taps, TX scale, sps) for the native engine
+        self.last_error = None
+
+    def add(self, chip: int, code: int, mod: str, gain_db: float, build):
+        with self.cv:
+            heapq.heappush(self.jobs, (int(chip), self._seq, int(code), mod, float(gain_db), build))
+            self._seq += 1
+            if self._thread is None or not self._thread.is_alive():
+                self._stop = False
+                self._thread = threading.Thread(target=self._run, name=f"late-tx{self.radio.addr}", daemon=True)
+                self._thread.start()
+            self.cv.notify()
+
+    def clear(self):
+        """A new flowgraph: the queued bursts' chips belong to the old one."""
+        with self.cv:
+            self.counters["dropped"] += len(self.jobs)
+            self.jobs = []
+
+    def stop(self):
+        with self.cv:
+            self._stop = True
+            self.jobs = []
+            self.cv.notify()
+
+    def encode(self, body: bytes, code: int, mod: str) -> np.ndarray:
+        """A MAC frame -> the chips the flowgraph's code lane would make of it."""
+        if self._enc is None:
+            cfg = self.radio.cfg
+            self._enc = (LdpcEncoderCore(cfg), FramerCore(cfg), spreading_codes(cfg))
+        enc, framer, codes = self._enc
+        frame = body + zlib.crc32(body).to_bytes(4, "little")      # (the flowgraph's CRC32 block)
+        bits, m, rate = enc.encode(frame, mod)
+        idx = framer.indices(bits, len(frame), code, m, rate)
+        return (SYMBOL_TABLE[idx][:, None] * codes[code][None, :]).ravel().astype(np.complex64)
+
+    def shaping(self, gain_db: float = 0.0) -> tuple:
+        """(RRC taps, sps, gain): how the flowgraph's transmit chain turns a burst's chips into samples - its
+        gain on the burst (combiner), RRC interpolator (Interpolating FIR Filter, sps, rrc_taps: the zero-
+        stuffed chips convolved with the taps, sample for sample the block's output) and TX scale (Multiply
+        Const).  Read from the running flowgraph's variables."""
+        fg = self.radio.fg
+        if self._shape is None or self._shape[0] is not fg:
+            tb = getattr(fg, "tb", None)
+            taps, scale = getattr(tb, "rrc_taps", None), getattr(tb, "tx_scale", None)
+            if taps is None or scale is None:
+                raise RuntimeError("the flowgraph has no rrc_taps / tx_scale variables to shape bursts with")
+            self._shape = (fg, np.asarray(taps, np.float32), float(scale), int(self.radio.cfg.sps))
+        _, taps, scale, sps = self._shape
+        return taps, sps, scale * 10 ** (min(0.0, float(gain_db)) / 20)
+
+    def shape(self, chips: np.ndarray, gain_db: float = 0.0) -> np.ndarray:
+        """Chips -> the transmit samples the flowgraph would make of them (numpy; the engine does the same
+        in C++, see wl_tx_late_chips)."""
+        taps, sps, g = self.shaping(gain_db)
+        u = np.zeros(len(chips) * sps, np.complex64)
+        u[::sps] = chips
+        return np.convolve(u, taps * np.float32(g)).astype(np.complex64, copy=False)
+
+    def _run(self):
+        while True:
+            with self.cv:
+                if self._stop:
+                    return
+                if not self.jobs:
+                    self.cv.wait(0.1)
+                    continue
+                chip = self.jobs[0][0]
+            try:
+                core = self.radio.reg["combiner"]
+                eng = self.radio.native
+            except Exception:
+                time.sleep(0.01)
+                continue
+            if eng is not None:                # native engine: samples, up to its next device buffer
+                rate = self.radio.cfg.samp_rate
+                ahead = chip * self.radio.cfg.sps - eng.tx_position()
+                thr = eng.tx_n + self.margin * rate
+            else:                              # combiner: chips, up to its next output chunk
+                rate = core.chip_rate
+                ahead = chip - core.mixer.sample_count
+                thr = core.max_read + self.margin * rate
+            if ahead > thr:
+                with self.cv:                  # (a new, earlier burst wakes us)
+                    self.cv.wait(min(0.02, max(0.0005, (ahead - thr) / rate)))
+                continue
+            with self.cv:
+                if not self.jobs or self.jobs[0][0] != chip:
+                    continue
+                job = heapq.heappop(self.jobs)
+            try:
+                if eng is not None:
+                    self._send_native(eng, job, thr)
+                else:
+                    self._send(core, job, thr)
+            except Exception as e:             # (never let the thread die)
+                self.counters["errors"] += 1
+                self.last_error = repr(e)
+
+    def _send(self, core, job, thr: float):
+        chip, _, code, mod, gain_db, build = job
+        rate = core.chip_rate
+        m = core.mixer
+        if chip <= m.sample_count:
+            self.counters["late"] += 1
+            self.margin = min(self.CEIL, self.margin + self.BUMP)
+            return
+        t0 = time.perf_counter()
+        r = build(m.sample_count * self.radio.cfg.sps + self.radio._b.tx_off)
+        if r is None:
+            self.counters["empty"] += 1
+            return
+        body, on_sent = r
+        chips = self.encode(body, code, mod)
+        left = chip - m.sample_count
+        ok = core.push_late(code, chips, gain_db, chip)
+        self.build_ms.append(round((time.perf_counter() - t0) * 1e3, 2))
+        if not ok:
+            self.counters["late"] += 1
+            self.margin = min(self.CEIL, self.margin + self.BUMP)
+            return
+        self._made_it(left, rate, thr, core.max_read, on_sent)
+
+    def _send_native(self, eng, job, thr: float):
+        """The burst as samples, straight into the native engine (see the class docstring)."""
+        chip, _, code, mod, gain_db, build = job
+        cfg = self.radio.cfg
+        rate, at = cfg.samp_rate, chip * cfg.sps
+        if at < eng.tx_position():
+            self.counters["late"] += 1
+            self.margin = min(self.CEIL, self.margin + self.BUMP)
+            return
+        t0 = time.perf_counter()
+        r = build(self.radio.tx_count())
+        if r is None:
+            self.counters["empty"] += 1
+            return
+        body, on_sent = r
+        chips = self.encode(body, code, mod)
+        taps, sps, g = self.shaping(gain_db)
+        left = at - eng.tx_position()
+        ok = eng.tx_late_chips(at, chips, taps, sps, g)      # (shaped in C++, without the GIL)
+        self.build_ms.append(round((time.perf_counter() - t0) * 1e3, 2))
+        if not ok:
+            self.counters["late"] += 1
+            self.margin = min(self.CEIL, self.margin + self.BUMP)
+            return
+        self.counters["native"] += 1
+        self._made_it(left, rate, thr, eng.tx_n, on_sent)
+
+    def _made_it(self, left: float, rate: float, thr: float, chunk: float, on_sent):
+        """A burst made it, `left` units (chips or samples, `rate` a second) before the point of no return."""
+        now = time.monotonic()
+        self.counters["sent"] += 1
+        self.ahead.append(round(left / rate * 1e3, 1))
+        if on_sent is not None:
+            on_sent()
+        # the margin this burst needed: what was used of the threshold, less the chunk it allows for
+        need = (thr - left - chunk) / rate + self.SAFETY
+        q = self._need
+        q.append((now, need))
+        while q and now - q[0][0] > self.WINDOW:
+            q.popleft()
+        want = min(self.CEIL, max(self.FLOOR, max(n for _, n in q)))
+        if want > self.margin:
+            self.margin = want
+        else:
+            self.margin = max(want, self.margin - self.DOWN * (now - self._down_t))
+        self._down_t = now
+
+    def status(self) -> dict:
+        a = sorted(self.ahead)
+        b = sorted(self.build_ms)
+        out = dict(self.counters)
+        out.update(margin_ms=round(self.margin * 1e3, 1), queued=len(self.jobs))
+        if a:
+            out.update(ahead_min_ms=a[0], ahead_med_ms=a[len(a) // 2])
+        if b:
+            out.update(build_med_ms=b[len(b) // 2], build_max_ms=b[-1])
+        if self.last_error:
+            out["last_error"] = self.last_error
+        return out
+
+
 class TxLead:
     """TD-CDMA transmit lead: how far ahead of the Burst Combiner's output a slot is handed to the flowgraph.
 
@@ -233,6 +454,7 @@ class CombinerCore:
         self.slack = collections.deque(maxlen=64)     # chips between arrival and start of timed bursts
         self.arrivals = collections.deque(maxlen=1024)  # (start chip, code, chips made then): see TxLead
         self.min_slack_s = None
+        self.max_read = 0                              # most chips made in one go (the block's output chunks)
 
     def push(self, code: int, chips: np.ndarray, gain_db: float = 0.0, at: int | None = None):
         """gain_db: the burst's power relative to full power (transmit power control; from the
@@ -251,6 +473,22 @@ class CombinerCore:
             self.timed += 1
         self.bursts += 1
 
+    def push_late(self, code: int, chips: np.ndarray, gain_db: float, at: int) -> bool:
+        """A burst built at the last moment (LateTx): queued to start at chip `at` if the combiner hasn't made
+        that chip yet (checked and queued at once: read_into can't slip in between), else not sent - False.
+        Kept out of `late`, `slack` and `arrivals`: those steer the TX lead of the flowgraph's bursts."""
+        x = np.asarray(chips, dtype=np.complex64)
+        if gain_db:
+            x = x * np.float32(10 ** (min(0.0, float(gain_db)) / 20))
+        m = self.mixer
+        with m.lock:
+            if int(at) <= m.sample_count:
+                return False
+            m.timed.append([x, int(at)])
+        self.bursts += 1
+        self.timed += 1
+        return True
+
     def lead_margin_s(self) -> float | None:
         """Smallest recent time (s) between a timed burst reaching the combiner and its start chip
         (negative: it came too late).  The link layer hands bursts over earlier when this gets small."""
@@ -259,12 +497,18 @@ class CombinerCore:
     def read_into(self, out: np.ndarray):
         """Fill the block's output buffer; idle fast path writes zeros directly."""
         m = self.mixer
-        if m.idle():
+        n = len(out)
+        if n > self.max_read:
+            self.max_read = n
+        with m.lock:                                   # (push_late checks the count under the same lock)
+            idle = m.idle()
+            if idle:
+                m.sample_count += n
+        if idle:
             out[:] = 0
-            m.sample_count += len(out)
-            self._account(len(out))
+            self._account(n)
         else:
-            out[:] = self.read(len(out))
+            out[:] = self.read(n)
 
     def _account(self, n: int):
         now = self.clock()
@@ -505,10 +749,11 @@ RETRY_S = 3.0              # a radio that can't be reached yet: try again after 
 class _Bind:
     """The interface blocks of the flowgraph in use, and where its sample counts begin in the station's own
     sample counts, which carry on across a restarted flowgraph (whose counts start at 0 again)."""
-    __slots__ = ("fg", "reg", "tx_off", "rx_off")
+    __slots__ = ("fg", "reg", "tx_off", "rx_off", "native")
 
     def __init__(self, fg, reg, tx_off: int = 0, rx_off: int = 0):
         self.fg, self.reg, self.tx_off, self.rx_off = fg, reg, int(tx_off), int(rx_off)
+        self.native = None                     # the native radio engine of this flowgraph (--native-io)
 
 
 class GrcPhyRadio:
@@ -543,6 +788,7 @@ class GrcPhyRadio:
         self.lead = TxLead()
         self._lead_checked = time.monotonic()
         self._sent = collections.OrderedDict()     # (start chip, code) -> (combiner chips made then, bytes)
+        self._late = None                          # LateTx: bursts built at the last moment (send_late)
         # fake ANTSDRs (--uri fake:): timers run on the air's sample clock, which may be slower than
         # real time when the PC can't run all its stations at full speed (see fake_antsdr.py)
         self._clock = time.monotonic
@@ -583,14 +829,24 @@ class GrcPhyRadio:
     def fg(self) -> GrcFlowgraph:
         return self._b.fg
 
+    @property
+    def native(self):
+        """The native radio engine the flowgraph's radio blocks use (--native-io), or None (gr-iio)."""
+        return self._b.native
+
     def _bind_blocks(self, b: _Bind):
         """Hook the app into a flowgraph's interface blocks."""
+        nat = sys.modules.get("wavelink.native_io")
+        if nat is not None and nat.installed() and b.fg is not None and not self.simulated:
+            b.native = nat.engine_for(getattr(getattr(b.fg, "tb", None), "uri", None)) or nat.engine_for()
         b.reg["mac_rx"].handler = self._rx_pdu
         if self._fake is not None:
             b.reg["combiner"].clock = self._fake.radio_time
             b.reg["combiner"]._t0 = None
         if self._detect_fn is not None:
             self._apply_detect_filter(b)
+        if getattr(self, "_rx_extra", None):
+            self._apply_rx_codes(b)
 
     # ---------------------------------------------------------------- link-layer API
     def now(self) -> float:
@@ -690,14 +946,26 @@ class GrcPhyRadio:
         if self.simulated:
             return 0.0
         try:
-            return self.reg["combiner"].ahead_chips() * self.cfg.sps / self.cfg.samp_rate
+            return self._tx_ahead() / self.cfg.samp_rate
         except Exception:
             return 0.0
+
+    def _tx_ahead(self) -> float:
+        """Transmit samples the combiner has made that are not on the antenna yet.  Native engine: the
+        engine knows where the DAC is; gr-iio: the combiner's lead over the sample clock."""
+        b = self._b
+        core = b.reg["combiner"]
+        if b.native is not None:
+            return max(0.0, float(core.mixer.sample_count * self.cfg.sps - b.native.tx_played()))
+        return core.ahead_chips() * self.cfg.sps
 
     def rx_queued_s(self) -> float:
         """Receive samples waiting for the despreader, in seconds (latency measurements)."""
         try:
-            return self.reg["despreader"].q_samples / self.cfg.samp_rate
+            n = self.reg["despreader"].q_samples
+            if self._b.native is not None:
+                n += self._b.native.rx_waiting()
+            return n / self.cfg.samp_rate
         except Exception:
             return 0.0
 
@@ -714,8 +982,12 @@ class GrcPhyRadio:
         caught up, and the guess came out seconds off - newcomers then never heard their probes.)"""
         if self.simulated:
             return int(self.cfg.rrc_span * self.cfg.sps)
-        ahead = self.reg["combiner"].ahead_chips() * self.cfg.sps
-        return int(self.rx_count() - self.tx_count() + ahead + self.reg["despreader"].q_samples + 16384)
+        ahead = self._tx_ahead()
+        waiting = self.reg["despreader"].q_samples
+        if self._b.native is not None:                 # (its receive ring, and half a small device buffer)
+            return int(self.rx_count() - self.tx_count() + ahead + waiting + self._b.native.rx_waiting()
+                       + self._b.native.rx_n // 2)
+        return int(self.rx_count() - self.tx_count() + ahead + waiting + 16384)
 
     def _burst_chips(self, n_bytes: int, mod: str) -> int:
         nsym = frame_symbols(self.cfg, n_bytes + PHY_CRC_LEN, mod)
@@ -745,6 +1017,25 @@ class GrcPhyRadio:
 
     def late_bursts(self) -> int:
         return self._late_base + self._b.reg["combiner"].mixer.late
+
+    def set_extra_rx_codes(self, codes):
+        """Search these codes too, besides ours and the broadcast code (game mode: GAME_CODE)."""
+        self._rx_extra = [int(c) for c in codes]
+        self._apply_rx_codes(self._b)
+
+    def _apply_rx_codes(self, b):
+        base = [code_index_for(self.addr), BROADCAST_CODE]
+        b.reg["despreader"].demod.set_codes(base + [c for c in getattr(self, "_rx_extra", ()) if c not in base])
+
+    def send_late(self, code_idx: int, mod: str, start: int, gain_db: float, build):
+        """A burst to start at transmit sample `start` whose bytes are made at the last moment (LateTx):
+        build(tx_now) returns (MAC frame, on_sent) or None.  Nothing is returned: the burst may still miss
+        its chip (LateTx counts it), and on_sent tells when it made it."""
+        b = self._b
+        chip = (int(start) - b.tx_off) // self.cfg.sps
+        if self._late is None:
+            self._late = LateTx(self)
+        self._late.add(chip, int(code_idx), mod, float(gain_db), build)
 
     def blank_rx(self, start: int, end: int):
         b = self._b
@@ -777,7 +1068,19 @@ class GrcPhyRadio:
         the despreader drops when the PC falls behind don't count: it skips them and keeps its sample count
         right, so the offset stays.  Counting them made a slow PC recalibrate, search everywhere, fall further
         behind and drop more.)"""
-        return self._under_base + self._swaps + self._b.reg["combiner"].underruns
+        return self._under_base + self._swaps + self._slips(self._b)
+
+    @staticmethod
+    def _slips(b: _Bind) -> int:
+        """Timing slips of one flowgraph's radio.  Native engine: the device's own (the DAC ran dry, the
+        ADC lost samples); a flowgraph falling behind the engine loses samples but no timing.  gr-iio: the
+        combiner falling behind the sample clock (its buffers ran dry)."""
+        if b.native is not None:
+            try:
+                return b.native.slips()
+            except Exception:
+                return 0
+        return b.reg["combiner"].underruns
 
     def tx_backlog(self, code_idx: int) -> float:
         return max(0.0, self.busy_until[code_idx] - self.now())
@@ -823,6 +1126,8 @@ class GrcPhyRadio:
 
     def stop(self):
         self._watching = False
+        if self._late is not None:
+            self._late.stop()
         self.fg.stop()
 
     # ---------------------------------------------------------------- radio watchdog
@@ -909,7 +1214,7 @@ class GrcPhyRadio:
                                   daemon=True)
             th.start()
             th.join(8.0)                       # (its radio blocks let go of the radio first, if they will)
-        self._under_base += old.reg["combiner"].underruns
+        self._under_base += self._slips(old)
         self._late_base += old.reg["combiner"].mixer.late
         self._frames_base += old.reg["despreader"].counters["frames"]
         # (a flowgraph started again that never streamed: the attempts carry on from there)
@@ -930,6 +1235,8 @@ class GrcPhyRadio:
                     self._swaps += 1
                     self.lead.new_flowgraph()
                     self._sent.clear()
+                    if self._late is not None:
+                        self._late.clear()
                     self.busy_until.clear()
                     self._bind_blocks(b)
                 fg.start()
@@ -967,7 +1274,7 @@ class GrcPhyRadio:
         out = dict(d.demod.stats)
         out.update(d.counters)
         out.update(self.counters)
-        out["tx_underruns"] = self._under_base + c.underruns
+        out["tx_underruns"] = self._under_base + self._slips(b)
         out["tx_active_codes"] = c.mixer.active_codes()
         out["tx_late"] = self.late_bursts()
         out["tx_timed"] = c.timed
@@ -984,6 +1291,13 @@ class GrcPhyRadio:
                 out[key] = round(t * 1e3, 1)
         out["tx_buffered_ms"] = round(self.tx_buffered_s() * 1e3, 1)
         out["rx_queued_ms"] = round(self.rx_queued_s() * 1e3, 1)
+        if self._late is not None:
+            out["late_tx"] = self._late.status()
+        if b.native is not None:
+            try:
+                out["native_io"] = b.native.stats()
+            except Exception as e:
+                out["native_io"] = dict(error=repr(e))
         if m is not None:
             out["tx_margin_ms"] = round(m * 1e3, 1)
         dec = b.reg.get("ldpc_decoder")

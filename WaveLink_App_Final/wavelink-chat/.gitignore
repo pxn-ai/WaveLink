@@ -10,3 +10,6 @@ grc/*.py
 !requirements.txt
 !wavelink/web/static/models/lyoko/README.txt
 !wavelink/web/static/vendor/THREE-LICENSE.txt
+
+# the native radio engine, built per PC (python3 -m wavelink build-native)
+wavelink/native/libwavelink_native.*

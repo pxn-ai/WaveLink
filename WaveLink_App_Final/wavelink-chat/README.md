@@ -329,6 +329,54 @@ transfers with spread ALOHA, for TD-CDMA see section 3.5):
 | 10 MB file, 28 dB (before FEC was added; same rung) | 340 s (5 min 40 s), 235 kb/s goodput, intact, 0 retransmissions |
 | **1 MB file, Es/N0 31 dB, `--mod 64qam`** (final code; spread ALOHA, Gold codes) | **23.2 s, 345 kb/s goodput, 0 retransmissions** (uncoded 64-QAM): 1.46× uncoded 16-QAM's 236 kb/s |
 
+### 2.3 The native radio engine (`--native-io`)
+
+With gr-iio's Pluto blocks a burst waits behind libiio's 4 kernel buffers plus the one being filled: 5 × 65,536
+samples, ~82 ms at 4 MS/s. The queue is that deep because the flowgraph's Python blocks can stall for tens of ms
+(they wait for the GIL) and a dry DAC moves every later sample (a timing slip). `--native-io` replaces the two radio
+blocks with stand-ins (`wavelink/native_io.py`) that hand the samples to a small C++ engine
+(`wavelink/native/engine.cpp`), which drives the ANTSDR through libiio itself, from two threads of its own:
+
+```
+flowgraph TX output ──► bulk ring (each sample on its own index) ──┐
+                                                                    ├─► TX thread: one 8192-sample device buffer
+car update (LateTx: chips, shaped by the engine as the flowgraph's ─┘   at a time, 3 queued (6 ms) ──► libiio push
+ RRC interpolator and TX scale would)
+libiio refill (8192 samples) ──► RX thread ──► RX ring (1 s) ──► flowgraph RX input
+```
+
+- **The device queue can be small** because the thread that feeds it never waits for Python: when the flowgraph is
+  late, the engine sends zeros in its place and keeps every later sample on its own index, so a stall costs the
+  bursts it covers but not the timing. The flowgraph may run up to 30 ms ahead; the engine watches how much of that
+  its stalls eat and keeps the lead at the most eaten in the last 10 s plus 10 ms (a lost burst adds 10 ms; up to
+  120 ms), shrinking 2 ms a second.
+- **Car updates skip the queue.** `LateTx` builds a car update about one device buffer plus its margin before its
+  start sample and puts it straight into the engine, which shapes the chips exactly as the flowgraph's
+  Interpolating FIR Filter and TX scale would (checked sample for sample in `tests/test_native_io.py`) and adds them
+  to the device buffer that holds their samples.
+- **The receive side never blocks on Python either**: the RX thread empties each device buffer at once into a 1 s
+  ring; a flowgraph that falls further behind than that gets zeros for what was lost, so its sample count (the
+  TD-CDMA timing) stays right.
+- **Timing slips are counted** from the DMA cores' status register (TX underflow, RX overflow, the register gr-iio
+  checks) and the TD-CDMA layer measures its TX → RX offset again after one, as after a gr-iio underrun.
+- **Nothing on the radio changes:** the engine makes the same libiio calls as gr-iio (LOs, rate with libad9361's
+  *Auto* filter, bandwidths, gain, attenuation, tracking loops; fc32 ↔ int16 with gr-iio's scaling), only with
+  smaller buffers. It loads libiio 0.x and libad9361 at run time, so it builds with just a C++ compiler:
+  `python3 -m wavelink build-native` once per PC (section 5.0). Without a compiler or libiio 0.x, `--native-io`
+  says so and the station runs gr-iio's blocks.
+- **Real-time threads.** The engine's two threads ask for real-time priority (they are tiny and always block or
+  sleep): the time-constraint policy audio threads use on macOS (no privileges needed), SCHED_FIFO on Linux where
+  allowed (rtprio in `/etc/security/limits.conf`, or root); the dashboard shows whether they got it (`rt_tx`,
+  `rt_rx`). `--realtime` does the same for GNU Radio's threads.
+- The same stand-ins plug into the fake ANTSDRs (`--uri fake:`), which is how the tests run them.
+
+Measured on the fake ANTSDRs, two stations on one PC, game mode off: on a MacBook Air M1 at full speed, car-update
+age 162 / 145 ms with gr-iio's blocks → **53 / 55 ms** with `--native-io` (no update lost against 17, no underruns
+or RX overflows against 2 and 40 per station); on a 2-core VM with the air at half speed (ages in wall-clock ms,
+twice the air time) 292 / 287 → 115 / 122 ms, and with game mode on 311 / 317 → 131 / 128 ms at the same updates
+per second. The stand-in blocks are Python blocks, so a station with `--native-io` uses a little more CPU than with
+gr-iio's C++ blocks (0.15–0.2 of a core on that VM); two such stations at full speed were too much for it.
+
 ## 3. Link layer (MAC)
 
 Two ways to share the air, chosen with `--mac` (every station must use the same one):
@@ -386,16 +434,30 @@ Two ways to share the air, chosen with `--mac` (every station must use the same 
   shortened in proportion.
 - **Game mode** (`--game-mode on`, the default; it is the lead's switch). While a Slot Rush race is on (and nobody
   plays Code Lyoko, whose packets are bigger), every racer's slot is its header plus one car update and everybody
-  else's just a header, and the cycle is not padded to 100 ms: each car updates once per cycle, and a file sent
-  during the race can't stretch the cycle (files and beacons wait for the race to end; short messages still go
-  beside the car updates, on their own codes). Racers say so in a *game* section of their headers (older stations
-  skip it), and the lead knows its own races' players at once. A car update carries at most 2 events, newest first
-  (each still goes out in 1 + 4 updates). In a game-mode header the ACK records come before the optional sections;
-  a member repeats the lead's plan (for a station that can't hear the lead) only if it fits beside its car update,
-  and a lead that doesn't race has room for the next plan too (a racing lead's car update makes way for it while a
-  station joins or leaves). With `--key` (a car update is then 94 bytes, 14 ms at QPSK ½) and every station racing:
-  2 stations 60.5 ms (16.5 updates per car per second instead of 10), 3 stations 84 ms (11.9), 4 stations 107 ms
-  (9.3, about what the normal plan needs then). A lead that only watches shortens it (3 stations: 74 ms).
+  else's just a header, and the cycle is not padded to 100 ms: each car updates once per cycle. Racers say so in a
+  *game* section of their headers (older stations skip it), and the lead knows its own races' players at once.
+  - *A second code.* The car update goes out on code 5 (`GAME_CODE`) *at the same time* as the header on code 0,
+    so a racer's slot is as long as the longer of the two instead of both. Every station says in its header that
+    its receiver also searches code 5 (it does so only while game mode puts cars there); as long as one doesn't,
+    the car follows the header on code 0 as before. Two codes in a slot need no power back-off.
+  - *Built at the last moment.* The slot keeps room for the car update, and the station asks the game for the
+    car's newest state only just before the transmit chain gets to it: `grc_phy.LateTx` encodes it in numpy
+    exactly as the flowgraph would (CRC-32, LDPC, framer, symbols × code) and puts the chips straight into the Burst
+    Combiner, skipping the flowgraph's encoder chain and the TX lead. With the native radio engine (`--native-io`,
+    section 2.3) it skips the TX buffers too: it goes into the next device buffer, about 10 ms before it is on air.
+    A burst that would miss its chip is not sent; its events go out with the next one.
+  - *16-QAM on strong links.* While every station hears the racer well enough for 16-QAM ⅔ (kept while 16-QAM ½
+    holds), its car updates go at 16-QAM ½: about half the airtime of QPSK ½.
+  - *Short messages still go.* A slot whose owner has short messages queued (up to 2 fragments: the race's live
+    announcement, the lobby, chat) gets 12 ms more until they are out; files and beacons wait for the race to end.
+  - *Shorter encryption.* With `--key`, car updates are sealed with an 8-byte nonce and an 8-byte tag (AES-256-GCM;
+    everything else keeps 12 + 16 bytes): 12 bytes and ~1.5 ms of airtime less per update.
+  - A car update carries at most 2 events, newest first (each still goes out in 1 + 4 updates). In a game-mode
+    header the ACK records come before the optional sections; a member repeats the lead's plan (for a station that
+    can't hear the lead) only if it fits, and a lead that doesn't race has room for the next plan too (a racing
+    lead's car update makes way for it while a station joins or leaves).
+  - Measured cycles (simulator): 3 stations without a key 52.25 ms (19 updates per car per second, 10 before game
+    mode), with `--key` and 16-QAM 45.75 ms (22); 2 stations with `--key` on the fake ANTSDRs 43.4 ms (23).
 - **Leaving.** A station whose headers stop for 6 cycles and 1.5 s loses its slot (another member reporting that
   it hears the station counts too); back on the air, it asks for a slot in every join slot and has one at the next
   plan change. If the *lead* goes silent for 2 cycles, the next lowest address takes over (the cycle numbering and
@@ -453,7 +515,7 @@ the PC's clock and its buffering jitter (tens of milliseconds) never enter it.
 | Preamble timing error (receive index of a burst) | ≈ 0.25 sample RMS (worst seen 0.6) at Es/N0 ≥ 6 dB | numpy simulator, `tests/test_modem.py` |
 | TX → RX offset D of a station | constant to the sample over 10 minutes with clocks 50 ppm apart; jumps by exactly a TX underrun's gap, and by minus a lost RX buffer | `tests/test_tdma_phy.py`, `tests/test_edge.py` 5, 6 |
 | Handing a burst to the flowgraph → it reaches the Burst Combiner | 62 ms idle, 70–102 ms loaded in the GNU Radio simulator (lanes, LDPC Encoder and Framer are message-driven); on the ANTSDRs 12–25 ms for small bursts, 57–90 ms for a file's big ones | GNU Radio simulator (GNU Radio 3.10.12); ANTSDRs with `tools/race_latency.py` (8 Dec 2026) |
-| Burst Combiner → antenna | the TX buffers: libiio keeps 4 kernel buffers + the one being filled, 5 × 65,536 samples at 4 MS/s ≈ 82 ms (all of it inside D) | libiio default of 4 kernel buffers (Analog Devices wiki, *libiio tips & tricks*); ANTSDR E200 with its Pluto-compatible firmware |
+| Burst Combiner → antenna | the TX buffers: libiio keeps 4 kernel buffers + the one being filled, 5 × 65,536 samples at 4 MS/s ≈ 82 ms (all of it inside D). With `--native-io`: 3 × 8192 samples queued + the one being filled, 6–8 ms for a car update (section 2.3) | libiio default of 4 kernel buffers (Analog Devices wiki, *libiio tips & tricks*); ANTSDR E200 with its Pluto-compatible firmware |
 | TX underruns by TX buffer size: 16 k / 32 k / 64 k / 128 k samples | 27 / 13 / 0 / 0 per run → the default `--tx-buffer` is now 65,536 | GNU Radio simulator |
 | How early a slot's bursts are handed over (before their first sample) | numpy simulator 4 ms; numpy PHY on an ANTSDR one TX buffer + 12 ms; flowgraph: the slowest burst's measured way to the Burst Combiner over the last 5 s + 30 ms spare, at least 40 ms, at most 450 ms (150 ms to start with): 40–50 ms in a race, 87–116 ms while sending a file. Until 8 Dec 2026: +30 ms after a late burst, −5 ms per second while > 80 ms were left, 120–450 ms (car updates ~75 ms older) | `radio_base.py`, `grc_phy.py` |
 | Signal-to-interference between codes of one transmitter | 32-chip Walsh × scrambling: none (Es/N0 41–45 dB with 1–4 codes at 45 dB SNR, the receiver's own accuracy). 31-chip Gold: 39.9 / 29.4 / 25.3 dB with 1 / 2 / 3 codes for codes without node 1's, but **~13 dB** for node 1 next to codes 0, 2 or 4 (cross-correlation 7/31) | numpy simulator, `tests/test_modem.py` |
@@ -785,7 +847,8 @@ know yet are recognised as older and it steps down.
 **Slot Rush.**
 - **Five procedural biomes & vehicles.** The host picks a biome on the room poster (`0` Neon Rain City, `1` PCB Speedway with copper traces and ZYNQ-7020 / AD9361 / LDPC ICs, `2` AWGN Desert dunes and salt-flat canyon, `3` Carrier Peak alpine switchbacks and relay towers, `4` Sunset Coast synthwave ocean highway, or `255` Random resolved deterministically by the host alongside the track seed). Every station bakes the exact same track and static biome scenery offline into 512 px tiles with a 2 px overlap. Each biome sets distinct local 120 Hz handling multipliers (acceleration, grip, drag, turn rate) and renders a matching Canvas 2D vehicle silhouette sharing the exact same collision hitbox—zero changes to the on-air packet format or network geometry.
 - Each station runs its own car's physics at 120 steps per second in the browser and posts the car's state to its
-  station 20 times a second. The station keeps the last one (with the lap start, best lap and event counter), so a
+  station with every frame (up to 60 times a second; the web server sends its answers without Nagle's 40 ms
+  delay), so the state a car update takes at the last moment is at most a frame old. The station keeps the last one (with the lap start, best lap and event counter), so a
   page reloaded mid-race opens straight into the race and the car carries on where it was, laps and pickup kept.
   An event id counts as seen for 10 s only, so ids that wrap at 256 or restart after a reload still get through.
 - **On the air.** The station puts the newest state on the air as a 28-byte datagram (+13 bytes per event; with one
@@ -799,7 +862,9 @@ know yet are recognised as older and it steps down.
   `--key` the frame is 80 bytes, 11.4 ms: still 15 a second for 2–3 cars, 12.9 for four). Spectators read the existing code-0 `DGRAM` broadcasts passively without transmitting anything.
 - **Clocks.** The countdown, the timestamps and finish times use the host's clock. Each other player measures its
   offset with datagram pings, keeping the sample with the shortest round trip; the host can only start the race once
-  every player is synchronised. With spread ALOHA the same pings synchronise the radio clock the race's slots use.
+  every player is synchronised. With TD-CDMA the pings and pongs are built at the last moment and carry the times
+  they left and reached the antennas (the radio's sample counts), so the TX and RX buffers don't count as round
+  trip. With spread ALOHA the same pings synchronise the radio clock the race's slots use.
   On the ANTSDRs that is the same clock; in the simulator it is the simulated air's sample counter, which falls
   behind real time when the PC can't keep up, so there a burst is handed to the simulated radio up to 20 ms early
   with its exact start sample.
@@ -995,7 +1060,12 @@ sudo apt install gnuradio python3-numpy          # GNU Radio 3.10+: includes grc
 grcc --help | head -1                            # the app compiles grc/cdma_phy.grc with this at start
 python3 -c "from gnuradio import iio; print('gr-iio ok')"
 pip install cryptography                         # only needed for --key (encryption)
+sudo apt install g++                             # only for --native-io (section 2.3), then once:
+python3 -m wavelink build-native                 # builds wavelink/native/libwavelink_native.so, checks libiio
 ```
+
+On macOS with radioconda: `source /path/to/radioconda/bin/activate`, `xcode-select --install` once (Apple's C++
+compiler), then `python3 -m wavelink build-native`.
 
 There are no other dependencies: the web server is pure Python standard library, and the UI loads nothing from the
 internet. Copy this whole folder to each PC and keep `grc/`, `tools/` and `wavelink/` together.
@@ -1063,7 +1133,11 @@ Useful flags:
 | `--codes` | `walsh` (`gold` with `--mac aloha`) | Spreading codes (flowgraph parameter *Codes*): `walsh` = 32-chip Walsh codes × one scrambling sequence, orthogonal inside a time slot; `gold` = 31-chip Gold codes. Spread ALOHA needs Gold codes. Every station must use the same |
 | `--relay` | `on` | TD-CDMA: pass on messages for stations that can't hear each other, and use relays (section 3.2); also a switch on the dashboard |
 | `--tx-buffer` | 65536 | ANTSDR TX buffer in samples (16 ms; no underruns measured in the GNU Radio simulator). Raise it if the dashboard shows TX underruns; it only changes the TX → RX offset, which TD-CDMA measures |
-| `--game-mode` | `on` | TD-CDMA, while a Slot Rush race is on: slots of a header + one car update, no 100 ms minimum cycle (section 3.1). `off` keeps the normal plan; it is the lead's setting |
+| `--game-mode` | `on` | TD-CDMA, while a Slot Rush race is on: slots of a header + one car update on code 5 beside it, no 100 ms minimum cycle (section 3.1). `off` keeps the normal plan; it is the lead's setting |
+| `--native-io` | off | The native radio engine (section 2.3): small device buffers and car updates straight into the next one (car updates ~60 % younger on the fake ANTSDRs). Build it first: `python3 -m wavelink build-native` |
+| `--native-kbuf`, `--native-tx-buffer` | 3, 8192 | `--native-io`: TX device buffers queued, and samples per buffer (2 ms). Raise `--native-kbuf` to 4 or 5 if the dashboard shows TX underruns |
+| `--native-ahead` | 30 ms | `--native-io`: how far the flowgraph may run ahead of the device to start with (it follows the flowgraph's stalls by itself) |
+| `--realtime` | off | Real-time priority for GNU Radio's threads (Linux: SCHED_FIFO, needs rtprio in `/etc/security/limits.conf` or sudo) and a 1 ms Python thread switch. The native engine's threads ask for it in any case |
 | `--tx-lead-min`, `--tx-lead-spare` | 40 ms, 30 ms | TD-CDMA: the transmit lead's floor, and the spare it keeps over the slowest burst's way to the Burst Combiner. `--tx-lead-min 120 --tx-lead-spare 80` is the lead before 8 Dec 2026 (car updates ~75 ms older); `--low-latency` is the same as the defaults |
 | `--ack-gap` | 0.15 s | Spread ALOHA: minimum pause after an ACK request, so the receiver can answer while the sender is silent. The link layer stretches it automatically to the measured round-trip time. |
 | `--hd-defer` | 0.25 s | Spread ALOHA: holds new transmissions while a burst for us is arriving, to limit self-interference |
@@ -1256,6 +1330,10 @@ python3 -m tests.test_profiles fast   # every modulation/code rate: SNR sweep, a
 python3 -m tests.test_bigfile 1 fast 14 auto auto   # 1 MB at 14 dB with adaptive LDPC (last arg off = uncoded;
                                                     # 1 fast 31 64qam: uncoded 64-QAM)
 python3 -m tests.test_link         # MAC over simulated air (spread ALOHA): concurrency, priority, lossy link
+python3 -m tests.test_native_io    # needs GNU Radio + a C++ compiler: the native radio engine (--native-io) on the
+                                   # fake air: shaping = the flowgraph's, bursts on exact samples, a stalled
+                                   # flowgraph loses samples not timing, RX counts kept; two stations racing
+                                   # (6 --speed 0.5 on a 2-core PC)
 python3 -m tests.test_tdma_phy     # the time slots' timing base: bursts on exact samples (numpy PHY, and the
                                    # flowgraph's blocks with stand-ins for GNU Radio), receive sample indices,
                                    # the TX -> RX offset under clock drift, TX underruns and lost RX buffers
@@ -1366,6 +1444,13 @@ on a physical E200 yet, so expect to tune gains in the first lab session.
   red blocks, or restore the shipped file.
 - **`No module named 'gnuradio.iio'` / PlutoSDR block errors.** gr-iio is missing (Ubuntu: `gnuradio` 3.10 includes
   it; on older packaging install `gr-iio`). `iio_info -u ip:192.168.1.10` must list the device.
+- **`--native-io: the native radio engine can't run here (...)`.** The station runs gr-iio's blocks instead. *No C++
+  compiler*: `sudo apt install g++` (macOS: `xcode-select --install`), then `python3 -m wavelink build-native`.
+  *libiio has no libiio 0.x API*: the engine needs the libiio 0.x that gr-iio uses (radioconda and Ubuntu's
+  `libiio0` have it). With `--native-io` the dashboard's *native_io* entry shows the engine's counters: TX
+  underruns (raise `--native-kbuf` to 4 or 5), bursts the flowgraph lost by falling behind (`bulk_lost`; the
+  engine gives it more lead by itself), RX samples lost (`rx_lost_samples`: the PC is far too slow), and whether its
+  threads got real-time priority (`rt_tx`, `rt_rx`).
 - **"the GNU Radio PHY has code lanes for node ids 1-4".** Use `--id` 1 to 4.
 - **GNU Radio's own messages.** The app shows only GNU Radio's warnings and errors. Its INFO lines (such as
   `pdu_to_tagged_stream :info: set_min_output_buffer on block 7 to 32768`, one per block that asks for a large

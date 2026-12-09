@@ -39,7 +39,12 @@ host copies the UNO table into every player's views, so when the host itself goe
 next player in seat order takes over the room (and the race clock) and the game goes on.
 
 Clocks.  Every other player measures its offset to the host with datagram pings and keeps
-the sample with the shortest round trip.  Two clocks are synchronised by the same pings:
+the sample with the shortest round trip.  On TD-CDMA the pings and pongs are timed at the antennas:
+each is built just before its burst goes out and carries when that burst leaves the sender's antenna
+(the time the slot is built plus the way through the transmit chain), and the receiver takes when it
+reached its own (minus the time its receive chain took).  The waits for a slot and the radios' buffers,
+which differ between the two directions, then drop out, and the round trip is only the residue.  Two
+clocks are synchronised by the same pings:
   * the game clock (time.monotonic): countdown, state and event timestamps, finish times;
     the browser runs its physics in real time against it;
   * the radio clock (radio.now()): the time slots.  On the ANTSDRs this is the same
@@ -59,6 +64,7 @@ import threading
 import time
 
 from ..config import BROADCAST_ADDR, BROADCAST_CODE, MAX_NODE_ID
+from ..tdma import LateDgram
 from .uno import Uno, UnoError, CARDS as UNO_CARDS
 from . import race as R
 from . import lyoko as L
@@ -142,6 +148,8 @@ PING_FAST, PING_SLOW = 0.25, 2.0         # s between pings: until synchronised /
 SYNC_SAMPLES = 3
 
 LIVE_PERIOD = 5.0                        # s between host public 'live' announcements
+LIVE_PERIOD_RACE = 15.0                  # ... during a race: the car updates keep spectators' entries fresh,
+                                         # and in game mode each announcement makes the host's slot longer
 LIVE_TTL = 10.0                          # s before a silent 'live' entry expires locally
 SPEC_REQ_GAP = 1.5                       # s per (room, requester) rate limit on spectate_req
 FORBIDDEN_PUB_KEYS = frozenset(
@@ -214,8 +222,10 @@ class Clock:
     def add(self, t1, r1, t2, r2, t3, r3, t4, r4):
         rtt = (t4 - t1) - (t3 - t2)
         rrtt = (r4 - r1) - (r3 - r2)
-        if not (0 <= rtt < 5 and 0 <= rrtt < 5):
+        # (timed at the antennas the round trip is ~0 and may come out a little negative)
+        if not (-0.05 <= rtt < 5 and -0.05 <= rrtt < 5):
             return
+        rtt, rrtt = abs(rtt), abs(rrtt)
         self.samples.append((rtt, ((t2 - t1) + (t3 - t4)) / 2, rrtt, ((r2 - r1) + (r3 - r4)) / 2, t4))
         self.n += 1
 
@@ -262,6 +272,7 @@ class GameHub:
         self.clocks: dict[int, Clock] = {}        # host addr -> Clock
         self._inbox: queue.Queue = queue.Queue()
         self._pings: dict[int, tuple] = {}        # ping id -> (host, t1)
+        self._timed_q = collections.deque()       # TD-CDMA: pings/pongs to build when their burst goes out
         self._ping_id = random.randrange(1 << 16)
         self.stats = collections.Counter()
         self.listeners = []                        # test hooks: fn(event, data)
@@ -792,12 +803,19 @@ class GameHub:
         k = payload[0]
         if k == D_PING and len(payload) >= PING.size:
             t2, r2 = self.mono(), self.rnow()
+            ago = self._antenna_ago(frame)
             _, pid, t1, r1 = PING.unpack_from(payload)
             self.stats["pings_rx"] += 1
             t2 += self.host_clk
-            self._dgram(src, PONG.pack(D_PONG, pid, t1, r1, t2, r2, self.mono() + self.host_clk, self.rnow()))
+            if ago is not None:                    # (when it reached our antenna: see Clocks)
+                self._timed_q.append((src, D_PONG, (pid, t1, r1, t2 - ago, r2 - ago)))
+            else:
+                self._dgram(src, PONG.pack(D_PONG, pid, t1, r1, t2, r2, self.mono() + self.host_clk, self.rnow()))
         elif k == D_PONG and len(payload) >= PONG.size:
             t4, r4 = self.mono(), self.rnow()
+            ago = self._antenna_ago(frame)
+            if ago is not None:
+                t4, r4 = t4 - ago, r4 - ago
             _, pid, t1, r1, t2, r2, t3, r3 = PONG.unpack_from(payload)
             p = self._pings.pop(pid, None)
             if p and p[0] == src:
@@ -1652,11 +1670,46 @@ class GameHub:
             if "finish" in self.rt[rid]:
                 self._record_finish(rid, o["s"], o["ft"])
 
+    def _antenna_ago(self, frame) -> float | None:
+        """TD-CDMA: how long ago a received burst reached our antenna (our receive chain's part of its way),
+        or None (then a ping is timed as it is handled, as before)."""
+        if not self.tdcdma:
+            return None
+        return self._rx_delay(frame)
+
+    def _timed_dgrams(self) -> list:
+        """Pings and pongs as late datagrams: built when their burst goes out, with the time it leaves the
+        antenna (see Clocks)."""
+        out = []
+        for item in list(self._timed_q):
+            dst, kind, data = item
+
+            def build(ctx, item=item, dst=dst, kind=kind, data=data):
+                lead = self._lead_of(ctx) or 0.0
+                t, r = self.mono() + lead, self.rnow() + lead
+                if kind == D_PING:
+                    pkt = PING.pack(D_PING, data, t, r)
+                else:
+                    pid, t1, r1, t2, r2 = data
+                    pkt = PONG.pack(D_PONG, pid, t1, r1, t2, r2, t + self.host_clk, r)
+
+                def sent():
+                    try:
+                        self._timed_q.remove(item)
+                    except ValueError:
+                        pass
+                    self.stats["pings_tx" if kind == D_PING else "pongs_tx"] += 1
+                c = self.node.crypto
+                fn = getattr(c, "seal_short", c.seal)
+                return fn(pkt, self.addr, dst), sent
+            out.append((dst, LateDgram(build, len(self._seal_state(bytes(PONG.size))))))
+        return out
+
     def _slot_datagrams(self):
         """TD-CDMA slot source: the newest state (with its events) for each real-time game we play in,
         asked for each time one of our slots is built (link-layer thread: no hub lock here).  The
         events' repeat counts and the sequence number advance only if the packet goes out (commit)."""
-        out = []
+        out = self._timed_dgrams() if self._timed_q else []
         now = self.mono()
         lead_s = self._slot_lead()
         for rid, rt in list(self.rt.items()):
@@ -1675,28 +1728,10 @@ class GameHub:
                     st = rt["state"]
                     if st is None or now - rt["state_at"] > 1.5:
                         continue                             # browser not posting (tab closed?)
-                    # newest events first (they have all their repeats left), at most SLOT_EVENTS: a
-                    # game-mode slot fits one car update with that many
-                    items = sorted(rt["events"], key=lambda it: -it[1])[:R.SLOT_EVENTS]
-                    seq = (rt["seq"] + 1) & 0xFF
-                    lat = None
-                    if lead_s is not None and clock is not None and _is_num(st.get("t")):
-                        lat = (max(0.0, clock * 1000.0 - st["t"]), lead_s * 1000.0)
-                    pkt = R.pack_state(bytes.fromhex(rid), rt["seat"], seq, st, [it[0] for it in items], lat)
-
-                def commit(rt=rt, items=items, seq=seq, lat=lat):
-                    with rt["plock"]:
-                        for it in items:
-                            it[1] -= 1
-                        rt["events"] = collections.deque(it for it in rt["events"] if it[1] > 0)
-                        rt["seq"] = seq
-                    rt["tx"] = rt.get("tx", 0) + 1
-                    rt["P"] = self.node.mac.tdma.cycle_s or rt.get("P")
-                    self.stats["race_tx"] += 1
-                    if lat is not None:
-                        rt.setdefault("txlat", collections.deque(maxlen=2000)).append(
-                            (self.mono(), lat[0] / 1e3, lat[1] / 1e3))
-                out.append((BROADCAST_ADDR, self.node.crypto.seal(pkt, self.addr, BROADCAST_ADDR), commit))
+                # the car update is built from the newest state when the radio is about to send it
+                # (LateDgram: a radio that can't wait builds it now, with this slot's timing)
+                out.append((BROADCAST_ADDR, LateDgram(lambda ctx, rid=rid: self._race_build(rid, ctx),
+                                                      self._car_payload_len(), game=True)))
                 continue
 
             # Code Lyoko TD-CDMA slot builder (~34B player state + <= 1 Hz Co-op monster reconciliation)
@@ -1742,6 +1777,75 @@ class GameHub:
                 out.append((BROADCAST_ADDR, self.node.crypto.seal(mon_pkt, self.addr, BROADCAST_ADDR), commit_mon))
         return out
 
+    def _race_build(self, rid: str, ctx: dict):
+        """Our car update for a burst about to be sent (ctx: its start sample k and the transmit sample count
+        tx_now, see tdma.LateDgram): the newest state with its events.  Returns (sealed payload, commit) or
+        None.  The events' repeat counts and the sequence number advance only if it goes out (commit).
+        Radio threads call this: no hub lock here."""
+        rt, room = self.rt.get(rid), self.rooms.get(rid)
+        if not rt or not room or rt.get("seat") is None or "plock" not in rt:
+            return None
+        now = self.mono()
+        if room["state"] != "playing" and not (room["state"] == "over" and rt.get("over_at")
+                                               and now - rt["over_at"] < 2.0):
+            return None
+        clock = (self.host_now(rid) - room["t0"]) if "t0" in room else None
+        lead_s = self._lead_of(ctx)
+        with rt["plock"]:
+            st = rt["state"]
+            if st is None or now - rt["state_at"] > 1.5:
+                return None
+            # newest events first (they have all their repeats left), at most SLOT_EVENTS: a game-mode
+            # slot fits one car update with that many
+            items = sorted(rt["events"], key=lambda it: -it[1])[:R.SLOT_EVENTS]
+            seq = (rt["seq"] + 1) & 0xFF
+            lat = None
+            if lead_s is not None and clock is not None and _is_num(st.get("t")):
+                lat = (max(0.0, clock * 1000.0 - st["t"]), lead_s * 1000.0)
+            pkt = R.pack_state(bytes.fromhex(rid), rt["seat"], seq, st, [it[0] for it in items], lat)
+
+        def commit():
+            with rt["plock"]:
+                for it in items:
+                    it[1] -= 1
+                rt["events"] = collections.deque(it for it in rt["events"] if it[1] > 0)
+                rt["seq"] = seq
+            rt["tx"] = rt.get("tx", 0) + 1
+            rt["P"] = self.node.mac.tdma.cycle_s or rt.get("P")
+            self.stats["race_tx"] += 1
+            if lat is not None:
+                rt.setdefault("txlat", collections.deque(maxlen=2000)).append(
+                    (self.mono(), lat[0] / 1e3, lat[1] / 1e3))
+        return self._seal_state(pkt), commit
+
+    def _seal_state(self, pkt: bytes) -> bytes:
+        """A game state's envelope: the short one (crypto.seal_short) where this build has it."""
+        c = self.node.crypto
+        fn = getattr(c, "seal_short", None)
+        return fn(pkt, self.addr, BROADCAST_ADDR) if fn is not None else c.seal(pkt, self.addr, BROADCAST_ADDR)
+
+    def _lead_of(self, ctx: dict | None) -> float | None:
+        """How long a burst starting at ctx['k'] takes from now (ctx['tx_now']) to leave the antenna: the
+        time until the transmit chain makes it, plus the chain's buffers."""
+        if not ctx:
+            return None
+        lead = (ctx["k"] - ctx["tx_now"]) / ctx["fs"]
+        tb = getattr(self.node.radio, "tx_buffered_s", None)
+        if tb is not None:
+            try:
+                lead += tb()
+            except Exception:
+                pass
+        return max(0.0, lead)
+
+    def _car_payload_len(self) -> int:
+        """Bytes of our longest car update, sealed (SLOT_EVENTS events and the latency trailer)."""
+        n = R.HEAD.size + R.SLOT_EVENTS * R.EVENT.size + R.LAT.size
+        key = (n, self.node.crypto.enabled)
+        if getattr(self, "_car_len_key", None) != key:
+            self._car_len_key, self._car_len_val = key, len(self._seal_state(bytes(n)))
+        return self._car_len_val
+
     def _game_flags(self) -> int:
         """For the game section of our TD-CDMA slot header (game mode): GAME_RACE (1) while we race, GAME_OTHER
         (2) while we play a real-time game whose packets don't fit a game-mode slot (Code Lyoko), else 0."""
@@ -1772,8 +1876,7 @@ class GameHub:
         """The longest car update a game-mode slot must fit: SLOT_EVENTS events and the latency trailer,
         sealed, behind the datagram's MAC header."""
         from ..mac import HDR
-        n = R.HEAD.size + R.SLOT_EVENTS * R.EVENT.size + R.LAT.size
-        return HDR.size + len(self.node.crypto.seal(bytes(n), self.addr, BROADCAST_ADDR))
+        return HDR.size + self._car_payload_len()
 
     def _slot_lead(self) -> float | None:
         """For the slot being built: how long its first burst on the broadcast code takes to leave the
@@ -2520,7 +2623,8 @@ class GameHub:
                 r["r"]
                 for r in self.rooms.values()
                 if r["h"] == self.addr and r["state"] in ("playing", "over")
-                and now - self.rt.get(r["r"], {}).get("last_live_tx", 0.0) >= LIVE_PERIOD
+                and now - self.rt.get(r["r"], {}).get("last_live_tx", 0.0)
+                >= (LIVE_PERIOD_RACE if r["g"] == "race" and r["state"] == "playing" else LIVE_PERIOD)
             ]
         for rid in due_hosts:
             self._broadcast_live(rid, periodic=True)
@@ -2901,8 +3005,13 @@ class GameHub:
             if len(self._pings) > 64:
                 for k in list(self._pings)[:-32]:
                     del self._pings[k]
-            self._dgram(h, PING.pack(D_PING, self._ping_id, t1, self.rnow()))
-            self.stats["pings_tx"] += 1
+            if self.tdcdma:                        # (built when its burst goes out: timed at the antenna)
+                for it in [x for x in self._timed_q if x[0] == h and x[1] == D_PING]:
+                    self._timed_q.remove(it)       # (an older one not out yet: this one replaces it)
+                self._timed_q.append((h, D_PING, self._ping_id))
+            else:
+                self._dgram(h, PING.pack(D_PING, self._ping_id, t1, self.rnow()))
+                self.stats["pings_tx"] += 1
             if c.synced and not room["sync"].get(self.addr):
                 room["sync"][self.addr] = True
                 self._send(h, dict(t="sync", r=room["r"], rtt=round(c.rtt or 0, 4)))

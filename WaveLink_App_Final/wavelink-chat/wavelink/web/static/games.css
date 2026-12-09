@@ -1021,3 +1021,25 @@
   }
   .lt-btn.lt-code[hidden] { display: none; }
 }
+
+/* Give the mission objective its own row when the three HUD panels stop fitting. */
+@media (max-width: 720px) {
+  .ly-hud {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-rows: auto auto;
+    align-content: start;
+    align-items: start;
+    gap: 7px 10px;
+    padding: calc(52px + env(safe-area-inset-top, 0px))
+      max(10px, env(safe-area-inset-right, 0px)) 0 max(10px, env(safe-area-inset-left, 0px));
+  }
+  .ly-tc { grid-column: 1 / -1; grid-row: 1; position: static; transform: none; gap: 3px; }
+  .ly-tl { grid-column: 1; grid-row: 2; position: static; min-width: 0; width: min(100%, 164px); }
+  .ly-tr { grid-column: 2; grid-row: 2; position: static; gap: 4px; }
+  .ly-pill { font-size: 12px; padding: 4px 10px; gap: 5px; }
+  .ly-card { padding: 5px 8px; }
+  .ly-board, .lyoko-room.is-spec .ly-board { min-width: 0; max-width: 134px; }
+  .ly-radar { width: 72px; height: 72px; }
+  .ly-banner { top: 32%; }
+}

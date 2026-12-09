@@ -80,6 +80,10 @@ def host_allowed(host: str | None) -> bool:
 def make_handler(node):
     class H(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
+        # TCP_NODELAY: a response is two writes (headers, body) and an event stream many small ones; with
+        # Nagle's algorithm each waited for the browser's delayed ACK of the one before (~40 ms): the race
+        # page's posts and every car update pushed to the page sat that long on localhost.
+        disable_nagle_algorithm = True
 
         def log_message(self, *a):
             pass
