@@ -21,27 +21,27 @@ const LY_CHARS = [
 
 const LY_SECTORS = [
   { id: 0, slug: "forest_sector", name: "Forest Sector",
-    skyTop: 0x051a17, skyHor: 0x134e4a, skyBot: 0x031210, sky: 0x08221e, fog: 0x0c342d, fogDens: 0.0024,
+    skyTop: 0x051a17, skyHor: 0x134e4a, skyBot: 0x031210, sky: 0x08221e, fog: 0x0c342d, fogDens: 0.00105,
     plat: 0x3b7a4f, platSub: 0x5c3d28, edge: 0x34d399, accent: 0x6ee7b7,
     seaDeep: 0x021b1a, seaGrid: 0x10b981, seaCrest: 0x6ee7b7,
     sunCol: 0xecfdf5, hemiSky: 0xa7f3d0, hemiGnd: 0x1c1917, rimCol: 0x34d399, friction: 0.86 },
   { id: 1, slug: "desert_sector", name: "Desert Sector",
-    skyTop: 0x2b1206, skyHor: 0x9a4716, skyBot: 0x1c0a03, sky: 0x38190a, fog: 0x5c2b12, fogDens: 0.0019,
+    skyTop: 0x2b1206, skyHor: 0x9a4716, skyBot: 0x1c0a03, sky: 0x38190a, fog: 0x5c2b12, fogDens: 0.00090,
     plat: 0xd48742, platSub: 0x7c3a18, edge: 0xfbbf24, accent: 0xfde68a,
     seaDeep: 0x1f0d04, seaGrid: 0xf59e0b, seaCrest: 0xfef08a,
     sunCol: 0xfffbeb, hemiSky: 0xfde68a, hemiGnd: 0x3b1808, rimCol: 0xfbbf24, friction: 0.86 },
   { id: 2, slug: "ice_sector", name: "Ice Sector",
-    skyTop: 0x041226, skyHor: 0x164e78, skyBot: 0x020b18, sky: 0x071d36, fog: 0x0e3358, fogDens: 0.0020,
+    skyTop: 0x041226, skyHor: 0x164e78, skyBot: 0x020b18, sky: 0x071d36, fog: 0x0e3358, fogDens: 0.00095,
     plat: 0x7dd3fc, platSub: 0x1e4e79, edge: 0xe0f2fe, accent: 0x38bdf8,
     seaDeep: 0x03152b, seaGrid: 0x38bdf8, seaCrest: 0xe0f2fe,
     sunCol: 0xf0f9ff, hemiSky: 0xbae6fd, hemiGnd: 0x082f49, rimCol: 0x7dd3fc, friction: 0.965 },
   { id: 3, slug: "mountain_sector", name: "Mountain Sector",
-    skyTop: 0x140c24, skyHor: 0x4c2872, skyBot: 0x090512, sky: 0x1f1433, fog: 0x311e4d, fogDens: 0.0019,
+    skyTop: 0x140c24, skyHor: 0x4c2872, skyBot: 0x090512, sky: 0x1f1433, fog: 0x311e4d, fogDens: 0.00092,
     plat: 0x766589, platSub: 0x3b2e4d, edge: 0xc084fc, accent: 0xf0abfc,
     seaDeep: 0x0f0820, seaGrid: 0xa855f7, seaCrest: 0xf0abfc,
     sunCol: 0xfaf5ff, hemiSky: 0xe9d5ff, hemiGnd: 0x1e1b4b, rimCol: 0xc084fc, friction: 0.86 },
   { id: 4, slug: "carthage_sector", name: "Sector 5 (Carthage)",
-    skyTop: 0x020917, skyHor: 0x0c3468, skyBot: 0x01050e, sky: 0x040e24, fog: 0x071c3d, fogDens: 0.0022,
+    skyTop: 0x020917, skyHor: 0x0c3468, skyBot: 0x01050e, sky: 0x040e24, fog: 0x071c3d, fogDens: 0.00098,
     plat: 0x1e40af, platSub: 0x0b1938, edge: 0x00e5ff, accent: 0x67e8f9,
     seaDeep: 0x010c1f, seaGrid: 0x00e5ff, seaCrest: 0xa5f3fc,
     sunCol: 0xe0f7ff, hemiSky: 0x7dd3fc, hemiGnd: 0x061226, rimCol: 0x00e5ff, friction: 0.88 },
@@ -88,9 +88,19 @@ const FLAG_ABILITY = 16;
 const FLAG_ATTACK = 32;
 const FLAG_TOWER = 128;
 
-const Y_KILL = -7.8;
-const PVP_TARGET_SCORE = 100;
-const PVP_MAX_TIME_S = 180;
+const LY_START_Z = 235.0;
+const LY_TOWER_POS = { x: 0.0, y: 10.0, z: -205.0 };
+const LY_ZONES = [
+  { stage: 1, zMin: 152, name: "South Causeway" },
+  { stage: 2, zMin: 42, name: "Twin Crossroads" },
+  { stage: 3, zMin: 4, name: "Central Nexus" },
+  { stage: 4, zMin: -116, name: "Braided Gauntlet" },
+  { stage: 5, zMin: -999, name: "Way Tower Citadel" },
+];
+
+const Y_KILL = -10.8;
+const PVP_TARGET_SCORE = 160;
+const PVP_MAX_TIME_S = 360;
 
 const LYOKO = {
   state: null,
@@ -481,7 +491,7 @@ function buildSkyDome(sec) {
       }
     `,
   });
-  const mesh = new T.Mesh(new T.SphereGeometry(520, 36, 24), mat);
+  const mesh = new T.Mesh(new T.SphereGeometry(1350, 40, 26), mat);
   mesh.renderOrder = -10;
   return { mesh, uniforms };
 }
@@ -490,6 +500,8 @@ function buildDigitalSea(sec, isCoop) {
   const T = window.THREE;
   const uniforms = {
     uTime: { value: 0 },
+    uCamPos: { value: new T.Vector2(0, LY_START_Z) },
+    uTowerPos: { value: new T.Vector2(LY_TOWER_POS.x, LY_TOWER_POS.z) },
     uDeep: { value: new T.Color(sec.seaDeep) },
     uGrid: { value: new T.Color(isCoop ? 0xff2a4b : sec.seaGrid) },
     uAccent: { value: new T.Color(sec.seaGrid) },
@@ -510,7 +522,7 @@ function buildDigitalSea(sec, isCoop) {
         float w1 = sin(p.x * 0.11 + uTime * 1.55) * cos(p.y * 0.09 - uTime * 1.25);
         float w2 = sin((p.x + p.y) * 0.23 - uTime * 2.3) * 0.48;
         float w3 = cos((p.x - p.y * 1.3) * 0.36 + uTime * 3.1) * 0.22;
-        float amp = smoothstep(380.0, 34.0, d) * 0.82;
+        float amp = smoothstep(920.0, 60.0, d) * 0.92;
         p.z += (w1 + w2 + w3) * amp;
         vWave = w1 + w2 + w3;
         vec4 wp = modelMatrix * vec4(p, 1.0);
@@ -520,6 +532,8 @@ function buildDigitalSea(sec, isCoop) {
     `,
     fragmentShader: `
       uniform float uTime;
+      uniform vec2 uCamPos;
+      uniform vec2 uTowerPos;
       uniform vec3 uDeep;
       uniform vec3 uGrid;
       uniform vec3 uAccent;
@@ -528,7 +542,9 @@ function buildDigitalSea(sec, isCoop) {
       varying vec3 vWorld;
       varying float vWave;
       void main() {
-        float dist = length(vWorld.xz);
+        float camDist = length(vWorld.xz - uCamPos);
+        float twrDist = length(vWorld.xz - uTowerPos);
+        float worldR = length(vWorld.xz - vec2(0.0, 15.0));
         vec2 uv = vWorld.xz * 0.16;
         vec2 gv = abs(fract(uv + vec2(uTime * 0.07, uTime * 0.10)) - 0.5);
         float line1 = 1.0 - smoothstep(0.0, 0.048, min(gv.x, gv.y));
@@ -537,28 +553,28 @@ function buildDigitalSea(sec, isCoop) {
         vec2 gv2 = abs(fract(uv2 - vec2(0.0, uTime * 0.045)) - 0.5);
         float line2 = 1.0 - smoothstep(0.0, 0.032, min(gv2.x, gv2.y));
 
-        // Outward Supercomputer / X.A.N.A. sonar wave rings from Way Tower core
-        float sonar = pow(max(0.0, sin(dist * 0.18 - uTime * 2.8)), 10.0) * smoothstep(220.0, 18.0, dist);
-        float pulse = 0.5 + 0.5 * sin(dist * 0.13 - uTime * 2.4);
-        vec3 gridCol = mix(uAccent, uGrid, 0.45 + 0.42 * pulse);
+        // Outward Supercomputer / X.A.N.A. sonar wave rings from distant Way Tower Citadel
+        float sonar = pow(max(0.0, sin(twrDist * 0.14 - uTime * 2.8)), 10.0) * smoothstep(380.0, 20.0, twrDist);
+        float pulse = 0.5 + 0.5 * sin(twrDist * 0.09 - uTime * 2.2);
+        vec3 gridCol = mix(uAccent, uGrid, 0.42 + 0.44 * pulse);
 
         vec3 col = uDeep;
         col += gridCol * line1 * 0.58;
         col += uCrest * line2 * 0.46;
-        col += mix(uGrid, uCrest, 0.5) * sonar * 0.38;
+        col += mix(uGrid, uCrest, 0.5) * sonar * 0.42;
         col += uCrest * smoothstep(0.38, 1.32, vWave) * 0.34;
 
-        float fogF = smoothstep(55.0, 340.0, dist);
-        col = mix(col, uFog, fogF * 0.84);
-        float alpha = mix(0.94, 0.0, smoothstep(225.0, 375.0, dist));
+        float fogF = smoothstep(115.0, 680.0, camDist);
+        col = mix(col, uFog, fogF * 0.86);
+        float alpha = mix(0.95, 0.0, smoothstep(620.0, 920.0, worldR));
         gl_FragColor = vec4(col, alpha);
       }
     `,
   });
-  const geo = new T.PlaneGeometry(760, 760, 96, 96);
+  const geo = new T.PlaneGeometry(1900, 1900, 128, 128);
   const mesh = new T.Mesh(geo, mat);
   mesh.rotation.x = -Math.PI / 2;
-  mesh.position.y = -8.5;
+  mesh.position.set(0, -11.5, 15);
   return { mesh, uniforms };
 }
 
@@ -2344,9 +2360,11 @@ function mountSectorGlbVista(st, sec) {
     const center = new T.Vector3();
     fullBox.getCenter(center);
 
-    // Center the sector vista horizontally on (0, 0) and settle vertical horizon near arena level
+    // Scale and center the authentic sector .glb vista to frame the 470m expedition corridor
     const wrap = new T.Group();
-    vista.position.set(-center.x, -4.5, -center.z);
+    const vScale = 2.35;
+    vista.scale.setScalar(vScale);
+    vista.position.set(-center.x * vScale, -7.0, -center.z * vScale + 15.0);
     wrap.add(vista);
     wrap.updateMatrixWorld(true);
 
@@ -2362,9 +2380,8 @@ function mountSectorGlbVista(st, sec) {
       mBox.getCenter(mCenter);
       const maxXZ = Math.max(mSize.x, mSize.z);
 
-      if (maxXZ > 260) {
-        if (mSize.y > 110) {
-          // Authentic Code Lyoko sector skybox / distant cloud ring
+      if (maxXZ > 520) {
+        if (mSize.y > 220) {
           hasOwnSkyDome = true;
           n.renderOrder = -8;
           const mats = Array.isArray(n.material) ? n.material : [n.material];
@@ -2375,33 +2392,32 @@ function mountSectorGlbVista(st, sec) {
           });
           if (n.material.length === 1) n.material = n.material[0];
         } else {
-          // Hide static ripped flat sea plane so our animated GLSL Digital Sea shines cleanly
           n.visible = false;
         }
         return;
       }
 
-      // Keep playable r < 40m combat arena clear of uncollidable ghost meshes
-      const radialDist = Math.hypot(mCenter.x, mCenter.z);
-      const innerEdge = radialDist - maxXZ * 0.5;
-      if (innerEdge < 39.0) {
-        if (radialDist < 12.0) {
+      // Keep the entire playable expedition road & crossroad corridor clear of uncollidable vista meshes
+      const halfSpan = maxXZ * 0.5;
+      const inCorridorZ = (mCenter.z + halfSpan > -238.0) && (mCenter.z - halfSpan < 262.0);
+      const innerAbsX = Math.abs(mCenter.x) - halfSpan;
+      if (inCorridorZ && innerAbsX < 116.0) {
+        if (Math.abs(mCenter.x) < 8.0 && Math.abs(mCenter.z - 15.0) < 25.0) {
           n.visible = false;
           return;
         }
-        // Push inner scenic islands radially out to frame the playable perimeter
-        const targetCenterR = 42.0 + maxXZ * 0.5;
-        const push = targetCenterR - radialDist;
-        const dirX = mCenter.x / radialDist;
-        const dirZ = mCenter.z / radialDist;
+        const sideSign = mCenter.x >= 0 ? 1 : -1;
+        const targetAbsX = 124.0 + halfSpan;
+        const pushX = sideSign * targetAbsX - mCenter.x;
         const parentInv = new T.Matrix4().copy(n.parent.matrixWorld).invert();
-        const worldShift = new T.Vector3(dirX * push, 0, dirZ * push);
-        const localShift = worldShift.transformDirection(parentInv);
+        const worldShift = new T.Vector3(pushX, 0, 0);
+        const localDir = worldShift.clone().transformDirection(parentInv);
         const parentScale = new T.Vector3();
         n.parent.matrixWorld.decompose(new T.Vector3(), new T.Quaternion(), parentScale);
-        n.position.x += localShift.x * (push / Math.max(1e-4, parentScale.x));
-        n.position.y += localShift.y * (push / Math.max(1e-4, parentScale.y));
-        n.position.z += localShift.z * (push / Math.max(1e-4, parentScale.z));
+        const mag = Math.abs(pushX);
+        n.position.x += localDir.x * (mag / Math.max(1e-4, parentScale.x));
+        n.position.y += localDir.y * (mag / Math.max(1e-4, parentScale.y));
+        n.position.z += localDir.z * (mag / Math.max(1e-4, parentScale.z));
       }
       n.receiveShadow = true;
     });
@@ -2453,9 +2469,11 @@ function buildSectorWorld(st) {
 
   const world = new T.Group();
   st.scene.add(world);
-  st.colliders = [];   // { minX, maxX, minY, maxY, minZ, maxZ, kind }
-  st.jumpPads = [];    // { x, y, z, r, mesh, rings }
-  st.pickups = [];     // { id, x, y, z, kind, cd, mesh }
+  st.colliders = [];   // AABB or { isOriented: true, x1, y1, z1, x2, y2, z2, ux, uz, lenXZ, hw, ext, thick, ... }
+  st.roadMap = [];     // { x1, z1, x2, z2, w, holo } for Supercomputer radar
+  st.checkpoints = []; // { idx, name, x, y, z, zTrig, unlocked, ringMat, archMat, pads }
+  st.jumpPads = [];    // { x, y, z, r, boostVy, mesh, ring }
+  st.pickups = [];     // { id, x, y, z, kind, cd, respawnSec, mesh }
   st.covers = [];
   st.carthageRings = [];
   st.animProps = [];
@@ -2465,40 +2483,61 @@ function buildSectorWorld(st) {
   st.platTex = makePlatformTexture(sec);
   const platMat = new T.MeshStandardMaterial({
     map: st.platTex,
-    roughness: sec.id === 2 ? 0.30 : 0.78,
-    metalness: sec.id === 4 ? 0.12 : (sec.id === 2 ? 0.12 : 0.05),
-    envMapIntensity: 0.24,
+    roughness: sec.id === 2 ? 0.30 : 0.76,
+    metalness: sec.id === 4 ? 0.14 : (sec.id === 2 ? 0.12 : 0.05),
+    envMapIntensity: 0.26,
+  });
+  const roadTex = st.platTex.clone();
+  roadTex.needsUpdate = true;
+  roadTex.wrapS = T.RepeatWrapping;
+  roadTex.wrapT = T.RepeatWrapping;
+  roadTex.repeat.set(2, 6);
+  const roadMat = new T.MeshStandardMaterial({
+    map: roadTex,
+    roughness: sec.id === 2 ? 0.28 : 0.68,
+    metalness: sec.id === 4 ? 0.18 : 0.08,
+    envMapIntensity: 0.28,
   });
   const underMat = toon(sec.platSub, st.grad);
   const edgeMat = new T.MeshStandardMaterial({
     color: sec.edge,
     emissive: sec.edge,
-    emissiveIntensity: 0.55,
-    roughness: 0.3,
+    emissiveIntensity: 0.58,
+    roughness: 0.28,
   });
+  const monolithMat = new T.MeshStandardMaterial({
+    color: 0xe2e8f0, roughness: 0.32, metalness: 0.18, emissive: 0x1e3a5f, emissiveIntensity: 0.18,
+  });
+  const darkTechMat = new T.MeshStandardMaterial({
+    color: 0x1e3658, roughness: 0.38, metalness: 0.22, emissive: sec.edge, emissiveIntensity: 0.10,
+  });
+  const sharedIceMat = sec.id === 2 ? new T.MeshStandardMaterial({
+    color: 0x7dd3fc, emissive: 0x0284c7, emissiveIntensity: 0.42,
+    roughness: 0.12, metalness: 0.18, transparent: true, opacity: 0.88,
+  }) : null;
+  if (sharedIceMat) st.animProps.push({ obj: sharedIceMat, kind: "pulse", phase: 0 });
 
   function addPlatform(x, y, z, w, h, d, isTrim = true) {
-    const topH = Math.min(0.85, h * 0.4);
+    const topH = Math.min(0.9, h * 0.38);
     const mesh = new T.Mesh(new T.BoxGeometry(w, topH, d), platMat);
     mesh.position.set(x, y - topH / 2, z);
     mesh.receiveShadow = true;
     mesh.castShadow = true;
     world.add(mesh);
 
-    // Sculpted floating-island tapered rock/cyber underside
-    const coneR = Math.hypot(w, d) * 0.46;
-    const coneH = h * 1.45 + (w > 18 ? 3.4 : 1.3);
+    const coneR = Math.hypot(w, d) * 0.44;
+    const coneH = h * 1.45 + (w > 22 ? 4.2 : 1.6);
     const under = new T.Mesh(
-      new T.CylinderGeometry(coneR, coneR * 0.22, coneH, sec.id === 4 ? 8 : 7),
+      new T.CylinderGeometry(coneR, coneR * 0.20, coneH, sec.id === 4 ? 8 : 7),
       underMat,
     );
     under.position.set(x, y - topH - coneH / 2 + 0.08, z);
-    under.rotation.y = (x + z) * 0.1 + Math.PI / 8;
+    under.rotation.y = (x + z) * 0.07 + Math.PI / 8;
     under.receiveShadow = true;
     world.add(under);
 
     if (isTrim) {
-      const trim = new T.Mesh(new T.BoxGeometry(w + 0.20, 0.16, d + 0.20), edgeMat);
+      const trim = new T.Mesh(new T.BoxGeometry(w + 0.24, 0.18, d + 0.24), edgeMat);
       trim.position.set(x, y - 0.08, z);
       world.add(trim);
     }
@@ -2511,17 +2550,97 @@ function buildSectorWorld(st) {
     });
   }
 
-  function addEnergyBridge(x1, y1, z1, x2, y2, z2, width = 2.8) {
+  function addRoadSegment(x1, y1, z1, x2, y2, z2, width = 8.4, opts = {}) {
     const dx = x2 - x1, dy = y2 - y1, dz = z2 - z1;
-    const len = Math.hypot(dx, dy, dz);
-    if (len < 0.5) return;
-    const bGrp = new T.Group();
-    bGrp.position.set((x1 + x2) / 2, (y1 + y2) / 2 - 0.03, (z1 + z2) / 2);
-    bGrp.lookAt(x2, y2 - 0.03, z2);
-    const deck = new T.Mesh(new T.PlaneGeometry(width, len), bridgeMatInfo.mat);
-    deck.rotation.x = -Math.PI / 2;
-    bGrp.add(deck);
-    world.add(bGrp);
+    const lenXZ = Math.hypot(dx, dz);
+    if (lenXZ < 0.4) return;
+    const len3D = Math.hypot(lenXZ, dy);
+    const ux = dx / lenXZ, uz = dz / lenXZ;
+    const yaw = Math.atan2(dx, dz);
+    const pitch = Math.atan2(dy, lenXZ);
+    const isHolo = !!opts.holo;
+    const thick = isHolo ? 0.28 : 0.84;
+    const ext = 0.55;
+
+    const rGrp = new T.Group();
+    rGrp.position.set((x1 + x2) / 2, (y1 + y2) / 2, (z1 + z2) / 2);
+    rGrp.rotation.order = "YXZ";
+    rGrp.rotation.y = yaw;
+    rGrp.rotation.x = -pitch;
+
+    if (isHolo) {
+      const deck = new T.Mesh(new T.PlaneGeometry(width, len3D + ext * 1.4), bridgeMatInfo.mat);
+      deck.rotation.x = -Math.PI / 2;
+      deck.position.y = -0.015;
+      rGrp.add(deck);
+      for (const sx of [-1, 1]) {
+        const rail = new T.Mesh(new T.BoxGeometry(0.16, 0.16, len3D + ext), edgeMat);
+        rail.position.set(sx * (width * 0.5 - 0.08), 0.04, 0);
+        rGrp.add(rail);
+      }
+    } else {
+      const slab = new T.Mesh(new T.BoxGeometry(width, thick, len3D + ext * 1.6), roadMat);
+      slab.position.y = -thick * 0.5;
+      slab.receiveShadow = true;
+      slab.castShadow = true;
+      rGrp.add(slab);
+
+      const keel = new T.Mesh(new T.BoxGeometry(width * 0.62, thick * 1.25, len3D * 0.92), underMat);
+      keel.position.y = -thick * 1.1;
+      rGrp.add(keel);
+
+      if (opts.curbs !== false) {
+        for (const sx of [-1, 1]) {
+          const curb = new T.Mesh(new T.BoxGeometry(0.24, 0.24, len3D + ext * 1.4), edgeMat);
+          curb.position.set(sx * (width * 0.5 + 0.04), -0.04, 0);
+          rGrp.add(curb);
+        }
+      }
+      // Center cyber lane guide strip
+      const centerLine = new T.Mesh(new T.BoxGeometry(0.22, 0.03, len3D * 0.94), edgeMat);
+      centerLine.position.y = 0.005;
+      rGrp.add(centerLine);
+    }
+
+    if (opts.arches) {
+      const archCount = typeof opts.arches === "number" ? opts.arches : Math.max(2, Math.floor(len3D / 13));
+      for (let a = 0; a < archCount; a++) {
+        const f = ((a + 0.5) / archCount - 0.5) * len3D * 0.82;
+        const arch = new T.Mesh(new T.TorusGeometry(width * 0.54, 0.18, 8, 24, Math.PI), edgeMat);
+        arch.position.set(0, 0.1, f);
+        rGrp.add(arch);
+      }
+    }
+    world.add(rGrp);
+
+    if (!isHolo && opts.pillars) {
+      const nPil = opts.pillars;
+      for (let i = 1; i <= nPil; i++) {
+        const f = i / (nPil + 1);
+        const px = lerp(x1, x2, f), py = lerp(y1, y2, f), pz = lerp(z1, z2, f);
+        const pilH = Math.max(5.5, py + 9.5);
+        const pil = new T.Mesh(new T.CylinderGeometry(width * 0.26, width * 0.10, pilH, 7), underMat);
+        pil.position.set(px, py - thick - pilH * 0.5 + 0.2, pz);
+        world.add(pil);
+      }
+    }
+
+    st.roadMap.push({ x1, z1, x2, z2, w: width, holo: isHolo });
+    st.colliders.push({
+      isOriented: true,
+      x1, y1, z1, x2, y2, z2,
+      ux, uz, lenXZ,
+      hw: width * 0.5,
+      ext,
+      thick,
+      minX: Math.min(x1, x2) - width * 0.5 - ext - 0.5,
+      maxX: Math.max(x1, x2) + width * 0.5 + ext + 0.5,
+      minY: Math.min(y1, y2) - thick - 0.3,
+      maxY: Math.max(y1, y2) + 0.3,
+      minZ: Math.min(z1, z2) - width * 0.5 - ext - 0.5,
+      maxZ: Math.max(z1, z2) + width * 0.5 + ext + 0.5,
+      kind: isHolo ? "holo" : "road",
+    });
   }
 
   function addCover(x, y, z, w, h, d, colHex, visualMesh = null) {
@@ -2545,71 +2664,364 @@ function buildSectorWorld(st) {
     });
   }
 
+  function addPillarCover(x, y, z, h = 2.4) {
+    const pilGrp = new T.Group();
+    const pil = new T.Mesh(new T.CylinderGeometry(0.82, 0.98, h, 6), platMat);
+    pil.position.y = h * 0.5; pil.castShadow = true; pil.receiveShadow = true;
+    const cap = new T.Mesh(new T.CylinderGeometry(0.92, 0.92, 0.18, 6), edgeMat);
+    cap.position.y = h - 0.04;
+    pilGrp.add(pil, cap);
+    addCover(x, y, z, 1.65, h, 1.65, sec.plat, pilGrp);
+  }
+
+  function addSectorProp(x, y, z, phase = 0, scale = 1.0) {
+    if (sec.id === 0) {
+      const tree = buildCyberTree(T, st.grad, rng, scale);
+      addCover(x, y, z, 1.15 * scale, 3.5 * scale, 1.15 * scale, 0x7c4a2d, tree);
+      st.animProps.push({ obj: tree, kind: "tree", phase });
+    } else if (sec.id === 1) {
+      const obGrp = new T.Group();
+      const obBase = new T.Mesh(new T.CylinderGeometry(0.85 * scale, 1.08 * scale, 2.7 * scale, 6), toon(0xd97706, st.grad));
+      obBase.position.y = 1.35 * scale; obBase.castShadow = true;
+      const obTip = new T.Mesh(new T.ConeGeometry(0.85 * scale, 0.95 * scale, 6), toon(0xfbbf24, st.grad, 0xf59e0b, 0.34));
+      obTip.position.y = 3.25 * scale; obTip.castShadow = true;
+      obGrp.add(obBase, obTip);
+      addCover(x, y, z, 1.6 * scale, 2.9 * scale, 1.6 * scale, 0xd97706, obGrp);
+      st.animProps.push({ obj: obTip, kind: "float", baseY: 3.25 * scale, phase });
+    } else if (sec.id === 2) {
+      const cryGrp = new T.Group();
+      const mainSpire = new T.Mesh(new T.ConeGeometry(0.78 * scale, 3.3 * scale, 6), sharedIceMat);
+      mainSpire.position.y = 1.65 * scale; mainSpire.castShadow = true;
+      const sideSpire = new T.Mesh(new T.ConeGeometry(0.46 * scale, 2.1 * scale, 5), sharedIceMat);
+      sideSpire.position.set(0.44 * scale, 0.98 * scale, 0.25 * scale); sideSpire.rotation.z = -0.28;
+      cryGrp.add(mainSpire, sideSpire);
+      addCover(x, y, z, 1.45 * scale, 2.7 * scale, 1.45 * scale, 0x38bdf8, cryGrp);
+    } else if (sec.id === 3) {
+      const crag = new T.Group();
+      const rk1 = new T.Mesh(new T.DodecahedronGeometry(1.02 * scale, 0), toon(0x6d597a, st.grad));
+      rk1.position.y = 0.88 * scale; rk1.scale.set(1.0, 1.38, 1.0); rk1.castShadow = true;
+      const rk2 = new T.Mesh(new T.DodecahedronGeometry(0.68 * scale, 0), toon(0xa855f7, st.grad, 0x9333ea, 0.24));
+      rk2.position.set(0.16 * scale, 2.05 * scale, -0.1 * scale); rk2.castShadow = true;
+      crag.add(rk1, rk2);
+      addCover(x, y, z, 1.65 * scale, 2.3 * scale, 1.65 * scale, 0x9333ea, crag);
+    } else {
+      const pyGrp = new T.Group();
+      const corePylon = new T.Mesh(new T.BoxGeometry(1.35 * scale, 2.5 * scale, 1.35 * scale), darkTechMat);
+      corePylon.position.y = 1.25 * scale; corePylon.castShadow = true;
+      const strip = new T.Mesh(new T.BoxGeometry(1.44 * scale, 0.22 * scale, 1.44 * scale), edgeMat);
+      strip.position.y = 1.7 * scale;
+      const holoCube = new T.Mesh(new T.OctahedronGeometry(0.48 * scale, 0), new T.MeshBasicMaterial({ color: 0x00e5ff, wireframe: true }));
+      holoCube.position.y = 3.05 * scale;
+      pyGrp.add(corePylon, strip, holoCube);
+      addCover(x, y, z, 1.5 * scale, 2.3 * scale, 1.5 * scale, 0x2563eb, pyGrp);
+      st.animProps.push({ obj: holoCube, kind: "holo", baseY: 3.05 * scale, phase });
+    }
+  }
+
+  function addJumpPad(x, y, z, boostVy = 15.2) {
+    const padGrp = new T.Group();
+    const padBase = new T.Mesh(new T.CylinderGeometry(1.22, 1.38, 0.22, 20), darkTechMat);
+    const padGlow = new T.Mesh(new T.CylinderGeometry(1.02, 1.02, 0.26, 20), new T.MeshBasicMaterial({ color: 0x00e5ff }));
+    const padRing = new T.Mesh(new T.TorusGeometry(1.12, 0.055, 8, 24), new T.MeshBasicMaterial({ color: sec.accent, transparent: true, opacity: 0.88 }));
+    padRing.rotation.x = Math.PI / 2; padRing.position.y = 0.35;
+    const padCone = new T.Mesh(
+      new T.CylinderGeometry(0.72, 1.12, 2.8, 16, 1, true),
+      new T.MeshBasicMaterial({ color: sec.edge, transparent: true, opacity: 0.20, side: T.DoubleSide, depthWrite: false, blending: T.AdditiveBlending }),
+    );
+    padCone.position.y = 1.45;
+    padGrp.add(padBase, padGlow, padRing, padCone);
+    padGrp.position.set(x, y + 0.11, z);
+    world.add(padGrp);
+    st.jumpPads.push({ x, y, z, r: 1.65, boostVy, mesh: padGrp, ring: padRing });
+  }
+
+  function addPickupSpot(x, y, z, kind, respawnSec = 14.0) {
+    const pid = st.pickups.length;
+    const pmesh = buildPickupMesh(kind, st.grad);
+    pmesh.position.set(x, y + 1.0, z);
+    world.add(pmesh);
+    st.pickups.push({ id: pid, x, y, z, kind, cd: 0, respawnSec, mesh: pmesh });
+  }
+
+  function addCheckpointGate(idx, name, x, y, z, zTrig, unlocked = false) {
+    const initCol = unlocked ? 0x22c55e : 0xf59e0b;
+    const ringMat = new T.MeshBasicMaterial({ color: initCol, transparent: true, opacity: 0.78, side: T.DoubleSide, depthWrite: false });
+    const ring = new T.Mesh(new T.RingGeometry(3.2, 3.85, 36), ringMat);
+    ring.rotation.x = -Math.PI / 2;
+    ring.position.set(x, y + 0.04, z);
+
+    const archMat = new T.MeshStandardMaterial({ color: initCol, emissive: initCol, emissiveIntensity: 0.65, roughness: 0.25 });
+    const arch = new T.Mesh(new T.TorusGeometry(6.8, 0.24, 10, 28, Math.PI), archMat);
+    arch.position.set(x, y, z - 4.5);
+    world.add(ring, arch);
+
+    const pads = [
+      { x: x - 3.6, y: y + 0.1, z: z + 2.2, yaw: 0 },
+      { x: x - 1.2, y: y + 0.1, z: z + 2.6, yaw: 0 },
+      { x: x + 1.2, y: y + 0.1, z: z + 2.6, yaw: 0 },
+      { x: x + 3.6, y: y + 0.1, z: z + 2.2, yaw: 0 },
+    ];
+    st.checkpoints.push({ idx, name, x, y, z, zTrig, unlocked, ringMat, archMat, pads });
+  }
+
   // Sky Dome
   st.skyDome = buildSkyDome(sec);
   world.add(st.skyDome.mesh);
 
-  // Central arena plateau around Way Tower
-  addPlatform(0, 0, 0, 26, 3.2, 26);
-
-  // Iconic Way Tower at (0, 0, 0) + hybrid code_lyoko_-_tower.glb loader
   const edgeHexStr = "#" + (st.mode === 1 ? 0xff2a4b : sec.edge).toString(16).padStart(6, "0");
   st.binTex = makeBinaryTexture(edgeHexStr);
+
+  // ==================================================================
+  // ZONE 0: SCANNER DROP SANCTUARY (Shared Starting Plaza at Z = +234)
+  // ==================================================================
+  addPlatform(0, 0.0, 234, 30, 4.4, 30);
+  st.spawnPads = [
+    { x: -4.8, y: 0.1, z: 240.5, yaw: 0 },
+    { x: -1.6, y: 0.1, z: 241.2, yaw: 0 },
+    { x: 1.6, y: 0.1, z: 241.2, yaw: 0 },
+    { x: 4.8, y: 0.1, z: 240.5, yaw: 0 },
+  ];
+  st.checkpoints.push({
+    idx: 0, name: "Scanner Sanctuary", x: 0, y: 0.0, z: 235, zTrig: 999,
+    unlocked: true, ringMat: null, archMat: null, pads: st.spawnPads,
+  });
+
+  // Glowing Scanner Arrival Rings & Departure Gate Arch
+  const scanMat = new T.MeshBasicMaterial({ color: 0x00e5ff, transparent: true, opacity: 0.72, side: T.DoubleSide, depthWrite: false });
+  for (const sp of st.spawnPads) {
+    const sRing = new T.Mesh(new T.RingGeometry(0.95, 1.28, 28), scanMat);
+    sRing.rotation.x = -Math.PI / 2;
+    sRing.position.set(sp.x, 0.035, sp.z);
+    world.add(sRing);
+  }
+  const startArch = new T.Mesh(new T.TorusGeometry(6.4, 0.26, 10, 32, Math.PI), edgeMat);
+  startArch.position.set(0, 0.0, 221.0);
+  world.add(startArch);
+
+  // Starter Hover-Vehicle Dock (4 fast-respawn vehicles so the whole squad can ride out together)
+  addPickupSpot(-8.6, 0.0, 226.5, 0, 6.5);  // Overboard
+  addPickupSpot(8.6, 0.0, 226.5, 1, 6.5);   // Overbike
+  addPickupSpot(-11.2, 0.0, 234.5, 2, 7.5); // Overwing
+  addPickupSpot(11.2, 0.0, 234.5, 0, 7.5);  // Overboard
+  addSectorProp(-11.2, 0.0, 243.5, 0.4, 1.15);
+  addSectorProp(11.2, 0.0, 243.5, 1.9, 1.15);
+
+  // ==================================================================
+  // ZONE 1: SOUTH CAUSEWAY & OUTPOST BASTION (Z = +219 -> +139)
+  // ==================================================================
+  addRoadSegment(0, 0.0, 219.2, 0, 0.9, 186.8, 11.2, { curbs: true, pillars: 2, arches: 2 });
+  addPlatform(0, 0.9, 178, 22, 3.6, 18); // Mid-Causeway Guard Deck (Z in [169, 187])
+  addPillarCover(-6.8, 0.9, 181, 2.3);
+  addPillarCover(6.8, 0.9, 181, 2.3);
+  addSectorProp(-8.4, 0.9, 173, 2.3, 1.05);
+  addSectorProp(8.4, 0.9, 173, 3.7, 1.05);
+
+  addRoadSegment(0, 0.9, 169.2, 0, 1.8, 151.8, 10.2, { curbs: true, pillars: 1 });
+  // Outpost Bastion — First 3-Way Crossroad Hub (Checkpoint 1, X in [-15, 15], Z in [126, 152])
+  addPlatform(0, 1.8, 139, 30, 4.0, 26);
+  addCheckpointGate(1, "Outpost Bastion", 0, 1.8, 141, 148, false);
+  addPickupSpot(0, 1.8, 133.5, 3, 12.0); // Life +40
+  addPillarCover(-9.5, 1.8, 144, 2.4);
+  addPillarCover(9.5, 1.8, 144, 2.4);
+  addSectorProp(-11.4, 1.8, 131, 1.1, 1.1);
+  addSectorProp(11.4, 1.8, 131, 2.6, 1.1);
+
+  // ==================================================================
+  // ZONE 2: THE TWIN CROSSROADS & MID-VALLEY CONNECTOR (Z = +126 -> +40)
+  // ==================================================================
+  // 2A. West High-Ridge Route (ascends cleanly edge-to-edge to Y = 6.2 cliff watchtower)
+  addRoadSegment(-13.5, 1.8, 126.4, -35.2, 4.0, 110.6, 8.4, { curbs: true, pillars: 2 });
+  addPlatform(-44, 4.0, 102, 20, 3.8, 18); // X in [-54, -34], Z in [93, 111]
+  addSectorProp(-50, 4.0, 104, 0.7, 1.15);
+  addPillarCover(-39, 4.0, 98, 2.2);
+
+  addRoadSegment(-48, 4.0, 93.2, -55, 6.2, 84.8, 8.2, { curbs: true, pillars: 1 });
+  addPlatform(-56, 6.2, 74, 24, 4.6, 22); // West High Watchtower (X in [-68, -44], Z in [63, 85])
+  addPickupSpot(-62, 6.2, 74, 2, 11.0);   // Overwing
+  addJumpPad(-53, 6.2, 67, 15.8);
+  addSectorProp(-63, 6.2, 81, 1.8, 1.25);
+  addPillarCover(-50, 6.2, 79, 2.5);
+  addRoadSegment(-45.5, 6.2, 63.4, -15.5, 4.2, 39.6, 8.4, { curbs: true, pillars: 2 });
+
+  // 2B. East Holo-Speedaway Route (fast glowing energy spans at Y = 2.2 -> 2.6)
+  addRoadSegment(13.5, 1.8, 126.4, 35.2, 2.2, 110.6, 8.4, { curbs: true, pillars: 2 });
+  addPlatform(44, 2.2, 102, 20, 3.4, 18); // X in [34, 54], Z in [93, 111]
+  addSectorProp(50, 2.2, 104, 2.2, 1.15);
+  addPillarCover(39, 2.2, 98, 2.2);
+
+  addRoadSegment(48, 2.2, 93.2, 55, 2.6, 84.8, 8.0, { holo: true });
+  addPlatform(56, 2.6, 74, 24, 3.6, 22);  // East Speed Relay (X in [44, 68], Z in [63, 85])
+  addPickupSpot(62, 2.6, 74, 1, 10.0);    // Overbike
+  addPickupSpot(52, 2.6, 68, 3, 13.0);    // Life +40
+  addSectorProp(63, 2.6, 81, 3.1, 1.2);
+  addPillarCover(50, 2.6, 79, 2.3);
+  addRoadSegment(45.5, 2.6, 63.4, 15.5, 4.2, 39.6, 8.2, { holo: true });
+
+  // 2C. Center Holo-Spine & Full East-West Mid-Valley Crossroad (Z = +74)
+  addPlatform(0, 4.4, 74, 18, 3.8, 18);   // Mid Spire Island (X in [-9, 9], Z in [65, 83])
+  addPickupSpot(0, 4.4, 74, 3, 13.0);     // Life +40
+  addJumpPad(0, 4.4, 68, 15.0);
+  addRoadSegment(0, 1.8, 126.2, 0, 4.4, 82.8, 6.8, { holo: true });
+  addRoadSegment(0, 4.4, 65.2, 0, 4.2, 39.8, 7.4, { curbs: true, pillars: 1 });
+  addRoadSegment(-44.2, 6.2, 74, -8.8, 4.4, 74, 6.8, { holo: true });
+  addRoadSegment(8.8, 4.4, 74, 44.2, 2.6, 74, 6.8, { holo: true });
+
+  // ==================================================================
+  // ZONE 3: CENTRAL GRAND CROSSROAD NEXUS & SIDE SANCTUARIES (Z = +24)
+  // ==================================================================
+  addPlatform(0, 4.2, 24, 34, 4.8, 32); // X in [-17, 17], Z in [8, 40]
+  addCheckpointGate(2, "Central Nexus", 0, 4.2, 26, 36, false);
+  addPillarCover(-10.5, 4.2, 31, 2.6);
+  addPillarCover(10.5, 4.2, 31, 2.6);
+  addPillarCover(-10.5, 4.2, 16, 2.6);
+  addPillarCover(10.5, 4.2, 16, 2.6);
+
+  // West Exploration Highway -> Ancient Sanctuary & Flank Bridge
+  addRoadSegment(-16.8, 4.2, 24, -78.2, 5.8, 24, 7.6, { curbs: true, pillars: 2 });
+  addPlatform(-90, 5.8, 24, 24, 4.5, 24); // X in [-102, -78], Z in [12, 36]
+  addPickupSpot(-94, 5.8, 24, 2, 10.0);   // Overwing
+  addPickupSpot(-86, 5.8, 29, 3, 12.0);   // Life +40
+  addJumpPad(-85, 5.8, 18, 16.0);
+  addSectorProp(-96, 5.8, 31, 0.9, 1.35);
+  addSectorProp(-96, 5.8, 17, 2.4, 1.35);
+  addRoadSegment(-86, 5.8, 12.2, -65, 6.6, -23.2, 7.0, { holo: true });
+
+  // East Exploration Highway -> Data Sanctuary & Flank Bridge
+  addRoadSegment(16.8, 4.2, 24, 78.2, 5.8, 24, 7.6, { curbs: true, pillars: 2 });
+  addPlatform(90, 5.8, 24, 24, 4.5, 24); // X in [78, 102], Z in [12, 36]
+  addPickupSpot(94, 5.8, 24, 0, 10.0);    // Overboard
+  addPickupSpot(86, 5.8, 29, 3, 12.0);    // Life +40
+  addJumpPad(85, 5.8, 18, 16.0);
+  addSectorProp(96, 5.8, 31, 1.5, 1.35);
+  addSectorProp(96, 5.8, 17, 3.2, 1.35);
+  addRoadSegment(86, 5.8, 12.2, 65, 6.6, -23.2, 7.0, { holo: true });
+
+  // ==================================================================
+  // ZONE 4: THREE-WAY BRAIDED NORTHERN GAUNTLET (Z = +8 -> -118)
+  // ==================================================================
+  // 4A. Center Spine Causeway
+  addRoadSegment(0, 4.2, 8.2, 0, 5.6, -25.2, 8.8, { curbs: true, pillars: 1 });
+  addPlatform(0, 5.6, -34, 20, 4.0, 18); // X in [-10, 10], Z in [-43, -25]
+  addPillarCover(-6.2, 5.6, -34, 2.4);
+  addPillarCover(6.2, 5.6, -34, 2.4);
+  addRoadSegment(0, 5.6, -42.8, 0, 6.8, -73.2, 7.8, { holo: true });
+  addPlatform(0, 6.8, -82, 20, 4.2, 18); // X in [-10, 10], Z in [-91, -73]
+  addPickupSpot(0, 6.8, -82, 3, 12.0);    // Life +40
+  addJumpPad(0, 6.8, -88, 15.5);
+  addRoadSegment(0, 6.8, -90.8, 0, 8.2, -118.2, 9.2, { curbs: true, pillars: 1 });
+
+  // 4B. Northwest Winding Cliff Road
+  addRoadSegment(-15.5, 4.2, 8.4, -54, 6.6, -23.2, 8.0, { curbs: true, pillars: 2 });
+  addPlatform(-60, 6.6, -34, 22, 4.2, 22); // X in [-71, -49], Z in [-45, -23]
+  addSectorProp(-66, 6.6, -34, 1.3, 1.2);
+  addPillarCover(-54, 6.6, -30, 2.4);
+  addRoadSegment(-58, 6.6, -44.8, -55, 7.5, -72.2, 8.0, { curbs: true, pillars: 1 });
+  addPlatform(-54, 7.5, -82, 20, 4.2, 20); // X in [-64, -44], Z in [-92, -72]
+  addPickupSpot(-58, 7.5, -82, 1, 10.0);  // Overbike
+  addSectorProp(-60, 7.5, -88, 2.8, 1.2);
+  addRoadSegment(-45.2, 7.5, -91.6, -14.8, 8.2, -118.4, 8.2, { curbs: true, pillars: 2 });
+
+  // 4C. Northeast Holo-Causeway
+  addRoadSegment(15.5, 4.2, 8.4, 54, 6.6, -23.2, 8.0, { curbs: true, pillars: 2 });
+  addPlatform(60, 6.6, -34, 22, 4.2, 22); // X in [49, 71], Z in [-45, -23]
+  addSectorProp(66, 6.6, -34, 2.1, 1.2);
+  addPillarCover(54, 6.6, -30, 2.4);
+  addRoadSegment(58, 6.6, -44.8, 55, 7.5, -72.2, 8.0, { holo: true });
+  addPlatform(54, 7.5, -82, 20, 4.2, 20); // X in [44, 64], Z in [-92, -72]
+  addPickupSpot(58, 7.5, -82, 0, 10.0);   // Overboard
+  addSectorProp(60, 7.5, -88, 0.5, 1.2);
+  addRoadSegment(45.2, 7.5, -91.6, 14.8, 8.2, -118.4, 8.2, { curbs: true, pillars: 2 });
+
+  // 4D. Northern Gauntlet Crossroads (Z = -34 & Z = -82)
+  addRoadSegment(-49.2, 6.6, -34, -9.8, 5.6, -34, 6.4, { holo: true });
+  addRoadSegment(9.8, 5.6, -34, 49.2, 6.6, -34, 6.4, { holo: true });
+  addRoadSegment(-44.2, 7.5, -82, -9.8, 6.8, -82, 6.6, { holo: true });
+  addRoadSegment(9.8, 6.8, -82, 44.2, 7.5, -82, 6.6, { holo: true });
+
+  // ==================================================================
+  // ZONE 5: CITADEL GATE, CEREMONIAL BRIDGE & WAY TOWER CITADEL (Z = -131 -> -205)
+  // ==================================================================
+  addPlatform(0, 8.2, -131, 32, 5.0, 26); // Citadel Gate Bastion (X in [-16, 16], Z in [-144, -118])
+  addCheckpointGate(3, "Citadel Gate", 0, 8.2, -131, -120, false);
+  addPickupSpot(-10.5, 8.2, -131, 3, 12.0); // Life +40
+  addPickupSpot(10.5, 8.2, -131, 3, 12.0);  // Life +40
+  addSectorProp(-12.5, 8.2, -122, 1.0, 1.25);
+  addSectorProp(12.5, 8.2, -122, 2.5, 1.25);
+
+  // Grand Ceremonial Approach Bridge (40m ascending approach with glowing arches)
+  addRoadSegment(0, 8.2, -143.8, 0, 10.0, -184.2, 12.2, { curbs: true, pillars: 3, arches: 4 });
+
+  // Way Tower Citadel Summit Plateau at (0, 10.0, -205.0)
+  const tx = LY_TOWER_POS.x, ty = LY_TOWER_POS.y, tz = LY_TOWER_POS.z;
+  addPlatform(tx, ty, tz, 42, 7.0, 42);
+  addPlatform(tx - 30, ty, tz, 12, 4.6, 16);
+  addPlatform(tx + 30, ty, tz, 12, 4.6, 16);
+  addRoadSegment(tx - 20, ty, tz, tx - 25, ty, tz, 6.4, { holo: true });
+  addRoadSegment(tx + 20, ty, tz, tx + 25, ty, tz, 6.4, { holo: true });
+  addPickupSpot(tx - 30, ty, tz, 3, 14.0);
+  addPickupSpot(tx + 30, ty, tz, 3, 14.0);
+
+  for (let c = 0; c < 4; c++) {
+    const ca = (c * Math.PI) / 2 + Math.PI / 4;
+    addPillarCover(tx + Math.cos(ca) * 11.8, ty, tz + Math.sin(ca) * 11.8, 2.8);
+  }
+  addSectorProp(tx - 16.5, ty, tz - 16.5, 0.6, 1.35);
+  addSectorProp(tx + 16.5, ty, tz - 16.5, 2.1, 1.35);
+
+  // Iconic Way Tower at (0, 10.0, -205.0) + hybrid code_lyoko_-_tower.glb loader
   const towerGrp = new T.Group();
+  towerGrp.position.set(tx, ty, tz);
   const procSpire = new T.Group();
 
-  // Procedural multi-tiered monolithic Way Tower (visible immediately; enhanced/overridden by tower.glb)
-  const monolithMat = new T.MeshStandardMaterial({ color: 0xe2e8f0, roughness: 0.32, metalness: 0.18, emissive: 0x1e3a5f, emissiveIntensity: 0.18 });
-  const darkTechMat = new T.MeshStandardMaterial({ color: 0x1e3658, roughness: 0.38, metalness: 0.20, emissive: sec.edge, emissiveIntensity: 0.10 });
-  const tier1 = new T.Mesh(new T.CylinderGeometry(2.05, 2.45, 7.5, 8), monolithMat);
-  tier1.position.y = 3.75; tier1.castShadow = true; tier1.receiveShadow = true;
-  const tier2 = new T.Mesh(new T.CylinderGeometry(1.65, 2.0, 7.5, 8), darkTechMat);
-  tier2.position.y = 11.25; tier2.castShadow = true;
-  const tier3 = new T.Mesh(new T.CylinderGeometry(1.15, 1.6, 6.5, 8), monolithMat);
-  tier3.position.y = 18.25; tier3.castShadow = true;
-  const spireCrown = new T.Mesh(new T.ConeGeometry(1.3, 3.2, 8), edgeMat);
-  spireCrown.position.y = 23.1;
+  const tier1 = new T.Mesh(new T.CylinderGeometry(2.25, 2.75, 8.5, 8), monolithMat);
+  tier1.position.y = 4.25; tier1.castShadow = true; tier1.receiveShadow = true;
+  const tier2 = new T.Mesh(new T.CylinderGeometry(1.82, 2.2, 8.5, 8), darkTechMat);
+  tier2.position.y = 12.75; tier2.castShadow = true;
+  const tier3 = new T.Mesh(new T.CylinderGeometry(1.28, 1.78, 7.5, 8), monolithMat);
+  tier3.position.y = 20.75; tier3.castShadow = true;
+  const spireCrown = new T.Mesh(new T.ConeGeometry(1.45, 3.8, 8), edgeMat);
+  spireCrown.position.y = 26.4;
   procSpire.add(tier1, tier2, tier3, spireCrown);
 
-  // Scrolling binary core sleeve wrapping outside the Way Tower
   const towerCol = new T.Mesh(
-    new T.CylinderGeometry(2.38, 2.82, 20.5, 16, 1, true),
-    new T.MeshBasicMaterial({ map: st.binTex, transparent: true, opacity: 0.46, side: T.DoubleSide, depthWrite: false }),
+    new T.CylinderGeometry(2.62, 3.12, 23.5, 16, 1, true),
+    new T.MeshBasicMaterial({ map: st.binTex, transparent: true, opacity: 0.48, side: T.DoubleSide, depthWrite: false }),
   );
-  towerCol.position.y = 10.2;
+  towerCol.position.y = 11.7;
 
   const initTowerCol = st.mode === 1 ? 0xff2a4b : 0x38bdf8;
-  const baseRingMat = new T.MeshBasicMaterial({ color: initTowerCol, transparent: true, opacity: 0.78, side: T.DoubleSide, depthWrite: false });
-  const towerRing = new T.Mesh(new T.RingGeometry(4.2, 4.95, 40), baseRingMat);
+  const baseRingMat = new T.MeshBasicMaterial({ color: initTowerCol, transparent: true, opacity: 0.82, side: T.DoubleSide, depthWrite: false });
+  const towerRing = new T.Mesh(new T.RingGeometry(4.5, 5.35, 44), baseRingMat);
   towerRing.rotation.x = -Math.PI / 2;
   towerRing.position.y = 0.05;
-  const innerRing = new T.Mesh(new T.RingGeometry(2.55, 2.85, 32), baseRingMat);
+  const innerRing = new T.Mesh(new T.RingGeometry(2.75, 3.12, 36), baseRingMat);
   innerRing.rotation.x = -Math.PI / 2;
   innerRing.position.y = 0.055;
 
   const haloMat = new T.MeshBasicMaterial({ color: initTowerCol });
-  const towerHalo = new T.Mesh(new T.TorusGeometry(3.35, 0.14, 10, 36), haloMat);
+  const towerHalo = new T.Mesh(new T.TorusGeometry(3.65, 0.16, 10, 36), haloMat);
   towerHalo.rotation.x = Math.PI / 2;
-  towerHalo.position.y = 6.2;
+  towerHalo.position.y = 7.0;
 
-  const towerHalo2 = new T.Mesh(new T.TorusGeometry(2.85, 0.11, 8, 32), haloMat);
+  const towerHalo2 = new T.Mesh(new T.TorusGeometry(3.15, 0.12, 8, 32), haloMat);
   towerHalo2.rotation.x = Math.PI / 2.2;
-  towerHalo2.position.y = 13.4;
+  towerHalo2.position.y = 15.2;
 
-  // Sky-piercing translucent energy beacon beam + rising helical scanner rings
-  const beamMat = new T.MeshBasicMaterial({ color: initTowerCol, transparent: true, opacity: 0.19, side: T.DoubleSide, depthWrite: false, blending: T.AdditiveBlending });
-  const skyBeam = new T.Mesh(new T.CylinderGeometry(0.75, 1.95, 95, 20, 1, true), beamMat);
-  skyBeam.position.y = 48.0;
-  const helixRing1 = new T.Mesh(new T.TorusGeometry(2.65, 0.06, 8, 32), haloMat);
+  // 185m sky-piercing beacon visible all the way from the Scanner Drop Sanctuary (440m south)
+  const beamMat = new T.MeshBasicMaterial({
+    color: initTowerCol, transparent: true, opacity: 0.24, side: T.DoubleSide, depthWrite: false, blending: T.AdditiveBlending,
+  });
+  const skyBeam = new T.Mesh(new T.CylinderGeometry(0.95, 2.45, 185, 20, 1, true), beamMat);
+  skyBeam.position.y = 93.0;
+  const helixRing1 = new T.Mesh(new T.TorusGeometry(2.95, 0.07, 8, 32), haloMat);
   helixRing1.rotation.x = Math.PI / 2;
-  const helixRing2 = new T.Mesh(new T.TorusGeometry(2.45, 0.05, 8, 32), haloMat);
+  const helixRing2 = new T.Mesh(new T.TorusGeometry(2.72, 0.06, 8, 32), haloMat);
   helixRing2.rotation.x = Math.PI / 2;
 
-  // Exterior Way Tower illumination lights so tower spire gleams from all angles
-  const towerLight = new T.PointLight(initTowerCol, 3.5, 36);
-  towerLight.position.set(0, 6.5, 4.8);
-  const towerLightBack = new T.PointLight(initTowerCol, 2.8, 32);
-  towerLightBack.position.set(0, 11.5, -4.8);
+  const towerLight = new T.PointLight(initTowerCol, 3.8, 44);
+  towerLight.position.set(0, 7.5, 5.4);
+  const towerLightBack = new T.PointLight(initTowerCol, 3.0, 38);
+  towerLightBack.position.set(0, 13.0, -5.4);
 
   towerGrp.add(procSpire, towerCol, towerRing, innerRing, towerHalo, towerHalo2, helixRing1, helixRing2, skyBeam, towerLight, towerLightBack);
   world.add(towerGrp);
@@ -2621,8 +3033,7 @@ function buildSectorWorld(st) {
     glbMaterials: [],
   };
 
-  // Asynchronously replace procedural spire with code_lyoko_-_tower.glb if available
-  LYOKO.loadModel("tower", { targetHeight: 23.0, fitMode: "tower", isProp: true }).then((res) => {
+  LYOKO.loadModel("tower", { targetHeight: 26.5, fitMode: "tower", isProp: true }).then((res) => {
     if (!res || res.source !== "glb" || !res.root || LYOKO.state !== st) return;
     procSpire.visible = false;
     res.root.traverse((n) => {
@@ -2634,183 +3045,97 @@ function buildSectorWorld(st) {
     towerGrp.add(res.root);
   }).catch(() => {});
 
-  // Core pillar collider
   st.colliders.push({
-    minX: -1.1, maxX: 1.1, minY: 0, maxY: 16, minZ: -1.1, maxZ: 1.1, kind: "cover",
+    minX: tx - 1.25, maxX: tx + 1.25,
+    minY: ty, maxY: ty + 22.0,
+    minZ: tz - 1.25, maxZ: tz + 1.25,
+    kind: "cover",
   });
 
-  // 4 cardinal bridges & 8 outer platforms
-  const outerCount = 8;
-  st.spawnPads = [];
-  for (let i = 0; i < outerCount; i++) {
-    const ang = (i / outerCount) * Math.PI * 2;
-    const dist = 24 + (i % 2 === 0 ? 2 : 5);
-    const py = sec.id === 3 ? (i % 2 === 0 ? 1.8 : 3.4) : (rng() > 0.55 ? 1.4 : 0.0);
-    const px = Math.cos(ang) * dist;
-    const pz = Math.sin(ang) * dist;
-    const pw = 10 + Math.floor(rng() * 3) * 2;
-    addPlatform(px, py, pz, pw, 2.6, pw);
-
-    // Stepping pad inward + holographic light bridge connectors
-    const bx = Math.cos(ang) * 16.5;
-    const bz = Math.sin(ang) * 16.5;
-    const by = py * 0.5;
-    const bw = i % 2 === 0 ? 5.2 : 4.2;
-    addPlatform(bx, by, bz, bw, 1.4, bw, true);
-    addEnergyBridge(Math.cos(ang) * 12.6, 0, Math.sin(ang) * 12.6, bx, by, bz, 2.4);
-    addEnergyBridge(bx, by, bz, px - Math.cos(ang) * (pw * 0.45), py, pz - Math.sin(ang) * (pw * 0.45), 2.4);
-
-    if (i % 2 === 0) {
-      st.spawnPads.push({ x: px, y: py + 0.1, z: pz, yaw: Math.atan2(px, pz) });
-    } else {
-      const pkind = (i - 1) >> 1; // 0..3
-      const pmesh = buildPickupMesh(pkind, st.grad);
-      pmesh.position.set(px, py + 1.0, pz);
-      world.add(pmesh);
-      st.pickups.push({ id: pkind, x: px, y: py, z: pz, kind: pkind, cd: 0, mesh: pmesh });
-    }
-
-    // Sector-themed sculpted props on outer islands
-    if (sec.id === 0) { // Forest cyber-tree (gently sways in digital breeze)
-      const tree = buildCyberTree(T, st.grad, rng, 1.0);
-      addCover(px + 2.6, py, pz + 2.6, 1.1, 3.4, 1.1, 0x7c4a2d, tree);
-      st.animProps.push({ obj: tree, kind: "tree", phase: i * 1.3 });
-    } else if (sec.id === 1) { // Desert stratified sandstone obelisk with levitating golden apex
-      const obGrp = new T.Group();
-      const obBase = new T.Mesh(new T.CylinderGeometry(0.85, 1.05, 2.6, 6), toon(0xd97706, st.grad));
-      obBase.position.y = 1.3; obBase.castShadow = true;
-      const obTip = new T.Mesh(new T.ConeGeometry(0.85, 0.9, 6), toon(0xfbbf24, st.grad, 0xf59e0b, 0.32));
-      obTip.position.y = 3.15; obTip.castShadow = true;
-      obGrp.add(obBase, obTip);
-      addCover(px - 2.4, py, pz + 1.8, 1.6, 2.8, 1.6, 0xd97706, obGrp);
-      st.animProps.push({ obj: obTip, kind: "float", baseY: 3.15, phase: i * 1.1 });
-    } else if (sec.id === 2) { // Ice faceted crystal cluster
-      const cryGrp = new T.Group();
-      const iceMat = new T.MeshStandardMaterial({
-        color: 0x7dd3fc, emissive: 0x0284c7, emissiveIntensity: 0.40,
-        roughness: 0.12, metalness: 0.18, transparent: true, opacity: 0.88,
-      });
-      const mainSpire = new T.Mesh(new T.ConeGeometry(0.75, 3.2, 6), iceMat);
-      mainSpire.position.y = 1.6; mainSpire.castShadow = true;
-      const sideSpire = new T.Mesh(new T.ConeGeometry(0.45, 2.0, 5), iceMat);
-      sideSpire.position.set(0.42, 0.95, 0.25); sideSpire.rotation.z = -0.28;
-      cryGrp.add(mainSpire, sideSpire);
-      addCover(px + 2.2, py, pz - 2.2, 1.4, 2.6, 1.4, 0x38bdf8, cryGrp);
-      st.animProps.push({ obj: iceMat, kind: "pulse", phase: i * 0.9 });
-    } else if (sec.id === 3) { // Mountain tiered rock crag + glowing updraft jump pad with vortex column
-      const crag = new T.Group();
-      const rkMat = toon(0x6d597a, st.grad);
-      const rk1 = new T.Mesh(new T.DodecahedronGeometry(0.98, 0), rkMat);
-      rk1.position.y = 0.85; rk1.scale.set(1.0, 1.35, 1.0); rk1.castShadow = true;
-      const rk2 = new T.Mesh(new T.DodecahedronGeometry(0.65, 0), toon(0xa855f7, st.grad, 0x9333ea, 0.22));
-      rk2.position.set(0.15, 2.0, -0.1); rk2.castShadow = true;
-      crag.add(rk1, rk2);
-      addCover(px - 2.2, py, pz - 2.2, 1.6, 2.2, 1.6, 0x9333ea, crag);
-
-      const padGrp = new T.Group();
-      const padBase = new T.Mesh(new T.CylinderGeometry(1.15, 1.28, 0.22, 20), darkTechMat);
-      const padGlow = new T.Mesh(new T.CylinderGeometry(0.95, 0.95, 0.26, 20), new T.MeshBasicMaterial({ color: 0x00e5ff }));
-      const padRing = new T.Mesh(new T.TorusGeometry(1.05, 0.05, 8, 24), new T.MeshBasicMaterial({ color: 0xf0abfc, transparent: true, opacity: 0.85 }));
-      padRing.rotation.x = Math.PI / 2; padRing.position.y = 0.35;
-      const padCone = new T.Mesh(
-        new T.CylinderGeometry(0.65, 1.05, 2.6, 16, 1, true),
-        new T.MeshBasicMaterial({ color: 0xc084fc, transparent: true, opacity: 0.18, side: T.DoubleSide, depthWrite: false, blending: T.AdditiveBlending }),
-      );
-      padCone.position.y = 1.4;
-      padGrp.add(padBase, padGlow, padRing, padCone);
-      padGrp.position.set(bx, by + 0.12, bz);
-      world.add(padGrp);
-      st.jumpPads.push({ x: bx, y: by, z: bz, r: 1.5, mesh: padGrp, ring: padRing });
-    } else { // Sector 5 Carthage glowing data terminal pylon
-      const pyGrp = new T.Group();
-      const corePylon = new T.Mesh(new T.BoxGeometry(1.35, 2.4, 1.35), darkTechMat);
-      corePylon.position.y = 1.2; corePylon.castShadow = true;
-      const strip = new T.Mesh(new T.BoxGeometry(1.42, 0.22, 1.42), edgeMat);
-      strip.position.y = 1.65;
-      const holoCube = new T.Mesh(new T.OctahedronGeometry(0.46, 0), new T.MeshBasicMaterial({ color: 0x00e5ff, wireframe: true }));
-      holoCube.position.y = 2.95;
-      pyGrp.add(corePylon, strip, holoCube);
-      addCover(px + 2.2, py, pz + 2.2, 1.5, 2.2, 1.5, 0x2563eb, pyGrp);
-      st.animProps.push({ obj: holoCube, kind: "holo", baseY: 2.95, phase: i * 1.2 });
-    }
-  }
-
-  // Tactical cover pillars inside central plateau
-  for (let c = 0; c < 4; c++) {
-    const ca = (c * Math.PI) / 2 + Math.PI / 4;
-    const cx = Math.cos(ca) * 8.2, cz = Math.sin(ca) * 8.2;
-    const pilGrp = new T.Group();
-    const pil = new T.Mesh(new T.CylinderGeometry(0.78, 0.92, 2.2, 6), platMat);
-    pil.position.y = 1.1; pil.castShadow = true; pil.receiveShadow = true;
-    const cap = new T.Mesh(new T.CylinderGeometry(0.86, 0.86, 0.16, 6), edgeMat);
-    cap.position.y = 2.18;
-    pilGrp.add(pil, cap);
-    addCover(cx, 0, cz, 1.6, 2.2, 1.6, sec.plat, pilGrp);
-  }
-
-  // Outer 360-degree Scenic Vistas per Sector
+  // ==================================================================
+  // CORRIDOR-WIDE SCENIC SECTOR VISTAS & FLOATING ISLANDS (470m span)
+  // ==================================================================
   if ([1, 2, 3].includes(sec.id)) {
-    // Load authentic Desert, Ice, or Mountain Sector .glb Vista
     mountSectorGlbVista(st, sec);
-  } else if (sec.id === 0) {
-    // Forest Sector outer floating sanctuary islets & giant canopy trees
-    for (let k = 0; k < 10; k++) {
-      const a = (k / 10) * Math.PI * 2 + 0.2;
-      const r = 52 + (k % 3) * 18;
-      const ix = Math.cos(a) * r, iz = Math.sin(a) * r, iy = (k % 2 === 0 ? 2.5 : -1.5);
-      const isle = new T.Mesh(new T.CylinderGeometry(7.5, 1.8, 11, 7), underMat);
-      isle.position.set(ix, iy - 5.5, iz);
-      const top = new T.Mesh(new T.CylinderGeometry(7.8, 7.5, 0.9, 7), platMat);
+  }
+  if (sec.id === 0) {
+    // Forest Sector: 24 giant floating canopy islands flanking the entire 440m expedition corridor
+    for (let k = 0; k < 24; k++) {
+      const side = k % 2 === 0 ? -1 : 1;
+      const iz = 245 - (k / 23) * 475 + (rng() - 0.5) * 14;
+      const ix = side * (126 + (k % 3) * 26 + rng() * 14);
+      const iy = (k % 3 === 0 ? 6.0 : (k % 3 === 1 ? 1.5 : -2.5));
+      const rIsle = 8.5 + (k % 3) * 2.5;
+      const isle = new T.Mesh(new T.CylinderGeometry(rIsle, 2.0, 14, 7), underMat);
+      isle.position.set(ix, iy - 7.0, iz);
+      const top = new T.Mesh(new T.CylinderGeometry(rIsle + 0.4, rIsle, 1.0, 7), platMat);
       top.position.set(ix, iy, iz);
-      const bigTree = buildCyberTree(T, st.grad, rng, 1.65);
-      bigTree.position.set(ix, iy + 0.4, iz);
+      const bigTree = buildCyberTree(T, st.grad, rng, 1.85 + (k % 2) * 0.35);
+      bigTree.position.set(ix, iy + 0.45, iz);
       world.add(isle, top, bigTree);
     }
   } else if (sec.id === 4) {
-    // Sector 5 Carthage Celestial Dome, Gyroscopic Rings & Towering Data Monoliths
+    // Sector 5 Carthage: Grand Celestial Data Dome, Giant Gyroscopic Rings & 24 Corridor Monoliths
     const dome = new T.Mesh(
-      new T.SphereGeometry(96, 24, 16),
-      new T.MeshBasicMaterial({ color: 0x0ea5e9, wireframe: true, transparent: true, opacity: 0.13 }),
+      new T.SphereGeometry(340, 28, 18),
+      new T.MeshBasicMaterial({ color: 0x0ea5e9, wireframe: true, transparent: true, opacity: 0.11 }),
     );
+    dome.position.set(0, 10, 15);
     world.add(dome);
     for (let r = 0; r < 3; r++) {
       const gyro = new T.Mesh(
-        new T.TorusGeometry(68 + r * 8, 0.42, 8, 64),
-        new T.MeshBasicMaterial({ color: r === 1 ? 0x38bdf8 : 0x00e5ff, transparent: true, opacity: 0.42 }),
+        new T.TorusGeometry(250 + r * 26, 0.85, 8, 72),
+        new T.MeshBasicMaterial({ color: r === 1 ? 0x38bdf8 : 0x00e5ff, transparent: true, opacity: 0.38 }),
       );
+      gyro.position.set(0, 12, 15);
       gyro.rotation.set(r * 0.65, r * 0.9, 0.3);
       world.add(gyro);
       st.carthageRings.push(gyro);
     }
-    for (let m = 0; m < 12; m++) {
-      const a = (m / 12) * Math.PI * 2;
-      const dist = 56 + (m % 2) * 14;
-      const mh = 24 + (m % 3) * 10;
-      const mono = new T.Mesh(new T.BoxGeometry(5.5, mh, 5.5), darkTechMat);
-      mono.position.set(Math.cos(a) * dist, (m % 2 === 0 ? 4 : -2), Math.sin(a) * dist);
+    for (let m = 0; m < 24; m++) {
+      const side = m % 2 === 0 ? -1 : 1;
+      const mz = 245 - (m / 23) * 475;
+      const mx = side * (128 + (m % 3) * 22);
+      const mh = 32 + (m % 4) * 12;
+      const mono = new T.Mesh(new T.BoxGeometry(7.2, mh, 7.2), darkTechMat);
+      mono.position.set(mx, (m % 2 === 0 ? 7 : -1), mz);
       const vein = new T.Mesh(
-        new T.BoxGeometry(5.65, mh * 0.85, 0.65),
+        new T.BoxGeometry(7.4, mh * 0.86, 0.85),
         new T.MeshBasicMaterial({ map: st.binTex, color: 0x00e5ff }),
       );
       mono.add(vein);
-      mono.lookAt(0, mono.position.y, 0);
+      mono.lookAt(0, mono.position.y, mz * 0.6);
       world.add(mono);
+    }
+  } else {
+    // Outer floating accent spires/islets along the 440m corridor flanks for Desert, Ice & Mountain
+    for (let k = 0; k < 16; k++) {
+      const side = k % 2 === 0 ? -1 : 1;
+      const iz = 235 - (k / 15) * 455;
+      const ix = side * (132 + (k % 3) * 24);
+      const iy = 1.0 + (k % 4) * 2.5;
+      const rIsle = 7.0 + (k % 3) * 2.2;
+      const isle = new T.Mesh(new T.CylinderGeometry(rIsle, 1.6, 13, 6), underMat);
+      isle.position.set(ix, iy - 6.5, iz);
+      const top = new T.Mesh(new T.CylinderGeometry(rIsle + 0.3, rIsle, 0.9, 6), platMat);
+      top.position.set(ix, iy, iz);
+      world.add(isle, top);
     }
   }
 
-  // Ambient Floating 3D Sector Particles (spores, dust, frost, mist, data motes)
-  const pCount = 200;
+  // Corridor-Wide Ambient Floating 3D Sector Particles (620 motes spanning Z in [-235, +255])
+  const pCount = 620;
   const pPos = new Float32Array(pCount * 3);
   for (let i = 0; i < pCount; i++) {
-    pPos[i * 3] = (rng() - 0.5) * 90;
-    pPos[i * 3 + 1] = -3 + rng() * 24;
-    pPos[i * 3 + 2] = (rng() - 0.5) * 90;
+    pPos[i * 3] = (rng() - 0.5) * 240;
+    pPos[i * 3 + 1] = -3 + rng() * 30;
+    pPos[i * 3 + 2] = -235 + rng() * 490;
   }
   const pGeo = new T.BufferGeometry();
   pGeo.setAttribute("position", new T.BufferAttribute(pPos, 3));
   const pMat = new T.PointsMaterial({
     color: sec.accent,
-    size: sec.id === 2 ? 0.30 : 0.24,
+    size: sec.id === 2 ? 0.34 : 0.28,
     transparent: true,
     opacity: 0.68,
     depthWrite: false,
@@ -2818,7 +3143,7 @@ function buildSectorWorld(st) {
   st.ambientParticles = new T.Points(pGeo, pMat);
   world.add(st.ambientParticles);
 
-  // Animated GLSL Digital Sea
+  // Massive Animated GLSL Digital Sea
   st.digitalSea = buildDigitalSea(sec, st.mode === 1);
   world.add(st.digitalSea.mesh);
   st.seaMesh = st.digitalSea.mesh;
@@ -2865,10 +3190,19 @@ function buildPickupMesh(kind, grad) {
 function groundHeightAt(st, x, y, z, rad) {
   let best = null;
   for (const c of st.colliders) {
-    if (x + rad > c.minX && x - rad < c.maxX && z + rad > c.minZ && z - rad < c.maxZ) {
-      if (y >= c.maxY - 0.85 && (best === null || c.maxY > best)) {
-        best = c.maxY;
+    if (x + rad <= c.minX || x - rad >= c.maxX || z + rad <= c.minZ || z - rad >= c.maxZ) continue;
+    if (c.isOriented) {
+      const rx = x - c.x1, rz = z - c.z1;
+      const s = rx * c.ux + rz * c.uz;
+      const lat = Math.abs(-rx * c.uz + rz * c.ux);
+      if (s < -c.ext - rad * 0.55 || s > c.lenXZ + c.ext + rad * 0.55 || lat > c.hw + rad * 0.55) continue;
+      const t = clamp(s / Math.max(0.01, c.lenXZ), 0, 1);
+      const surfY = c.y1 + (c.y2 - c.y1) * t;
+      if (y >= surfY - 1.05 && (best === null || surfY > best)) {
+        best = surfY;
       }
+    } else if (y >= c.maxY - 0.92 && (best === null || c.maxY > best)) {
+      best = c.maxY;
     }
   }
   return best;
@@ -2876,7 +3210,26 @@ function groundHeightAt(st, x, y, z, rad) {
 
 function pushOutWalls(st, pos, rad, height) {
   for (const c of st.colliders) {
-    if (pos.y + height <= c.minY + 0.1 || pos.y >= c.maxY - 0.15) continue;
+    if (c.isOriented) {
+      if (c.kind === "holo") continue;
+      if (pos.x + rad <= c.minX || pos.x - rad >= c.maxX || pos.z + rad <= c.minZ || pos.z - rad >= c.maxZ) continue;
+      const rx = pos.x - c.x1, rz = pos.z - c.z1;
+      const s = rx * c.ux + rz * c.uz;
+      if (s < -c.ext || s > c.lenXZ + c.ext) continue;
+      const t = clamp(s / Math.max(0.01, c.lenXZ), 0, 1);
+      const surfY = c.y1 + (c.y2 - c.y1) * t;
+      if (pos.y + height <= surfY - c.thick + 0.08 || pos.y >= surfY - 0.32) continue;
+      const signedLat = -rx * c.uz + rz * c.ux;
+      const absLat = Math.abs(signedLat);
+      if (absLat < c.hw + rad) {
+        const sign = signedLat >= 0 ? 1 : -1;
+        const push = (c.hw + rad) - absLat;
+        pos.x += (-c.uz) * sign * push;
+        pos.z += (c.ux) * sign * push;
+      }
+      continue;
+    }
+    if (pos.y + height <= c.minY + 0.1 || pos.y >= c.maxY - 0.18) continue;
     const cx = clamp(pos.x, c.minX, c.maxX);
     const cz = clamp(pos.z, c.minZ, c.maxZ);
     const dx = pos.x - cx, dz = pos.z - cz;
@@ -2911,9 +3264,19 @@ function clampCamRay(st, from, to) {
     const px = from.x + dx * f, py = from.y + dy * f, pz = from.z + dz * f;
     let blocked = false;
     for (const c of st.colliders) {
-      if (px > c.minX - 0.25 && px < c.maxX + 0.25
-          && pz > c.minZ - 0.25 && pz < c.maxZ + 0.25
-          && py > c.minY - 0.2 && py < c.maxY + 0.2) {
+      if (px <= c.minX - 0.25 || px >= c.maxX + 0.25 || pz <= c.minZ - 0.25 || pz >= c.maxZ + 0.25) continue;
+      if (c.isOriented) {
+        const rx = px - c.x1, rz = pz - c.z1;
+        const s = rx * c.ux + rz * c.uz;
+        const lat = Math.abs(-rx * c.uz + rz * c.ux);
+        if (s < -c.ext || s > c.lenXZ + c.ext || lat > c.hw + 0.22) continue;
+        const t = clamp(s / Math.max(0.01, c.lenXZ), 0, 1);
+        const surfY = c.y1 + (c.y2 - c.y1) * t;
+        if (py < surfY + 0.22 && py > surfY - c.thick - 0.22) {
+          blocked = true;
+          break;
+        }
+      } else if (py > c.minY - 0.2 && py < c.maxY + 0.2) {
         blocked = true;
         break;
       }
@@ -3067,10 +3430,10 @@ LYOKO.show = function (room, box) {
     camRoll: 0,
     camLandDip: 0,
     specFollow: -1,
-    specYaw: 0.7,
-    specPitch: 0.45,
-    specDist: 28,
-    specTarget: { x: 0, y: 2.0, z: 0 },
+    specYaw: 0.35,
+    specPitch: 0.42,
+    specDist: 44,
+    specTarget: { x: 0, y: 2.0, z: LY_START_Z },
     joy: { x: 0, y: 0, pid: null },
     lookTouch: { pid: null, x: 0, y: 0 },
     touchBtns: { fire: false, skill: false, jump: false, code: false },
@@ -3086,13 +3449,18 @@ LYOKO.show = function (room, box) {
   };
   LYOKO.state = st;
 
-  // Build Warriors from room players & Warrior selections
+  // Build Warriors together at the Scanner Drop Sanctuary facing North toward the Way Tower
+  const defaultPads = [
+    { x: -4.8, y: 0.1, z: 240.5, yaw: 0 },
+    { x: -1.6, y: 0.1, z: 241.2, yaw: 0 },
+    { x: 1.6, y: 0.1, z: 241.2, yaw: 0 },
+    { x: 4.8, y: 0.1, z: 240.5, yaw: 0 },
+  ];
   for (let s = 0; s < players.length; s++) {
     const addr = players[s];
     const cid = clamp(Number(chars[addr] ?? chars[String(addr)] ?? s) || 0, 0, 4);
-    const ang = (s / Math.max(1, players.length)) * Math.PI * 2;
-    const rad = 24;
-    const wx = Math.cos(ang) * rad, wz = Math.sin(ang) * rad;
+    const pad0 = defaultPads[s % defaultPads.length];
+    const wx = pad0.x, wz = pad0.z;
     const w = {
       seat: s,
       addr,
@@ -3100,11 +3468,12 @@ LYOKO.show = function (room, box) {
       charId: cid,
       x: wx, y: 0.2, z: wz,
       vx: 0, vy: 0, vz: 0,
-      yaw: Math.atan2(wx, wz),
+      yaw: 0,
       pitch: 0,
       hp: 100,
       alive: true,
       respawnT: 0,
+      checkpointIdx: 0,
       score: 0,
       kills: 0,
       deaths: 0,
@@ -3120,7 +3489,7 @@ LYOKO.show = function (room, box) {
       walkPhase: s * 1.5,
       stepAcc: 0,
       animSpd: 0,
-      prevYaw: Math.atan2(wx, wz),
+      prevYaw: 0,
       turnRate: 0,
       cooldown: 0,
       fireCd: 0,
@@ -3161,24 +3530,27 @@ LYOKO.show = function (room, box) {
       st.envRT = buildSectorEnvMap(renderer, sec);
       if (st.envRT) scene.environment = st.envRT.texture;
 
-      const cam = new T.PerspectiveCamera(62, (cv.clientWidth || 640) / Math.max(1, cv.clientHeight || 400), 0.2, 1200);
+      const cam = new T.PerspectiveCamera(62, (cv.clientWidth || 640) / Math.max(1, cv.clientHeight || 400), 0.2, 2600);
 
-      // 3-point sector lighting
+      // 3-point sector lighting with dynamic camera-following shadow frustum
       scene.add(new T.HemisphereLight(sec.hemiSky, sec.hemiGnd, 1.05));
       const sun = new T.DirectionalLight(sec.sunCol, 1.55);
-      sun.position.set(26, 46, 28);
+      sun.position.set(28, 54, LY_START_Z + 32);
+      sun.target.position.set(0, 0, LY_START_Z);
       sun.castShadow = true;
       sun.shadow.mapSize.width = isTouchDevice() ? 1024 : 2048;
       sun.shadow.mapSize.height = isTouchDevice() ? 1024 : 2048;
       sun.shadow.camera.near = 4;
-      sun.shadow.camera.far = 135;
-      sun.shadow.camera.left = -42;
-      sun.shadow.camera.right = 42;
-      sun.shadow.camera.top = 42;
-      sun.shadow.camera.bottom = -42;
+      sun.shadow.camera.far = 170;
+      sun.shadow.camera.left = -58;
+      sun.shadow.camera.right = 58;
+      sun.shadow.camera.top = 58;
+      sun.shadow.camera.bottom = -58;
       sun.shadow.bias = -0.0005;
       sun.shadow.normalBias = 0.025;
       scene.add(sun);
+      scene.add(sun.target);
+      st.sun = sun;
 
       const rimLight = new T.DirectionalLight(sec.rimCol, 0.72);
       rimLight.position.set(-24, 18, -28);
@@ -3223,12 +3595,16 @@ LYOKO.show = function (room, box) {
     }
   }
   if (!st.webgl) {
-    // Headless/no-WebGL deterministic fallback geometry & Co-op waves still run!
-    st.colliders = [{ minX: -13, maxX: 13, minY: -3.2, maxY: 0, minZ: -13, maxZ: 13, kind: "plat" }];
+    // Headless/no-WebGL deterministic fallback geometry & expedition monsters still run!
+    st.colliders = [
+      { minX: -120, maxX: 120, minY: -5.0, maxY: 0, minZ: -230, maxZ: 255, kind: "plat" },
+    ];
+    st.roadMap = [{ x1: 0, z1: 235, x2: 0, z2: -205, w: 10, holo: false }];
+    st.checkpoints = [{ idx: 0, name: "Scanner Sanctuary", x: 0, y: 0, z: 235, zTrig: 999, unlocked: true, pads: defaultPads }];
     st.jumpPads = [];
     st.pickups = [];
-    st.spawnPads = st.warriors.map((w, i) => ({ x: Math.cos(i) * 8, y: 0.1, z: Math.sin(i) * 8, yaw: 0 }));
-    if (st.mode === 1) spawnMonstersForWave(st, st.wave);
+    st.spawnPads = defaultPads;
+    spawnMonstersForWave(st, st.wave);
   }
 
   // Apply existing spectator / co-op snapshot if present
@@ -3399,7 +3775,7 @@ function wireControls(st) {
   if (st.spec) {
     cv.addEventListener("wheel", (e) => {
       e.preventDefault();
-      st.specDist = clamp(st.specDist + Math.sign(e.deltaY) * 2.2, 8, 72);
+      st.specDist = clamp(st.specDist + Math.sign(e.deltaY) * 3.5, 8, 190);
     }, { passive: false });
 
     const pts = new Map();
@@ -3421,7 +3797,7 @@ function wireControls(st) {
       } else if (pts.size === 2) {
         const a = [...pts.values()];
         const nd = Math.hypot(a[0].x - a[1].x, a[0].y - a[1].y);
-        if (pinchD) st.specDist = clamp(st.specDist * (pinchD / Math.max(10, nd)), 8, 72);
+        if (pinchD) st.specDist = clamp(st.specDist * (pinchD / Math.max(10, nd)), 8, 190);
         pinchD = nd;
       }
     });
@@ -3900,87 +4276,129 @@ function createMonsterHpBar(T) {
   return { grp, fill };
 }
 
-function resolveMonsterVisualSlug(st, mtype, monId, wave) {
-  // Deterministically showcase all user-supplied monster .glb models (blok, megatank, krab, creeper)
+const LY_EXPEDITION_MONS = [
+  // Stage 1: South Causeway Vanguard (Z = +184 .. +147)
+  { id: 1, type: 0, slug: "kankrelat", stage: 1, x: -3.8, y: 0.9, z: 184.0 },
+  { id: 2, type: 0, slug: "creeper",   stage: 1, x:  3.8, y: 0.9, z: 181.5 },
+  { id: 3, type: 1, slug: "blok",      stage: 1, x:  0.0, y: 0.9, z: 174.0 },
+  { id: 4, type: 0, slug: "kankrelat", stage: 1, x:  0.0, y: 1.8, z: 146.5 },
+
+  // Stage 2: Twin Crossroads & Mid-Valley Connector (Z = +104 .. +68)
+  { id: 5,  type: 1, slug: "krab",      stage: 2, x: -44.0, y: 4.0, z: 102.0 },
+  { id: 6,  type: 2, slug: "hornet",    stage: 2, x: -54.0, y: 6.2, z:  79.0 },
+  { id: 7,  type: 1, slug: "blok",      stage: 2, x: -56.0, y: 6.2, z:  71.0 },
+  { id: 8,  type: 2, slug: "hornet",    stage: 2, x:   0.0, y: 4.4, z:  77.0 },
+  { id: 9,  type: 0, slug: "creeper",   stage: 2, x:  44.0, y: 2.2, z: 102.0 },
+  { id: 10, type: 3, slug: "megatank",  stage: 2, x:  56.0, y: 2.6, z:  75.0 },
+  { id: 11, type: 2, slug: "hornet",    stage: 2, x:  51.0, y: 2.6, z:  68.0 },
+
+  // Stage 3: Central Grand Crossroad Nexus & Side Sanctuaries (Z = +28 .. +20)
+  { id: 12, type: 3, slug: "megatank",  stage: 3, x:   0.0, y: 4.2, z:  27.0 },
+  { id: 13, type: 1, slug: "krab",      stage: 3, x:  -7.5, y: 4.2, z:  21.5 },
+  { id: 14, type: 1, slug: "blok",      stage: 3, x:   7.5, y: 4.2, z:  21.5 },
+  { id: 15, type: 0, slug: "creeper",   stage: 3, x: -84.0, y: 5.8, z:  24.0 },
+  { id: 16, type: 0, slug: "kankrelat", stage: 3, x:  84.0, y: 5.8, z:  24.0 },
+
+  // Stage 4: Braided Northern Gauntlet (Z = -34 .. -82)
+  { id: 17, type: 1, slug: "krab",      stage: 4, x:   0.0, y: 5.6, z: -34.0 },
+  { id: 18, type: 1, slug: "blok",      stage: 4, x: -58.0, y: 6.6, z: -34.0 },
+  { id: 19, type: 2, slug: "hornet",    stage: 4, x:  58.0, y: 6.6, z: -34.0 },
+  { id: 20, type: 3, slug: "megatank",  stage: 4, x:   0.0, y: 6.8, z: -80.0 },
+  { id: 21, type: 2, slug: "hornet",    stage: 4, x: -50.0, y: 7.5, z: -82.0 },
+
+  // Stage 5: Way Tower Citadel Guardians (Must be defeated to unlock Way Tower!)
+  { id: 22, type: 1, slug: "krab",      stage: 5, x:   0.0, y:  8.2, z: -135.0, guard: true },
+  { id: 23, type: 3, slug: "megatank",  stage: 5, x:  -4.2, y:  9.6, z: -178.0, guard: true },
+  { id: 24, type: 3, slug: "megatank",  stage: 5, x:   4.2, y:  9.6, z: -178.0, guard: true },
+  { id: 25, type: 1, slug: "blok",      stage: 5, x:  -9.2, y: 10.0, z: -196.0, guard: true },
+  { id: 26, type: 1, slug: "krab",      stage: 5, x:   9.2, y: 10.0, z: -196.0, guard: true },
+  { id: 27, type: 2, slug: "hornet",    stage: 5, x:   0.0, y: 10.0, z: -213.0, guard: true },
+];
+
+function resolveMonsterVisualSlug(st, mtype, monId, wave, preferredSlug = null) {
   if (mtype === 0 && st.sector === 4) return "creeper";
+  if (preferredSlug) return preferredSlug;
   if (mtype === 1 && wave >= 2 && (monId % 2 === 1)) return "krab";
   return LY_MON_DEFS[mtype]?.slug || "kankrelat";
 }
 
+function attachMonsterVisual(st, mon) {
+  if (!st.scene || typeof window.THREE === "undefined") return;
+  const T = window.THREE;
+  const def = LY_MON_DEFS[mon.type] || LY_MON_DEFS[0];
+  const visTargetH = mon.visSlug === "krab" ? 2.15 : (mon.visSlug === "creeper" ? 1.35 : def.h);
+  const hpBar = createMonsterHpBar(T);
+  hpBar.grp.visible = false;
+  st.scene.add(hpBar.grp);
+  mon.hpBar = hpBar;
+
+  LYOKO.loadModel(mon.visSlug, { targetHeight: visTargetH }).then((res) => {
+    if (LYOKO.state !== st || !st.scene || !res.root || !mon.alive) return;
+    mon.model = res;
+    mon.mesh = res.root;
+    res.root.position.set(mon.x, mon.y, mon.z);
+    st.scene.add(res.root);
+    if (LYOKO.debugSkeletons && res.hasBones && !res.skelHelper) {
+      res.skelHelper = new T.SkeletonHelper(res.root);
+      st.scene.add(res.skelHelper);
+    }
+  });
+}
+
 function spawnMonstersForWave(st, wave) {
   for (const m of st.monsters) {
+    if (m.model?.skelHelper && st.scene) st.scene.remove(m.model.skelHelper);
     if (m.mesh && st.scene) st.scene.remove(m.mesh);
     if (m.hpBar && st.scene) st.scene.remove(m.hpBar.grp);
   }
   st.monsters = [];
-  if (st.mode !== 1) return;
 
-  const layouts = {
-    1: [0, 0, 0, 1],
-    2: [0, 0, 1, 1, 2],
-    3: [0, 0, 1, 1, 2, 2],
-    4: [1, 1, 2, 2, 3],
-    5: [0, 0, 1, 1, 2, 2, 3, 3],
-  };
-  const list = layouts[clamp(wave, 1, 5)] || layouts[1];
-  const rng = mulberry32(st.seed + wave * 997);
-
-  list.forEach((mtype, idx) => {
-    const def = LY_MON_DEFS[mtype];
-    const ang = (idx / list.length) * Math.PI * 2 + rng() * 0.4;
-    const dist = 20 + (idx % 2) * 5;
-    const mx = Math.cos(ang) * dist;
-    const mz = Math.sin(ang) * dist;
-    const monId = wave * 16 + idx;
-    const visSlug = resolveMonsterVisualSlug(st, mtype, monId, wave);
+  const rng = mulberry32(st.seed + 997);
+  LY_EXPEDITION_MONS.forEach((sp, idx) => {
+    const def = LY_MON_DEFS[sp.type] || LY_MON_DEFS[0];
+    const jitterX = (rng() - 0.5) * 1.4;
+    const jitterZ = (rng() - 0.5) * 1.4;
+    const mx = sp.x + jitterX;
+    const mz = sp.z + jitterZ;
+    const gY = groundHeightAt(st, mx, sp.y + 1.2, mz, 0.3);
+    const groundY = gY !== null ? gY : sp.y;
+    const visSlug = resolveMonsterVisualSlug(st, sp.type, sp.id, sp.stage, sp.slug);
     const visYOff = visSlug === "krab" ? 0.0 : (visSlug === "creeper" ? 0.0 : def.yOff);
-    const visTargetH = visSlug === "krab" ? 2.15 : (visSlug === "creeper" ? 1.35 : def.h);
 
     const mon = {
-      id: monId,
-      type: mtype,
+      id: sp.id,
+      type: sp.type,
+      stage: sp.stage,
+      isCitadelGuard: !!sp.guard,
       visSlug,
+      visYOff,
+      homeX: mx,
+      homeY: groundY,
+      homeZ: mz,
+      groundY,
       x: mx,
-      y: visYOff + 0.1,
-      baseY: visYOff,
+      y: groundY + visYOff + 0.05,
+      baseY: groundY + visYOff,
       z: mz,
       netX: null,
       netY: null,
       netZ: null,
+      aggroed: false,
       moving: false,
       attackT: 0,
       attackSeq: 0,
-      yaw: Math.atan2(-mx, -mz),
+      yaw: 0, // Facing South (+Z) down the road toward approaching Warriors!
       hp: def.hp,
       maxHp: def.hp,
       alive: true,
-      fireCd: 1.0 + (idx * 0.35),
+      fireCd: 0.9 + (idx % 5) * 0.32,
       hitFlashT: 0,
       mesh: null,
       model: null,
       hpBar: null,
     };
     st.monsters.push(mon);
-    if (st.scene && typeof window.THREE !== "undefined") {
-      const T = window.THREE;
-      const hpBar = createMonsterHpBar(T);
-      hpBar.grp.visible = false;
-      st.scene.add(hpBar.grp);
-      mon.hpBar = hpBar;
-
-      spawnVirtualizationBeam(st, mx, 0, mz, 0xff1e42, idx === 0);
-      LYOKO.loadModel(visSlug, { targetHeight: visTargetH }).then((res) => {
-        if (LYOKO.state !== st || !st.scene || !res.root || !mon.alive) return;
-        mon.model = res;
-        mon.mesh = res.root;
-        res.root.position.set(mon.x, mon.y, mon.z);
-        st.scene.add(res.root);
-        if (LYOKO.debugSkeletons && res.hasBones && !res.skelHelper) {
-          res.skelHelper = new T.SkeletonHelper(res.root);
-          st.scene.add(res.skelHelper);
-        }
-      });
-    }
+    attachMonsterVisual(st, mon);
   });
 }
 
@@ -3989,6 +4407,11 @@ function damageMonster(st, m, baseDmg, isCrit, bySeat) {
   const dmg = isCrit ? Math.round(baseDmg * 2.0) : baseDmg;
   m.hp = Math.max(0, m.hp - dmg);
   m.hitFlashT = 0.18;
+  m.aggroed = true;
+  // Alert nearby squadmates within 18m when attacked
+  for (const ally of st.monsters) {
+    if (ally.alive && Math.hypot(ally.x - m.x, ally.z - m.z) < 18.0) ally.aggroed = true;
+  }
   lyPlaySfx(isCrit ? "crit" : "mon_hit");
   spawnShockwaveRing(st, m.x, m.y + 0.7, m.z, isCrit ? 0xfacc15 : 0xff4769, isCrit ? 1.95 : 1.15, 0.22);
   spawnHitSparks(st, m.x, m.y + 0.75, m.z, isCrit ? 0xfacc15 : 0xff4769, isCrit ? 12 : 7);
@@ -4000,10 +4423,12 @@ function damageMonster(st, m, baseDmg, isCrit, bySeat) {
       w.score += (LY_MON_DEFS[m.type]?.pts || 25) + (isCrit ? 15 : 0);
       w.kills += 1;
       st.teamScore += 25;
+      if (st.mode === 1) st.towerPct = Math.min(100, st.towerPct + 2.5);
     }
   }
   if (m.hp === 0) {
     m.alive = false;
+    m.diedAt = st.elapsed;
     spawnVoxelBurst(st, m.x, m.y, m.z, 0xff1e42, 18, true);
     if (m.model?.skelHelper && st.scene) st.scene.remove(m.model.skelHelper);
     if (m.mesh && st.scene) st.scene.remove(m.mesh);
@@ -4082,10 +4507,18 @@ function stepLocalPlayer(st, dt) {
   if (!me.alive) {
     me.respawnT -= dt;
     if (me.respawnT <= 0) {
-      const pad = st.spawnPads[me.seat % Math.max(1, st.spawnPads.length)] || { x: 0, y: 0.2, z: 10, yaw: Math.PI };
+      let bestCp = st.checkpoints?.[0];
+      if (st.checkpoints) {
+        for (const cp of st.checkpoints) {
+          const canUse = st.mode === 1 ? cp.unlocked : (cp.idx <= (me.checkpointIdx || 0));
+          if (canUse && (!bestCp || cp.idx > bestCp.idx)) bestCp = cp;
+        }
+      }
+      const padList = bestCp?.pads?.length ? bestCp.pads : st.spawnPads;
+      const pad = padList[me.seat % Math.max(1, padList.length)] || { x: 0, y: 0.2, z: LY_START_Z, yaw: 0 };
       me.x = pad.x; me.y = pad.y + 0.5; me.z = pad.z;
       me.vx = 0; me.vy = 0; me.vz = 0;
-      me.yaw = pad.yaw || 0; me.hp = 100; me.alive = true;
+      me.yaw = pad.yaw ?? 0; me.hp = 100; me.alive = true;
       spawnVirtualizationBeam(st, me.x, pad.y, me.z, LY_CHARS[me.charId]?.color || 0x00e5ff);
     }
     me.flags = (me.alive ? FLAG_ALIVE : 0);
@@ -4131,11 +4564,12 @@ function stepLocalPlayer(st, dt) {
   const wasGrounded = me.grounded;
   const preLandVy = me.vy;
   const gY = groundHeightAt(st, me.x, me.y, me.z, 0.42);
-  if (gY !== null && me.y <= gY + 0.08 && me.vy <= 0.5) {
+  const snapTol = (wasGrounded && me.vy <= 0.2) ? 0.48 : 0.10;
+  if (gY !== null && me.y <= gY + snapTol && me.vy <= 0.5) {
     me.y = gY;
     me.vy = 0;
     me.grounded = true;
-    if (!wasGrounded && preLandVy < -3.8) {
+    if (!wasGrounded && preLandVy < -4.2) {
       lyPlaySfx("land");
       st.camLandDip = Math.min(0.24, -preLandVy * 0.017);
       spawnShockwaveRing(st, me.x, me.y + 0.04, me.z, LY_CHARS[me.charId]?.color || 0x00e5ff, 1.15, 0.22);
@@ -4153,13 +4587,32 @@ function stepLocalPlayer(st, dt) {
     }
   }
   if (typeof SFX !== "undefined" && SFX.lyokoSet) {
-    SFX.lyokoSet(curSpd / 12.0, me.vehicleT > 0, Math.hypot(me.x, me.z) < 5.0);
+    const nearTower = Math.hypot(me.x - LY_TOWER_POS.x, me.z - LY_TOWER_POS.z) < 8.0;
+    SFX.lyokoSet(curSpd / 12.0, me.vehicleT > 0, nearTower);
   }
 
-  // Jump pads (Mountain & ramps)
+  // Progressive Expedition Checkpoints
+  if (st.checkpoints) {
+    for (const cp of st.checkpoints) {
+      if (cp.idx > 0 && me.z <= cp.zTrig && Math.hypot(me.x - cp.x, me.z - cp.z) < 26.0) {
+        if (cp.idx > (me.checkpointIdx || 0)) me.checkpointIdx = cp.idx;
+        if (!cp.unlocked) {
+          cp.unlocked = true;
+          if (cp.ringMat) cp.ringMat.color.setHex(0x22c55e);
+          if (cp.archMat) { cp.archMat.color.setHex(0x22c55e); cp.archMat.emissive.setHex(0x22c55e); }
+          lyPlaySfx("tower");
+          spawnShockwaveRing(st, cp.x, cp.y + 0.15, cp.z, 0x22c55e, 7.2, 0.55);
+          st.bannerMsg = `CHECKPOINT REACHED — ${cp.name.toUpperCase()}`;
+          st.bannerTimer = 2.8;
+        }
+      }
+    }
+  }
+
+  // Jump pads (crossroads & cliff launches)
   for (const jp of st.jumpPads) {
-    if (Math.hypot(me.x - jp.x, me.z - jp.z) < jp.r && Math.abs(me.y - jp.y) < 1.2) {
-      me.vy = 14.5;
+    if (Math.hypot(me.x - jp.x, me.z - jp.z) < jp.r && Math.abs(me.y - jp.y) < 1.35) {
+      me.vy = jp.boostVy || 15.2;
       me.grounded = false;
       lyPlaySfx("pad");
       spawnShockwaveRing(st, jp.x, jp.y + 0.25, jp.z, 0x00e5ff, 2.6, 0.38);
@@ -4169,12 +4622,12 @@ function stepLocalPlayer(st, dt) {
   // Vehicle & Life Recharge Pickups
   for (const pk of st.pickups) {
     if (pk.cd > 0) { pk.cd = Math.max(0, pk.cd - dt); continue; }
-    if (Math.hypot(me.x - pk.x, me.z - pk.z) < 1.8 && Math.abs(me.y - pk.y) < 1.8) {
-      pk.cd = 14.0;
+    if (Math.hypot(me.x - pk.x, me.z - pk.z) < 1.95 && Math.abs(me.y - pk.y) < 1.95) {
+      pk.cd = pk.respawnSec || 14.0;
       if (pk.kind === 3) {
         me.hp = Math.min(100, me.hp + 40);
       } else {
-        me.vehicleT = 12.0;
+        me.vehicleT = 16.0;
         me.vehicleKind = pk.kind;
       }
       lyPlaySfx("pickup");
@@ -4317,7 +4770,7 @@ function stepProjectiles(st, dt) {
     }
 
     let hit = p.life <= 0;
-    if (!hit && !p.isMon && st.mode === 1) {
+    if (!hit && !p.isMon) {
       for (const m of st.monsters) {
         if (!m.alive) continue;
         const def = LY_MON_DEFS[m.type];
@@ -4356,105 +4809,181 @@ function stepProjectiles(st, dt) {
   }
 }
 
+function getZoneForZ(z) {
+  for (const zn of LY_ZONES) {
+    if (z >= zn.zMin) return zn;
+  }
+  return LY_ZONES[LY_ZONES.length - 1];
+}
+
 function stepCoopMonsters(st, dt) {
-  if (st.mode !== 1 || st.matchOver || st.deactivated) return;
-  let aliveCount = 0;
+  if (st.matchOver || st.deactivated) return;
+
+  // Track furthest expedition stage reached by any living Warrior (1..5)
+  let furthestStage = st.wave || 1;
+  for (const w of st.warriors) {
+    if (!w.alive) continue;
+    const zn = getZoneForZ(w.z);
+    if (zn.stage > furthestStage) furthestStage = zn.stage;
+    if (st.mode === 1 && st.checkpoints) {
+      for (const cp of st.checkpoints) {
+        if (!cp.unlocked && cp.idx > 0 && w.z <= cp.zTrig && Math.hypot(w.x - cp.x, w.z - cp.z) < 26.0) {
+          cp.unlocked = true;
+          if (cp.ringMat) cp.ringMat.color.setHex(0x22c55e);
+          if (cp.archMat) { cp.archMat.color.setHex(0x22c55e); cp.archMat.emissive.setHex(0x22c55e); }
+        }
+      }
+    }
+  }
+  if ((st.isHost || st.warriors.length <= 1) && furthestStage > st.wave) {
+    st.wave = furthestStage;
+    lyPlaySfx("wave");
+  }
+
+  let engagedGuards = 0;
   for (const m of st.monsters) {
     if (!m.alive) continue;
-    aliveCount++;
     if (m.attackT > 0) m.attackT = Math.max(0, m.attackT - dt);
-    const def = LY_MON_DEFS[m.type];
+    const def = LY_MON_DEFS[m.type] || LY_MON_DEFS[0];
     const prevMx = m.x, prevMz = m.z;
-    let tx = 0, tz = 0, tDist = Math.hypot(m.x, m.z);
+
+    let nearestW = null, bestWDist = 1e9;
     for (const w of st.warriors) {
       if (!w.alive) continue;
       const wd = Math.hypot(w.x - m.x, w.z - m.z);
-      if (wd < 16 && wd < tDist + 4) {
-        tx = w.x; tz = w.z; tDist = wd;
+      if (wd < bestWDist) { bestWDist = wd; nearestW = w; }
+    }
+
+    const aggroR = m.aggroed ? 68.0 : 44.0;
+    const homeDist = Math.hypot(m.x - (m.homeX ?? m.x), m.z - (m.homeZ ?? m.z));
+    if (nearestW && bestWDist < aggroR && homeDist < 62.0) {
+      m.aggroed = true;
+    } else if (bestWDist > 72.0 || homeDist > 68.0) {
+      m.aggroed = false;
+    }
+
+    let moveVx = 0, moveVz = 0;
+    if (m.aggroed && nearestW) {
+      if (m.isCitadelGuard) engagedGuards++;
+      const dx = nearestW.x - m.x, dz = nearestW.z - m.z;
+      const dist = Math.max(0.05, Math.hypot(dx, dz));
+      m.yaw = dampAngle(m.yaw, Math.atan2(dx, dz), 9, dt);
+      const prefDist = m.type === 3 ? 8.2 : (m.type === 1 ? 6.8 : 5.0);
+      if (dist > prefDist + 1.2) {
+        moveVx = (dx / dist) * def.spd;
+        moveVz = (dz / dist) * def.spd;
+      } else {
+        const strafe = Math.sin(st.elapsed * 1.45 + m.id * 1.9) * def.spd * 0.55;
+        moveVx = (-dz / dist) * strafe;
+        moveVz = (dx / dist) * strafe;
+      }
+    } else {
+      // Active road patrol loop around monster's assigned outpost / crossroad
+      const hx = m.homeX ?? m.x, hz = m.homeZ ?? m.z;
+      const px = hx + Math.cos(st.elapsed * 0.72 + m.id * 1.7) * 3.6;
+      const pz = hz + Math.sin(st.elapsed * 0.54 + m.id * 1.3) * 3.6;
+      const dx = px - m.x, dz = pz - m.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist > 0.35) {
+        moveVx = (dx / dist) * def.spd * 0.44;
+        moveVz = (dz / dist) * def.spd * 0.44;
+        m.yaw = dampAngle(m.yaw, Math.atan2(dx, dz), 5, dt);
       }
     }
-    const dx = tx - m.x, dz = tz - m.z;
-    const dist = Math.hypot(dx, dz);
-    m.yaw = dampAngle(m.yaw, Math.atan2(dx, dz), 9, dt);
-    if (dist > (m.type === 1 ? 6.5 : 4.2)) {
-      m.x += (dx / dist) * def.spd * dt;
-      m.z += (dz / dist) * def.spd * dt;
+
+    const candX = m.x + moveVx * dt;
+    const candZ = m.z + moveVz * dt;
+    const curGround = m.groundY ?? (m.homeY ?? 0);
+    if (m.type === 2) {
+      // Flying Hornet glides across chasms and bridges
+      m.x = candX;
+      m.z = candZ;
+      const gUnder = groundHeightAt(st, m.x, curGround + 4.5, m.z, 0.3);
+      m.groundY = damp(curGround, gUnder !== null ? gUnder : (m.homeY ?? 4.0), 3.5, dt);
+      m.y = m.groundY + def.yOff + Math.sin(st.elapsed * 3.2 + m.id) * 0.45;
+    } else {
+      // Ground monsters probe road/bridge surface ahead so they stay on roads & ramps
+      const gNext = groundHeightAt(st, candX, curGround + 1.15, candZ, 0.25);
+      if (gNext !== null && Math.abs(gNext - curGround) < 2.2) {
+        m.x = candX; m.z = candZ; m.groundY = gNext;
+      } else {
+        const gSlideX = groundHeightAt(st, candX, curGround + 1.15, m.z, 0.25);
+        const gSlideZ = groundHeightAt(st, m.x, curGround + 1.15, candZ, 0.25);
+        if (gSlideX !== null && Math.abs(gSlideX - curGround) < 2.2) {
+          m.x = candX; m.groundY = gSlideX;
+        } else if (gSlideZ !== null && Math.abs(gSlideZ - curGround) < 2.2) {
+          m.z = candZ; m.groundY = gSlideZ;
+        }
+      }
+      const yOff = m.visYOff ?? 0;
+      m.baseY = m.groundY + yOff;
+      m.y = m.baseY + (m.visSlug === "blok" ? Math.sin(st.elapsed * 2.4 + m.id) * 0.14 : 0);
     }
+
     // Smoothly reconcile guest/spectator monsters toward host 1 Hz RF sync target
-    if ((!st.isHost || st.spec) && m.netX !== null) {
+    if (st.mode === 1 && (!st.isHost || st.spec) && m.netX !== null) {
       m.x = damp(m.x, m.netX, 7, dt);
       m.z = damp(m.z, m.netZ, 7, dt);
+      if (m.netY !== null) m.y = damp(m.y, m.netY, 7, dt);
     }
-    if (m.type === 2) {
-      m.y = def.yOff + Math.sin(st.elapsed * 3.2 + m.id) * 0.45;
-    } else if (m.type === 1 && m.visSlug === "blok") {
-      m.y = m.baseY + Math.sin(st.elapsed * 2.4 + m.id) * 0.14;
-    }
-    m.moving = Math.hypot(m.x - prevMx, m.z - prevMz) > dt * 0.45;
-    if (Math.hypot(m.x, m.z) < 5.6 && (st.isHost || st.warriors.length === 1)) {
-      st.towerPct = Math.max(0, st.towerPct - dt * 1.4);
-    }
+    m.moving = Math.hypot(m.x - prevMx, m.z - prevMz) > dt * 0.40;
+
     m.fireCd -= dt;
     if (m.fireCd <= 0) {
       m.fireCd = def.rof;
-      let targetW = null, bestD = 22;
-      for (const w of st.warriors) {
-        if (!w.alive) continue;
-        const d = Math.hypot(w.x - m.x, w.z - m.z);
-        if (d < bestD) { bestD = d; targetW = w; }
-      }
-      if (targetW) {
+      if (nearestW && bestWDist < 34.0 && Math.abs(nearestW.y - (m.groundY ?? 0)) < 11.0) {
         m.attackT = 0.36;
         m.attackSeq = (m.attackSeq || 0) + 1;
-        lyPlaySfx("mon_fire");
-        const vx = targetW.x - m.x, vy = (targetW.y + 0.9) - (m.y + 0.45), vz = targetW.z - m.z;
+        const meRef = !st.spec ? st.warriors[st.meSeat] : null;
+        if (!meRef || Math.hypot(meRef.x - m.x, meRef.z - m.z) < 48.0) {
+          lyPlaySfx("mon_fire");
+        }
+        const muzY = m.y + (m.type === 2 ? 0.2 : 0.72);
+        const vx = nearestW.x - m.x, vy = (nearestW.y + 0.92) - muzY, vz = nearestW.z - m.z;
         const n = Math.max(0.1, Math.hypot(vx, vy, vz));
-        spawnMuzzleFlash(st, m.x + (vx / n) * 0.6, m.y + 0.45, m.z + (vz / n) * 0.6, 0xff1e42);
-        spawnProjectile(st, 254, 4, m.x, m.y + 0.45, m.z, (vx / n) * 18, (vy / n) * 18, (vz / n) * 18, def.dmg, 1.5, 0.55, true);
+        spawnMuzzleFlash(st, m.x + (vx / n) * 0.65, muzY, m.z + (vz / n) * 0.65, 0xff1e42);
+        spawnProjectile(st, 254, 4, m.x, muzY, m.z, (vx / n) * 21, (vy / n) * 21, (vz / n) * 21, def.dmg, 1.75, 0.55, true);
       }
     }
   }
 
-  if ((st.isHost || (st.spec === false && st.warriors.length === 1)) && aliveCount === 0 && !st.deactivated) {
-    if (st.wave < 5) {
-      st.waveClearTimer += dt;
-      if (st.waveClearTimer >= 2.2) {
-        st.waveClearTimer = 0;
-        st.wave += 1;
-        lyPlaySfx("wave");
-        spawnMonstersForWave(st, st.wave);
-      }
-    }
+  // Co-op X.A.N.A. sector corruption pressure (defeating road monsters restores stability!)
+  if (st.mode === 1 && (st.isHost || st.warriors.length <= 1) && !st.deactivated) {
+    const drainRate = 0.16 + (engagedGuards > 0 ? 0.38 : 0);
+    st.towerPct = Math.max(0, st.towerPct - dt * drainRate);
   }
 }
 
 function stepModeRules(st, dt) {
   if (st.matchOver) return;
+  if (st.bannerTimer > 0) st.bannerTimer = Math.max(0, st.bannerTimer - dt);
   const me = !st.spec ? st.warriors[st.meSeat] : null;
-  const aliveMons = st.monsters.filter((m) => m.alive).length;
+  const guardsAlive = st.monsters.filter((m) => m.alive && m.isCitadelGuard).length;
+  const tx = LY_TOWER_POS.x, ty = LY_TOWER_POS.y, tz = LY_TOWER_POS.z;
+  const distToTower = me ? Math.hypot(me.x - tx, me.z - tz) : 999;
+  const inTower = !!(me && me.alive && distToTower < 5.4 && Math.abs(me.y - ty) < 3.6);
 
-  if (st.mode === 0) { // PvP + Tower Control
-    if (me && me.alive && Math.hypot(me.x, me.z) < 4.9 && Math.abs(me.y) < 3.0) {
+  if (st.mode === 0) { // PvP Expedition + Way Tower Capture
+    if (inTower && guardsAlive === 0) {
       if (st.towerOwner !== me.seat) {
         st.towerOwner = me.seat;
         lyPlaySfx("tower");
-        spawnShockwaveRing(st, 0, 0.25, 0, LY_CHARS[me.charId]?.color || 0x00e5ff, 5.2, 0.55);
-        queueEv(st, { k: "tower_flip", a: 0, b: 0, c: 0, by: me.seat, tgt: 255, v1: 100, v2: 0 });
+        spawnShockwaveRing(st, tx, ty + 0.25, tz, LY_CHARS[me.charId]?.color || 0x00e5ff, 6.2, 0.55);
+        queueEv(st, { k: "tower_flip", a: tx, b: ty, c: tz, by: me.seat, tgt: 255, v1: 100, v2: 0 });
       }
       st.towerPct = 100;
     }
     if (st.towerOwner < st.warriors.length && st.warriors[st.towerOwner]) {
-      st.warriors[st.towerOwner].score += 3.0 * dt;
+      st.warriors[st.towerOwner].score += 3.5 * dt;
     }
     if (st.isHost) {
       const top = [...st.warriors].sort((a, b) => b.score - a.score)[0];
       if ((top && top.score >= PVP_TARGET_SCORE) || st.elapsed >= PVP_MAX_TIME_S) {
-        finishMatch(st, top ? top.name : "Draw", top && top.score >= PVP_TARGET_SCORE ? "Target score reached" : "Time limit reached");
+        finishMatch(st, top ? top.name : "Draw", top && top.score >= PVP_TARGET_SCORE ? "Way Tower conquered" : "Time limit reached");
       }
     }
-  } else { // Co-op: Way Tower Deactivation ("Code: Lyoko") & X.A.N.A. failure
-    const canDeactivate = !st.deactivated && ((st.wave >= 5 && aliveMons === 0) || (st.wave >= 4 && aliveMons <= 1));
-    const inTower = me && me.alive && Math.hypot(me.x, me.z) < 4.8 && Math.abs(me.y) < 3.0;
+  } else { // Co-op Expedition: Defeat X.A.N.A. along the road & Citadel Guardians -> CODE: LYOKO
+    const canDeactivate = !st.deactivated && guardsAlive === 0;
     if (st.dom.ltCode) st.dom.ltCode.hidden = !(canDeactivate && inTower);
     const holdingCode = inTower && (LYOKO.keys.has("f") || st.touchBtns.code);
     if (canDeactivate && holdingCode) {
@@ -4480,11 +5009,11 @@ function triggerCodeLyoko(st, bySeat) {
   st.deactivated = true;
   st.towerPct = 100;
   lyPlaySfx("code_lyoko");
-  spawnShockwaveRing(st, 0, 0.4, 0, 0xffffff, 24.0, 1.1);
+  spawnShockwaveRing(st, LY_TOWER_POS.x, LY_TOWER_POS.y + 0.4, LY_TOWER_POS.z, 0xffffff, 30.0, 1.2);
   st.dom.flash?.classList.add("on");
   setTimeout(() => st.dom.flash?.classList.remove("on"), 950);
   if (bySeat === st.meSeat) {
-    queueEv(st, { k: "tower_deact", a: 0, b: 0, c: 0, by: bySeat, tgt: 255, v1: st.wave, v2: 0 });
+    queueEv(st, { k: "tower_deact", a: LY_TOWER_POS.x, b: LY_TOWER_POS.y, c: LY_TOWER_POS.z, by: bySeat, tgt: 255, v1: st.wave, v2: 0 });
   }
   if (st.isHost) {
     setTimeout(() => {
@@ -4969,6 +5498,23 @@ function stepVisuals(st, dt) {
   }
 }
 
+function syncWorldEnvironmentToCamera(st, focusX, focusY, focusZ) {
+  if (st.skyDome?.mesh) {
+    st.skyDome.mesh.position.set(st.cam.position.x, 0, st.cam.position.z);
+  }
+  if (st.digitalSea?.uniforms?.uCamPos) {
+    st.digitalSea.uniforms.uCamPos.value.set(st.cam.position.x, st.cam.position.z);
+  }
+  if (st.sun) {
+    // Snap shadow camera target to 2m world texels to eliminate shadow shimmer while traversing 440m
+    const sx = Math.round(focusX * 0.5) * 2.0;
+    const sy = Math.round(focusY * 0.5) * 2.0;
+    const sz = Math.round(focusZ * 0.5) * 2.0;
+    st.sun.target.position.set(sx, sy, sz);
+    st.sun.position.set(sx + 28, sy + 54, sz + 32);
+  }
+}
+
 function updateCamera(st, dt = 0.016) {
   if (!st.cam) return;
   if (st.camShake > 0) st.camShake = Math.max(0, st.camShake - dt * 1.4);
@@ -4978,17 +5524,29 @@ function updateCamera(st, dt = 0.016) {
     st.cam.up.set(0, 1, 0);
     if (st.specFollow >= 0 && st.warriors[st.specFollow]) {
       const tgt = st.warriors[st.specFollow];
-      const backX = Math.sin(st.specYaw) * Math.cos(st.specPitch) * Math.min(12, st.specDist * 0.45);
-      const backY = Math.sin(st.specPitch) * Math.min(10, st.specDist * 0.4) + 2.2;
-      const backZ = Math.cos(st.specYaw) * Math.cos(st.specPitch) * Math.min(12, st.specDist * 0.45);
+      const backX = Math.sin(st.specYaw) * Math.cos(st.specPitch) * Math.min(14, st.specDist * 0.45);
+      const backY = Math.sin(st.specPitch) * Math.min(12, st.specDist * 0.4) + 2.2;
+      const backZ = Math.cos(st.specYaw) * Math.cos(st.specPitch) * Math.min(14, st.specDist * 0.45);
       st.cam.position.set(tgt.x + backX, tgt.y + backY, tgt.z + backZ);
       st.cam.lookAt(tgt.x, tgt.y + 1.2, tgt.z);
+      syncWorldEnvironmentToCamera(st, tgt.x, tgt.y, tgt.z);
     } else {
+      // Smoothly track living team centroid in Free Orbit Spectator mode
+      let ax = 0, ay = 0, az = 0, cnt = 0;
+      for (const w of st.warriors) {
+        if (w.alive) { ax += w.x; ay += w.y; az += w.z; cnt++; }
+      }
+      if (cnt > 0) {
+        st.specTarget.x = damp(st.specTarget.x, ax / cnt, 4, dt);
+        st.specTarget.y = damp(st.specTarget.y, ay / cnt + 1.8, 4, dt);
+        st.specTarget.z = damp(st.specTarget.z, az / cnt, 4, dt);
+      }
       const cx = Math.sin(st.specYaw) * Math.cos(st.specPitch) * st.specDist;
       const cy = Math.sin(st.specPitch) * st.specDist + st.specTarget.y;
       const cz = Math.cos(st.specYaw) * Math.cos(st.specPitch) * st.specDist;
       st.cam.position.set(st.specTarget.x + cx, cy, st.specTarget.z + cz);
       st.cam.lookAt(st.specTarget.x, st.specTarget.y, st.specTarget.z);
+      syncWorldEnvironmentToCamera(st, st.specTarget.x, st.specTarget.y, st.specTarget.z);
     }
     return;
   }
@@ -5034,9 +5592,10 @@ function updateCamera(st, dt = 0.016) {
 
   st.cam.position.set(st.camPos.x + shakeX, st.camPos.y + shakeY, st.camPos.z);
   st.cam.lookAt(pivot.x + fx * 12, pivot.y + Math.sin(me.pitch) * 12, pivot.z + fz * 12);
+  syncWorldEnvironmentToCamera(st, me.x, me.y, me.z);
 }
 
-// ------------------------------------------------------------------ HUD, Radar & 2D Fallback
+// ------------------------------------------------------------------ HUD, Player-Centered Road Radar & 2D Fallback
 function updateHud(st) {
   const focusW = st.spec
     ? (st.warriors[Math.max(0, st.specFollow)] || st.warriors[0])
@@ -5060,32 +5619,56 @@ function updateHud(st) {
     }
   }
 
+  const guardsAlive = st.monsters.filter((m) => m.alive && m.isCitadelGuard).length;
+  const aliveM = st.monsters.filter((m) => m.alive).length;
+  const distTower = focusW ? Math.round(Math.hypot(focusW.x - LY_TOWER_POS.x, focusW.z - LY_TOWER_POS.z)) : 440;
+  const zoneName = focusW ? getZoneForZ(focusW.z).name : "Sector";
+
   if (st.mode === 1) {
-    const aliveM = st.monsters.filter((m) => m.alive).length;
-    st.dom.topPill.innerHTML = `<span class="t-red">WAVE ${st.wave}/5</span> · ${aliveM} X.A.N.A. · Tower ${Math.round(st.towerPct)}%`;
+    st.dom.topPill.innerHTML = `<span class="t-red">${esc(zoneName)}</span> · Tower ${distTower}m · ${aliveM} X.A.N.A. · ${Math.round(st.towerPct)}%`;
     st.dom.twrFill.style.width = `${clamp(st.towerPct, 0, 100)}%`;
-    const canDeact = (st.wave >= 5 && aliveM === 0) || (st.wave >= 4 && aliveM <= 1);
-    const showCode = !st.spec && focusW?.alive && Math.hypot(focusW.x, focusW.z) < 5.0 && canDeact;
+    const canDeact = !st.deactivated && guardsAlive === 0;
+    const showCode = !st.spec && focusW?.alive && distTower < 5.5 && canDeact;
     st.dom.codeBar.hidden = !showCode && st.towerHold <= 0;
     const pct = Math.round((st.towerHold / 3.0) * 100);
     st.dom.codePct.textContent = `${pct}%`;
     st.dom.codeFill.style.width = `${pct}%`;
-    if (canDeact && !st.deactivated) {
-      st.dom.banner.textContent = "WAY TOWER VULNERABLE — HOLD [F] FOR CODE: LYOKO";
+
+    if (focusW && !focusW.alive) {
+      st.dom.banner.textContent = `DEVIRTUALIZED — RESPAWNING AT CHECKPOINT (${Math.ceil(focusW.respawnT)}s)`;
       st.dom.banner.hidden = false;
-    } else if (focusW && !focusW.alive) {
-      st.dom.banner.textContent = `DEVIRTUALIZED — RESPAWNING (${Math.ceil(focusW.respawnT)}s)`;
+    } else if (canDeact && !st.deactivated && distTower < 45) {
+      st.dom.banner.textContent = "WAY TOWER UNLOCKED — ENTER TOWER & HOLD [F] FOR CODE: LYOKO";
+      st.dom.banner.hidden = false;
+    } else if (!canDeact && distTower < 38) {
+      st.dom.banner.textContent = `DEFEAT ${guardsAlive} CITADEL GUARDIAN${guardsAlive > 1 ? "S" : ""} TO UNLOCK WAY TOWER`;
+      st.dom.banner.hidden = false;
+    } else if (st.bannerTimer > 0 && st.bannerMsg) {
+      st.dom.banner.textContent = st.bannerMsg;
+      st.dom.banner.hidden = false;
+    } else if (st.elapsed < 5.5) {
+      st.dom.banner.textContent = "ADVANCE NORTH ALONG THE CROSSROADS — DEFEAT X.A.N.A. & REACH THE WAY TOWER";
       st.dom.banner.hidden = false;
     } else {
       st.dom.banner.hidden = true;
     }
   } else {
     const left = Math.max(0, Math.ceil(PVP_MAX_TIME_S - st.elapsed));
-    const ow = st.towerOwner < st.warriors.length ? st.warriors[st.towerOwner].name : "Neutral";
-    st.dom.topPill.innerHTML = `<span class="t-cyan">${esc(ow)}</span> · ${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`;
+    const ow = st.towerOwner < st.warriors.length ? st.warriors[st.towerOwner].name : (guardsAlive > 0 ? "Guarded" : "Unlocked");
+    st.dom.topPill.innerHTML = `<span class="t-cyan">${esc(ow)}</span> · ${esc(zoneName)} (${distTower}m) · ${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`;
     st.dom.twrFill.style.width = st.towerOwner < 4 ? "100%" : "0%";
-    st.dom.banner.hidden = !focusW || focusW.alive;
-    if (focusW && !focusW.alive) st.dom.banner.textContent = `DEVIRTUALIZED (${Math.ceil(focusW.respawnT)}s)`;
+    if (focusW && !focusW.alive) {
+      st.dom.banner.textContent = `DEVIRTUALIZED — RESPAWNING (${Math.ceil(focusW.respawnT)}s)`;
+      st.dom.banner.hidden = false;
+    } else if (guardsAlive > 0 && distTower < 34) {
+      st.dom.banner.textContent = `DEFEAT ${guardsAlive} CITADEL GUARDIAN${guardsAlive > 1 ? "S" : ""} TO CLAIM WAY TOWER`;
+      st.dom.banner.hidden = false;
+    } else if (st.bannerTimer > 0 && st.bannerMsg) {
+      st.dom.banner.textContent = st.bannerMsg;
+      st.dom.banner.hidden = false;
+    } else {
+      st.dom.banner.hidden = true;
+    }
   }
 
   const sorted = [...st.warriors].sort((a, b) => b.score - a.score);
@@ -5104,14 +5687,45 @@ function drawRadar(st) {
   const cv = st.dom.radar;
   if (!cv) return;
   const c = cv.getContext("2d");
-  const w = cv.width, h = cv.height, cx = w / 2, cy = h / 2, r = w * 0.46;
+  const w = cv.width, h = cv.height, cx = w / 2, cy = h / 2, r = w * 0.45;
   c.clearRect(0, 0, w, h);
 
-  // Supercomputer radar grid & sweep line
-  c.strokeStyle = "rgba(0,229,255,0.22)";
+  const focusW = st.spec
+    ? (st.warriors[Math.max(0, st.specFollow)] || st.warriors[0])
+    : st.warriors[st.meSeat];
+  const refX = focusW ? focusW.x : 0;
+  const refZ = focusW ? focusW.z : LY_START_Z;
+  const radarRange = 135.0;
+  const scale = r / radarRange;
+
+  // Clip road network & local blips inside circular Supercomputer radar lens
+  c.save();
+  c.beginPath();
+  c.arc(cx, cy, r, 0, Math.PI * 2);
+  if (c.clip) c.clip();
+
+  c.fillStyle = "rgba(3, 12, 26, 0.55)";
+  c.fillRect(0, 0, w, h);
+
+  // Render actual 3D road & holographic crossroad network relative to player
+  if (st.roadMap) {
+    c.lineCap = "round";
+    for (const seg of st.roadMap) {
+      const x1 = cx + (seg.x1 - refX) * scale, y1 = cy + (seg.z1 - refZ) * scale;
+      const x2 = cx + (seg.x2 - refX) * scale, y2 = cy + (seg.z2 - refZ) * scale;
+      c.strokeStyle = seg.holo ? "rgba(0, 229, 255, 0.48)" : "rgba(148, 197, 235, 0.36)";
+      c.lineWidth = Math.max(2.0, seg.w * scale * 0.85);
+      c.beginPath();
+      c.moveTo(x1, y1);
+      c.lineTo(x2, y2);
+      c.stroke();
+    }
+  }
+
+  // Supercomputer radar range rings & crosshairs
+  c.strokeStyle = "rgba(0,229,255,0.20)";
   c.lineWidth = 1;
   c.beginPath(); c.arc(cx, cy, r * 0.5, 0, Math.PI * 2); c.stroke();
-  c.beginPath(); c.arc(cx, cy, r, 0, Math.PI * 2); c.stroke();
   c.beginPath(); c.moveTo(cx - r, cy); c.lineTo(cx + r, cy); c.stroke();
   c.beginPath(); c.moveTo(cx, cy - r); c.lineTo(cx, cy + r); c.stroke();
 
@@ -5120,58 +5734,96 @@ function drawRadar(st) {
   c.translate(cx, cy);
   c.rotate(sweepA);
   const sGrd = c.createLinearGradient(0, 0, r, 0);
-  sGrd.addColorStop(0, "rgba(0,229,255,0.35)");
+  sGrd.addColorStop(0, "rgba(0,229,255,0.32)");
   sGrd.addColorStop(1, "rgba(0,229,255,0.0)");
   c.strokeStyle = sGrd;
   c.lineWidth = 2;
   c.beginPath(); c.moveTo(0, 0); c.lineTo(r, 0); c.stroke();
   c.restore();
 
-  // Way Tower dot
-  c.fillStyle = st.deactivated ? "#ffffff" : (st.mode === 1 ? "#ff2a4b" : "#00e5ff");
-  c.beginPath(); c.arc(cx, cy, 4.2, 0, Math.PI * 2); c.fill();
+  // Checkpoints
+  if (st.checkpoints) {
+    for (const cp of st.checkpoints) {
+      if (cp.idx === 0) continue;
+      const px = cx + (cp.x - refX) * scale, pz = cy + (cp.z - refZ) * scale;
+      c.strokeStyle = cp.unlocked ? "#22c55e" : "#f59e0b";
+      c.lineWidth = 1.4;
+      c.beginPath(); c.arc(px, pz, 3.6, 0, Math.PI * 2); c.stroke();
+    }
+  }
 
-  const scale = r / 38;
+  // Monsters
   for (const m of st.monsters) {
     if (!m.alive) continue;
-    c.fillStyle = "#ff4769";
-    c.fillRect(cx + m.x * scale - 2.2, cy + m.z * scale - 2.2, 4.4, 4.4);
+    const mx = cx + (m.x - refX) * scale, mz = cy + (m.z - refZ) * scale;
+    c.fillStyle = m.isCitadelGuard ? "#facc15" : "#ff4769";
+    c.fillRect(mx - 2.1, mz - 2.1, 4.2, 4.2);
   }
+
+  // Warriors
   for (const wr of st.warriors) {
     if (!wr.alive) continue;
-    const wx = cx + wr.x * scale, wz = cy + wr.z * scale;
+    const wx = cx + (wr.x - refX) * scale, wz = cy + (wr.z - refZ) * scale;
     c.fillStyle = LY_CHARS[wr.charId]?.hex || "#fff";
     c.beginPath();
-    c.arc(wx, wz, wr.seat === st.meSeat ? 4.2 : 3.2, 0, Math.PI * 2);
+    c.arc(wx, wz, wr === focusW ? 4.2 : 3.3, 0, Math.PI * 2);
     c.fill();
-    if (wr.seat === st.meSeat) {
+    if (wr === focusW) {
       c.strokeStyle = "#ffffff";
-      c.lineWidth = 1.3;
+      c.lineWidth = 1.4;
       c.beginPath();
       c.moveTo(wx, wz);
-      c.lineTo(wx - Math.sin(wr.yaw) * 8, wz - Math.cos(wr.yaw) * 8);
+      c.lineTo(wx - Math.sin(wr.yaw) * 8.5, wz - Math.cos(wr.yaw) * 8.5);
       c.stroke();
     }
   }
+  c.restore();
+
+  // Outer radar bezel
+  c.strokeStyle = "rgba(0,229,255,0.42)";
+  c.lineWidth = 1.4;
+  c.beginPath(); c.arc(cx, cy, r, 0, Math.PI * 2); c.stroke();
+
+  // Way Tower beacon (exact position when inside 135m, or clamped to radar rim as directional compass!)
+  const tdx = (LY_TOWER_POS.x - refX) * scale;
+  const tdz = (LY_TOWER_POS.z - refZ) * scale;
+  const td = Math.hypot(tdx, tdz);
+  const bx = td > r - 3 ? cx + (tdx / td) * (r - 2.5) : cx + tdx;
+  const bz = td > r - 3 ? cy + (tdz / td) * (r - 2.5) : cy + tdz;
+  c.fillStyle = st.deactivated ? "#ffffff" : (st.mode === 1 ? "#ff2a4b" : "#00e5ff");
+  c.beginPath(); c.arc(bx, bz, 4.5, 0, Math.PI * 2); c.fill();
+  c.strokeStyle = "#ffffff";
+  c.lineWidth = 1.2;
+  c.stroke();
 }
 
 function draw2DFallback(st) {
   const c = st.cv.getContext("2d");
   if (!c) return;
-  const w = st.cv.width, h = st.cv.height, cx = w / 2, cy = h / 2, sc = Math.min(w, h) / 76;
+  const w = st.cv.width, h = st.cv.height, cx = w / 2, cy = h / 2, sc = Math.min(w, h) / 520;
   c.fillStyle = "#040a18";
   c.fillRect(0, 0, w, h);
-  c.strokeStyle = "#00e5ff";
-  c.beginPath(); c.arc(cx, cy, 13 * sc, 0, Math.PI * 2); c.stroke();
+  c.strokeStyle = "rgba(0,229,255,0.4)";
+  c.lineWidth = 3;
+  if (st.roadMap) {
+    for (const seg of st.roadMap) {
+      c.beginPath();
+      c.moveTo(cx + seg.x1 * sc, cy + (seg.z1 - 15) * sc);
+      c.lineTo(cx + seg.x2 * sc, cy + (seg.z2 - 15) * sc);
+      c.stroke();
+    }
+  }
+  c.fillStyle = "#ff2a4b";
+  c.beginPath(); c.arc(cx + LY_TOWER_POS.x * sc, cy + (LY_TOWER_POS.z - 15) * sc, 7, 0, Math.PI * 2); c.fill();
   for (const wr of st.warriors) {
     if (!wr.alive) continue;
     c.fillStyle = LY_CHARS[wr.charId]?.hex || "#fff";
-    c.beginPath(); c.arc(cx + wr.x * sc, cy + wr.z * sc, 8, 0, Math.PI * 2); c.fill();
+    c.beginPath(); c.arc(cx + wr.x * sc, cy + (wr.z - 15) * sc, 6, 0, Math.PI * 2); c.fill();
   }
   for (const m of st.monsters) {
     if (!m.alive) continue;
     c.fillStyle = "#ff2a4b";
-    c.fillRect(cx + m.x * sc - 6, cy + m.z * sc - 6, 12, 12);
+    c.fillRect(cx + m.x * sc - 4, cy + (m.z - 15) * sc - 4, 8, 8);
   }
 }
 
@@ -5192,13 +5844,30 @@ function postLocalState(st, finish = null) {
     ev: st.outEvents.splice(0, 6),
   };
   if (st.isHost && st.mode === 1) {
+    // Prioritize engaged, damaged, recently defeated, and nearest monsters within the 10-slot RF sync packet
+    const ranked = [...st.monsters].sort((a, b) => {
+      const aRecentDead = (!a.alive && (st.elapsed - (a.diedAt || -99)) < 3.5) ? 1 : 0;
+      const bRecentDead = (!b.alive && (st.elapsed - (b.diedAt || -99)) < 3.5) ? 1 : 0;
+      if (aRecentDead !== bRecentDead) return bRecentDead - aRecentDead;
+      if (a.alive !== b.alive) return a.alive ? -1 : 1;
+      const aPri = (a.aggroed ? 120 : 0) + (a.hp < a.maxHp ? 80 : 0) + (a.isCitadelGuard ? 30 : 0);
+      const bPri = (b.aggroed ? 120 : 0) + (b.hp < b.maxHp ? 80 : 0) + (b.isCitadelGuard ? 30 : 0);
+      if (aPri !== bPri) return bPri - aPri;
+      let da = 1e9, db = 1e9;
+      for (const w of st.warriors) {
+        if (!w.alive) continue;
+        da = Math.min(da, Math.hypot(w.x - a.x, w.z - a.z));
+        db = Math.min(db, Math.hypot(w.x - b.x, w.z - b.z));
+      }
+      return da - db;
+    });
     payload.mon = {
       wave: st.wave,
       tower_pct: Math.round(st.towerPct),
       flags: st.deactivated ? 1 : 0,
       team_score: Math.round(st.teamScore),
       t: Math.round(st.elapsed * 1000),
-      mons: st.monsters.slice(0, 10).map((m) => ({
+      mons: ranked.slice(0, 10).map((m) => ({
         id: m.id & 255, type: m.type,
         x: +m.x.toFixed(2), y: +m.y.toFixed(2), z: +m.z.toFixed(2),
         hp: m.alive ? Math.round(m.hp) : 0,
@@ -5260,7 +5929,7 @@ LYOKO.onEvent = function (ev, data) {
         }
         const att = st.warriors[e.by];
         if (att) { att.score += 15; att.kills += 1; }
-      } else if (e.k === "mon_hit" && st.mode === 1) {
+      } else if (e.k === "mon_hit") {
         const mon = st.monsters.find((m) => (m.id & 255) === e.tgt);
         if (mon && e.by !== st.meSeat) damageMonster(st, mon, e.v1, !!e.v2, e.by);
       } else if (e.k === "tower_flip" && st.mode === 0) {
@@ -5287,22 +5956,41 @@ LYOKO.applyMonSync = function (ms) {
   const st = LYOKO.state;
   if (!st || st.mode !== 1 || !ms || (st.isHost && !st.spec)) return;
   if (ms.wave !== undefined && ms.wave !== st.wave) {
+    if (ms.wave > st.wave) lyPlaySfx("wave");
     st.wave = ms.wave;
-    lyPlaySfx("wave");
-    spawnMonstersForWave(st, st.wave);
   }
   if (ms.tower_pct !== undefined) st.towerPct = ms.tower_pct;
   if (ms.team_score !== undefined) st.teamScore = ms.team_score;
   if ((ms.flags & 1) && !st.deactivated) triggerCodeLyoko(st, 0);
-  const byId = new Map((ms.mons || []).map((m) => [m.id, m]));
-  for (const m of st.monsters) {
-    const src = byId.get(m.id & 255);
-    if (!src) continue;
+  const existingById = new Map(st.monsters.map((m) => [m.id & 255, m]));
+  for (const src of (ms.mons || [])) {
+    let m = existingById.get(src.id & 255);
+    if (!m && src.hp > 0) {
+      const def = LY_MON_DEFS[src.type] || LY_MON_DEFS[0];
+      const visSlug = resolveMonsterVisualSlug(st, src.type, src.id, st.wave);
+      const visYOff = visSlug === "krab" ? 0.0 : (visSlug === "creeper" ? 0.0 : def.yOff);
+      m = {
+        id: src.id, type: src.type, stage: st.wave, isCitadelGuard: src.z < -125,
+        visSlug, visYOff,
+        homeX: src.x, homeY: src.y - visYOff, homeZ: src.z, groundY: src.y - visYOff,
+        x: src.x, y: src.y, baseY: src.y, z: src.z,
+        netX: src.x, netY: src.y, netZ: src.z,
+        aggroed: false, moving: false, attackT: 0, attackSeq: 0, yaw: 0,
+        hp: src.hp, maxHp: Math.max(def.hp, src.hp), alive: true, fireCd: 1.2, hitFlashT: 0,
+        mesh: null, model: null, hpBar: null,
+      };
+      st.monsters.push(m);
+      existingById.set(src.id & 255, m);
+      attachMonsterVisual(st, m);
+      continue;
+    }
+    if (!m) continue;
     m.netX = src.x;
     m.netY = src.y;
     m.netZ = src.z;
     if (Math.hypot(src.x - m.x, src.z - m.z) > 10.0) {
       m.x = src.x; m.y = src.y; m.z = src.z;
+      m.groundY = src.y - (m.visYOff ?? 0);
     }
     m.hp = src.hp;
     if (m.hp <= 0 && m.alive) {
