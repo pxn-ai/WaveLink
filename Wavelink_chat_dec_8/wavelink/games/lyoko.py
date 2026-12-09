@@ -1,0 +1,320 @@
+"""Binary air-packet codecs and constants for Code Lyoko 3D over RF datagrams.
+
+Mirrors the compact binary framing and x4 event-repetition reliability of
+``wavelink.games.race`` while supporting 3D coordinates, full-rotation look
+angles, 5 Lyoko Warriors, PvP Tower Control, and Co-op X.A.N.A. wave sync.
+"""
+
+from __future__ import annotations
+
+import struct
+
+KIND_STATE = 0x20
+KIND_MON_SYNC = 0x21
+
+MODES = ("PvP + Tower Control", "X.A.N.A. Co-op")
+MODE_PVP = 0
+MODE_COOP = 1
+
+SECTORS = ("Forest", "Desert", "Ice", "Mountain", "Sector 5")
+SECTOR_RANDOM = 255
+CHARS = ("Odd", "Aelita", "Yumi", "Ulrich", "William")
+MONSTERS = ("Kankrelat", "Blok", "Hornet", "Megatank")
+
+REPEATS = 4            # send each recent event across this many consecutive packets
+MAX_EVENTS = 6         # maximum event records carried by a single state packet
+MAX_MONS = 10          # maximum monster records carried by a 1 Hz co-op sync packet
+
+FIELDS = (
+    "x", "y", "z",
+    "vx", "vy", "vz",
+    "yaw", "pitch",
+    "hp", "char_id", "flags",
+    "score", "kills", "deaths",
+)
+
+EV_NAMES = {
+    1: "fire",         # a,b,c = dir/target scaled, v1 = weapon/proj kind
+    2: "hit",          # by = attacker, tgt = victim, v1 = dmg, v2 = crit/flags
+    3: "devirt",       # by = killer seat (254 = monster/sea), tgt = victim, a,b,c = xyz
+    4: "ability",      # by = seat, v1 = char_id, v2 = phase
+    5: "pickup",       # by = seat, v1 = pad_idx, v2 = pickup kind (0..3)
+    6: "tower_flip",   # by = owner seat (255 = neutral), v1 = tower pct
+    7: "mon_hit",      # by = seat, tgt = mon_id, v1 = dmg, v2 = crit_eye
+    8: "tower_deact",  # by = seat, v1 = wave
+    9: "player_hurt",  # by = mon_id, tgt = victim seat, v1 = dmg
+}
+EV_CODES = {name: code for code, name in EV_NAMES.items()}
+
+# Header layout (34 bytes):
+#   kind (B), room (3s), seat (B), seq (H), t_ms (i),
+#   char_id (B), hp (B), flags (B),
+#   x (h), y (h), z (h), vx (h), vy (h), vz (h),
+#   yaw (H), pitch (b), score (H), kills (B), deaths (B), nev (B)
+HEAD = struct.Struct(">B3sBHiBBBhhhhhhHbHBBB")
+assert HEAD.size == 34
+
+# Compact reliable-by-repetition event record (12 bytes):
+#   seq (B), kind (B), a (h), b (h), c (h), by (B), tgt (B), v1 (B), v2 (B)
+EVENT = struct.Struct(">BBhhhBBBB")
+assert EVENT.size == 12
+
+# Optional 5-byte RTT / latency probe marker trailing a state packet
+LAT = struct.Struct(">Bi")
+LAT_MARK = 0xA8
+
+# Co-op X.A.N.A. monster reconciliation header (14 bytes) + 9-byte monster records
+#   kind (B=0x21), room (3s), wave (B), tower_pct (B), flags (B), n_mons (B), team_score (H), t_ms (i)
+MON_HEAD = struct.Struct(">B3sBBBBHi")
+assert MON_HEAD.size == 14
+
+# Monster record (9 bytes):
+#   mon_id (B), mtype (B), x (h), y (h), z (h), hp (B)
+MON_REC = struct.Struct(">BBhhhB")
+assert MON_REC.size == 9
+
+_TWO_PI = 6.283185307179586
+_HALF_PI = 1.5707963267948966
+
+
+def _i16(v: float, scale: float = 100.0) -> int:
+    return max(-32767, min(32767, round(float(v) * scale)))
+
+
+def _u8(v: int) -> int:
+    return max(0, min(255, int(v)))
+
+
+def _u16(v: int) -> int:
+    return max(0, min(65535, int(v)))
+
+
+def resolve_sector(opt_sector: int, seed: int) -> int:
+    """Resolve user-selected sector (or ``255`` Random) into ``0..4`` from ``seed``."""
+    try:
+        s = int(opt_sector)
+    except (TypeError, ValueError):
+        return int(seed) % len(SECTORS)
+    if 0 <= s < len(SECTORS):
+        return s
+    return abs(int(seed)) % len(SECTORS)
+
+
+def pack_state(
+    room3: bytes,
+    seat: int,
+    seq: int,
+    t_ms: int,
+    st: dict,
+    events=(),
+    ping_ms=None,
+) -> bytes:
+    """Pack a 34-byte player state header plus up to ``MAX_EVENTS`` events and optional ping."""
+    yaw_rad = float(st.get("yaw", 0.0)) % _TWO_PI
+    yaw_u16 = round((yaw_rad / _TWO_PI) * 65535.0) & 0xFFFF
+    pitch_rad = max(-_HALF_PI, min(_HALF_PI, float(st.get("pitch", 0.0))))
+    pitch_i8 = max(-127, min(127, round((pitch_rad / _HALF_PI) * 127.0)))
+
+    evs = tuple(events)[:MAX_EVENTS]
+    char_id = max(0, min(len(CHARS) - 1, int(st.get("char_id", 0))))
+    hp = max(0, min(100, int(st.get("hp", 100))))
+    flags = _u8(st.get("flags", 1))
+    score = _u16(st.get("score", 0))
+    kills = _u8(st.get("kills", 0))
+    deaths = _u8(st.get("deaths", 0))
+
+    head = HEAD.pack(
+        KIND_STATE,
+        room3[:3].ljust(3, b"\x00"),
+        seat & 3,
+        seq & 0xFFFF,
+        int(t_ms),
+        char_id,
+        hp,
+        flags,
+        _i16(st.get("x", 0.0)),
+        _i16(st.get("y", 0.0)),
+        _i16(st.get("z", 0.0)),
+        _i16(st.get("vx", 0.0)),
+        _i16(st.get("vy", 0.0)),
+        _i16(st.get("vz", 0.0)),
+        yaw_u16,
+        pitch_i8,
+        score,
+        kills,
+        deaths,
+        len(evs),
+    )
+    parts = [head]
+    for e in evs:
+        parts.append(EVENT.pack(
+            _u8(e.get("seq", 0)),
+            _u8(EV_CODES.get(e.get("k"), 0)),
+            _i16(e.get("a", 0.0)),
+            _i16(e.get("b", 0.0)),
+            _i16(e.get("c", 0.0)),
+            _u8(e.get("by", seat)),
+            _u8(e.get("tgt", 255)),
+            _u8(e.get("v1", 0)),
+            _u8(e.get("v2", 0)),
+        ))
+    if ping_ms is not None:
+        parts.append(LAT.pack(LAT_MARK, int(ping_ms)))
+    return b"".join(parts)
+
+
+def unpack_state(data: bytes):
+    """Unpack a broadcast ``KIND_STATE`` datagram, or return ``None`` if invalid."""
+    if len(data) < HEAD.size or data[0] != KIND_STATE:
+        return None
+    (
+        _, room3, seat, seq, t_ms,
+        char_id, hp, flags,
+        x, y, z, vx, vy, vz,
+        yaw_u16, pitch_i8, score, kills, deaths, nev,
+    ) = HEAD.unpack_from(data, 0)
+    if char_id >= len(CHARS) or nev > MAX_EVENTS:
+        return None
+    need = HEAD.size + nev * EVENT.size
+    if len(data) not in (need, need + LAT.size):
+        return None
+    events = []
+    off = HEAD.size
+    for _ in range(nev):
+        es, ek, a, b, c, by, tgt, v1, v2 = EVENT.unpack_from(data, off)
+        off += EVENT.size
+        k = EV_NAMES.get(ek)
+        if k is not None:
+            events.append({
+                "seq": es, "k": k,
+                "a": a / 100.0, "b": b / 100.0, "c": c / 100.0,
+                "by": by, "tgt": tgt, "v1": v1, "v2": v2,
+            })
+    ping = None
+    if len(data) == need + LAT.size:
+        mark, ts = LAT.unpack_from(data, need)
+        if mark != LAT_MARK:
+            return None
+        ping = ts
+    return {
+        "room": room3,
+        "seat": seat,
+        "seq": seq,
+        "t": t_ms,
+        "state": {
+            "x": x / 100.0, "y": y / 100.0, "z": z / 100.0,
+            "vx": vx / 100.0, "vy": vy / 100.0, "vz": vz / 100.0,
+            "yaw": round((yaw_u16 / 65535.0) * _TWO_PI, 4),
+            "pitch": round((pitch_i8 / 127.0) * _HALF_PI, 4),
+            "hp": min(100, hp),
+            "char_id": char_id,
+            "flags": flags,
+            "score": score,
+            "kills": kills,
+            "deaths": deaths,
+        },
+        "events": events,
+        "ping": ping,
+    }
+
+
+def pack_mon_sync(
+    room3: bytes,
+    wave: int,
+    tower_pct: int,
+    flags: int,
+    team_score: int,
+    t_ms: int,
+    mons=(),
+) -> bytes:
+    """Pack a lightweight 1 Hz Co-op X.A.N.A. monster reconciliation packet."""
+    recs = tuple(mons)[:MAX_MONS]
+    parts = [MON_HEAD.pack(
+        KIND_MON_SYNC,
+        room3[:3].ljust(3, b"\x00"),
+        max(1, min(15, int(wave))),
+        max(0, min(100, int(tower_pct))),
+        _u8(flags),
+        len(recs),
+        _u16(team_score),
+        int(t_ms),
+    )]
+    for m in recs:
+        parts.append(MON_REC.pack(
+            _u8(m.get("id", 0)),
+            max(0, min(len(MONSTERS) - 1, int(m.get("type", 0)))),
+            _i16(m.get("x", 0.0)),
+            _i16(m.get("y", 0.0)),
+            _i16(m.get("z", 0.0)),
+            _u8(m.get("hp", 0)),
+        ))
+    return b"".join(parts)
+
+
+def unpack_mon_sync(data: bytes):
+    """Unpack a Co-op ``KIND_MON_SYNC`` packet, or return ``None`` if invalid."""
+    if len(data) < MON_HEAD.size or data[0] != KIND_MON_SYNC:
+        return None
+    _, room3, wave, tower_pct, flags, n_mons, team_score, t_ms = MON_HEAD.unpack_from(data, 0)
+    if n_mons > MAX_MONS or len(data) != MON_HEAD.size + n_mons * MON_REC.size:
+        return None
+    mons = []
+    off = MON_HEAD.size
+    for _ in range(n_mons):
+        mid, mtype, x, y, z, hp = MON_REC.unpack_from(data, off)
+        off += MON_REC.size
+        if mtype < len(MONSTERS):
+            mons.append({
+                "id": mid,
+                "type": mtype,
+                "x": x / 100.0,
+                "y": y / 100.0,
+                "z": z / 100.0,
+                "hp": hp,
+            })
+    return {
+        "room": room3,
+        "wave": wave,
+        "tower_pct": min(100, tower_pct),
+        "flags": flags,
+        "team_score": team_score,
+        "t": t_ms,
+        "mons": mons,
+    }
+
+
+def slot_period(node) -> float:
+    """Estimate TD-CDMA idle cycle duration from the active network node (or ~0.10 s)."""
+    mac = getattr(node, "mac", None)
+    if mac is None:
+        return 0.1
+    try:
+        return max(0.05, len(mac.frame.slots) * mac.frame.slot_dur)
+    except AttributeError:
+        return 0.1
+
+
+def smoke_verify() -> dict:
+    """Self-test packet packing/unpacking sizes and round-trips."""
+    r3 = b"\xab\xcd\xef"
+    st = {
+        "x": 12.34, "y": 4.5, "z": -18.2,
+        "vx": 1.2, "vy": -0.5, "vz": 5.4,
+        "yaw": 1.57, "pitch": -0.25,
+        "hp": 85, "char_id": 2, "flags": 5,
+        "score": 42, "kills": 3, "deaths": 1,
+    }
+    base = pack_state(r3, 1, 77, 12345, st)
+    assert len(base) == 34, len(base)
+    ev = [{"seq": 3, "k": "hit", "a": 1.0, "b": 2.0, "c": -3.0, "by": 1, "tgt": 0, "v1": 25, "v2": 1}]
+    pkt = pack_state(r3, 1, 78, 12445, st, ev, ping_ms=12000)
+    up = unpack_state(pkt)
+    assert up is not None and up["seat"] == 1 and up["state"]["hp"] == 85
+    assert up["events"] and up["events"][0]["k"] == "hit" and up["ping"] == 12000
+    mon_pkt = pack_mon_sync(r3, 2, 60, 1, 150, 22000, [
+        {"id": 1, "type": 0, "x": 5.0, "y": 1.0, "z": -6.0, "hp": 45},
+        {"id": 2, "type": 3, "x": -10.0, "y": 1.0, "z": 12.0, "hp": 220},
+    ])
+    um = unpack_mon_sync(mon_pkt)
+    assert um is not None and len(um["mons"]) == 2 and um["mons"][1]["type"] == 3
+    return {"head_bytes": len(base), "ev_bytes": len(pkt), "mon_bytes": len(mon_pkt)}
