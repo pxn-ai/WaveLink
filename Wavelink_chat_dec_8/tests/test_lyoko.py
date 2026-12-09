@@ -1,0 +1,471 @@
+"""Automated verification suite for Code Lyoko 3D game & netcode.
+
+Tests:
+  1. Binary codecs (`lyoko.py` 34B state header, 12B event records, 1 Hz Co-op monster sync)
+  2. Simulated RF air with `--key` AES-256-GCM encryption:
+     - PvP + Tower Control (warrior selection, x4 event deduplication, match finish + rematch)
+     - Solo Co-op (1-player start) & multi-station Co-op monster sync
+     - Read-only 3D Spectator discovery, live state/monster reception, 0-DGRAM isolation, non-seated rejection
+  3. Playwright Desktop (1280x800) + Mobile (390x844 touch):
+     - Zero external CDN requests, zero page errors, zero 404 console errors
+     - Three-column Game Center poster, Co-op WebGL render & HUD, Spectator Follow/Orbit
+     - Hybrid `.glb` loader (absent procedural fallback + live temporary valid `.glb` load)
+     - Mobile touch controls (>= 44 px, auto-hide & input zeroing on Chat/Radio open)
+
+Run:
+    http_proxy="" https_proxy="" HTTP_PROXY="" HTTPS_PROXY="" \
+        /Volumes/Pasan_s_SSD/radioconda/bin/python3 -m tests.test_lyoko
+"""
+
+import asyncio
+import json
+import os
+import shutil
+import socket
+import struct
+import sys
+import tempfile
+import threading
+import time
+
+from wavelink.config import PhyConfig
+from wavelink.games import lyoko as L
+from wavelink.node import Node
+from wavelink.radio_sim import SimAir
+from wavelink.web.server import serve
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+RESULTS = []
+
+
+def check(name, cond, detail=""):
+    RESULTS.append(bool(cond))
+    tag = "  ok  " if cond else " FAIL "
+    print(f"{tag} {name}" + (f": {detail}" if detail != "" else ""))
+    return bool(cond)
+
+
+def wait(cond, timeout=12.0, step=0.05):
+    t_end = time.time() + timeout
+    while time.time() < t_end:
+        if cond():
+            return True
+        time.sleep(step)
+    return False
+
+
+def make_stations(n=3, ebn0=28, key="lyoko-secret-key", seed=11):
+    cfg = PhyConfig.from_profile("fast")
+    air = SimAir(cfg, ebn0_db=ebn0, seed=seed)
+    tmp = tempfile.mkdtemp(prefix="lyoko-test-")
+    nodes = []
+    for i in range(1, n + 1):
+        r = air.add_node(i)
+        nd = Node(r, i, ["Alice", "Bob", "Carol", "Dave"][i - 1],
+                  os.path.join(tmp, f"n{i}"), key, mode="sim", log=lambda *a: None, mac="tdcdma")
+        nodes.append(nd)
+    for nd in nodes:
+        nd.start()
+    ok = wait(lambda: all(sum(c.get("online", False) for c in nd.contacts.values()) == n - 1 for nd in nodes), 25.0)
+    if not ok:
+        raise RuntimeError("stations did not discover each other on simulated air")
+    return air, nodes, tmp
+
+
+def free_port():
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    p = s.getsockname()[1]
+    s.close()
+    return p
+
+
+def build_minimal_glb() -> bytes:
+    """Construct a valid minimal glTF 2.0 binary (.glb) containing one 3D triangle."""
+    # 3 vertices * 3 floats = 36 bytes
+    pos_bytes = struct.pack(
+        "<9f",
+        -0.5, 0.0, 0.0,
+        0.5, 0.0, 0.0,
+        0.0, 1.5, 0.0,
+    )
+    bin_pad = (4 - len(pos_bytes) % 4) % 4
+    bin_chunk_data = pos_bytes + b"\x00" * bin_pad
+
+    gltf = {
+        "asset": {"version": "2.0"},
+        "scene": 0,
+        "scenes": [{"nodes": [0]}],
+        "nodes": [{"mesh": 0, "name": "TestTriangle"}],
+        "meshes": [{"primitives": [{"attributes": {"POSITION": 0}}]}],
+        "buffers": [{"byteLength": len(pos_bytes)}],
+        "bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": len(pos_bytes), "target": 34962}],
+        "accessors": [{
+            "bufferView": 0,
+            "componentType": 5126,
+            "count": 3,
+            "type": "VEC3",
+            "min": [-0.5, 0.0, 0.0],
+            "max": [0.5, 1.5, 0.0],
+        }],
+    }
+    json_bytes = json.dumps(gltf, separators=(",", ":")).encode("utf-8")
+    json_pad = (4 - len(json_bytes) % 4) % 4
+    json_chunk_data = json_bytes + b" " * json_pad
+
+    total_len = 12 + 8 + len(json_chunk_data) + 8 + len(bin_chunk_data)
+    header = struct.pack("<III", 0x46546C67, 2, total_len)
+    json_hdr = struct.pack("<II", len(json_chunk_data), 0x4E4F534A)
+    bin_hdr = struct.pack("<II", len(bin_chunk_data), 0x004E4942)
+    return header + json_hdr + json_chunk_data + bin_hdr + bin_chunk_data
+
+
+# ============================================================================ 1. Binary Codecs
+def part1_codecs():
+    print("1. Code Lyoko binary codecs & sector resolver")
+    res = L.smoke_verify()
+    check("34-byte player state header + round-trip codecs pass",
+          res["head_bytes"] == 34 and res["ev_bytes"] == 51 and res["mon_bytes"] == 32, res)
+    check("resolve_sector keeps explicit 0..4 and maps 255 deterministically",
+          L.resolve_sector(3, 999) == 3 and 0 <= L.resolve_sector(255, 123456) <= 4
+          and L.resolve_sector(255, 123456) == L.resolve_sector(255, 123456))
+    pkt_bad = b"\x20" + b"\x00" * 32 + bytes([L.MAX_EVENTS + 1])
+    check("unpack_state rejects invalid event count", L.unpack_state(pkt_bad) is None)
+
+
+# ============================================================================ 2. Simulated RF Air
+def part2_rf_air():
+    print("2. Simulated RF air (--key encrypted TD-CDMA): PvP, Co-op & 3D Spectator")
+    air, nodes, tmp = make_stations(3, ebn0=28, key="lyoko-test-key")
+    alice, bob, carol = nodes
+    try:
+        # PvP room between Alice & Bob while Carol watches as spectator
+        rid = alice.hub.create("lyoko", [bob.addr], {"mode": 0, "sector": 255, "char": 0})
+        check("PvP invitation received by Bob", wait(lambda: rid in bob.hub.rooms, 8.0))
+        bob.hub.answer(rid, True)
+        wait(lambda: alice.hub.rooms[rid]["st"][bob.addr] == "joined" and alice.hub.rooms[rid]["sync"].get(bob.addr), 10.0)
+
+        # Bob switches Warrior to Ulrich (3) in lobby
+        bob.hub.set_char(rid, 3)
+        wait(lambda: alice.hub.rooms[rid]["o"]["chars"].get(str(bob.addr)) == 3, 8.0)
+        check("lobby Warrior selection syncs from guest to host",
+              alice.hub.rooms[rid]["o"]["chars"].get(str(bob.addr)) == 3,
+              alice.hub.rooms[rid]["o"]["chars"])
+
+        alice.hub.start_game(rid)
+        wait(lambda: bob.hub.rooms.get(rid, {}).get("state") == "playing", 8.0)
+        sec_a = alice.hub.rooms[rid]["biome"]
+        sec_b = bob.hub.rooms[rid]["biome"]
+        check("both stations resolve identical deterministic sector 0..4",
+              sec_a == sec_b and isinstance(sec_a, int) and 0 <= sec_a <= 4, (sec_a, sec_b))
+
+        bob_q = bob.subscribe()
+        carol_q = carol.subscribe()
+        bob_evs = []
+        carol_evs = []
+        over_evs = []
+
+        def drain():
+            for src_q, tag in ((bob_q, "bob"), (carol_q, "carol")):
+                while not src_q.empty():
+                    msg = json.loads(src_q.get_nowait())
+                    ev, data = msg["ev"], msg["data"]
+                    if ev == "lyoko" and data.get("r") == rid:
+                        if tag == "bob":
+                            for e in data.get("ev", []):
+                                bob_evs.append((data["s"], e["k"], e["seq"]))
+                        else:
+                            carol_evs.append(data)
+                    elif ev == "lyokoover" and data.get("r") == rid:
+                        over_evs.append((tag, data))
+
+        # Carol discovers Live Now and enters 3D Spectator Mode
+        check("Carol discovers Code Lyoko PvP in Live Now",
+              wait(lambda: any(x["r"] == rid for x in carol.hub.snapshot()["live"]), 10.0),
+              carol.hub.snapshot()["live"])
+        carol.hub.watch(rid)
+        check("Carol snapshot reports spectating active Code Lyoko room",
+              carol.hub.snapshot()["watching"] == rid)
+
+        # Verify Carol cannot post or switch Warrior
+        rej_caught = False
+        try:
+            carol.hub.set_char(rid, 1)
+        except ValueError:
+            rej_caught = True
+        check("spectator rejected on lyoko_post and set_char",
+              rej_caught and carol.hub.lyoko_post(rid, {"x": 1, "y": 0, "z": 1}) is False)
+
+        # Alice posts state + fire event (repeated x4 over RF); Bob posts state
+        alice.hub.lyoko_post(
+            rid,
+            {"t": 100, "x": 3.5, "y": 0.0, "z": -4.2, "vx": 1.0, "vy": 0.0, "vz": 0.5,
+             "yaw": 1.2, "pitch": 0.1, "hp": 95, "char_id": 0, "flags": 3, "score": 20, "kills": 1, "deaths": 0},
+            events=[{"seq": 42, "k": "fire", "a": 1.2, "b": 0.1, "c": 0.0, "by": 0, "tgt": 255, "v1": 0, "v2": 0}],
+        )
+        bob.hub.lyoko_post(
+            rid,
+            {"t": 120, "x": -5.0, "y": 0.0, "z": 2.0, "vx": 0.0, "vy": 0.0, "vz": 0.0,
+             "yaw": 2.1, "pitch": 0.0, "hp": 100, "char_id": 3, "flags": 3, "score": 10, "kills": 0, "deaths": 0},
+        )
+        ok_rx = wait(lambda: (drain(), any(x[0] == 0 and x[2] == 42 for x in bob_evs) and len(carol_evs) >= 2)[1], 10.0)
+        time.sleep(0.8)  # allow all 4 event repeats to arrive
+        drain()
+        fire_42_count = sum(1 for x in bob_evs if x == (0, "fire", 42))
+        check("34B player state + deduped x4 event delivered to player and read-only spectator",
+              ok_rx and fire_42_count == 1 and carol.hub.stats.get("lyoko_tx", 0) == 0,
+              {"fire_42_count": fire_42_count, "carol_events": len(carol_evs),
+               "carol_tx": carol.hub.stats.get("lyoko_tx", 0)})
+
+        # Host finishes match -> over & rematch
+        fin = {"winner": "Alice", "reason": "Target score reached", "wave": 1,
+               "res": [{"s": 0, "a": 1, "name": "Alice", "char_id": 0, "score": 100, "kills": 4, "deaths": 0},
+                       {"s": 1, "a": 2, "name": "Bob", "char_id": 3, "score": 40, "kills": 1, "deaths": 2}]}
+        alice.hub.lyoko_post(rid, {"x": 3.5, "y": 0, "z": -4.2}, finish=fin)
+        check("match finish propagates reliably to Bob and Spectator",
+              wait(lambda: (drain(), bob.hub.rooms[rid]["state"] == "over" and len(over_evs) >= 2)[1], 8.0))
+        alice.hub.start_game(rid)
+        check("rematch cleanly restarts room with n == 2",
+              wait(lambda: alice.hub.rooms[rid]["n"] == 2 and bob.hub.rooms[rid]["n"] == 2, 8.0))
+        alice.hub.leave(rid)
+        carol.hub.unwatch(rid)
+
+        # Solo Co-op + 1 Hz Monster Sync + Spectator live discovery
+        carol_mons = []
+        coop_rid = alice.hub.create("lyoko", [], {"mode": 1, "sector": 4, "char": 1})
+        alice.hub.start_game(coop_rid)
+        check("Solo 1-player Co-op starts immediately in Sector 5 (Carthage)",
+              alice.hub.rooms[coop_rid]["state"] == "playing"
+              and alice.hub.rooms[coop_rid]["biome"] == 4
+              and len(alice.hub.rooms[coop_rid]["players"]) == 1)
+        alice.hub.lyoko_post(
+            coop_rid,
+            {"t": 500, "x": 0.0, "y": 0.0, "z": 8.0, "yaw": 0.0, "pitch": 0.0, "hp": 100, "char_id": 1},
+            mon_sync={"wave": 2, "tower_pct": 88, "flags": 0, "team_score": 140, "t": 500,
+                      "mons": [{"id": 32, "type": 1, "x": 5.0, "y": 1.2, "z": -6.0, "hp": 90}]},
+        )
+        check("Carol discovers solo Co-op room in Live Now",
+              wait(lambda: any(x["r"] == coop_rid for x in carol.hub.snapshot()["live"]), 10.0))
+        carol.hub.watch(coop_rid)
+
+        def drain_mons():
+            while not carol_q.empty():
+                m = json.loads(carol_q.get_nowait())
+                if m["ev"] == "lyokomon" and m["data"].get("r") == coop_rid:
+                    carol_mons.append(m["data"])
+
+        check("Spectator receives Co-op monster reconciliation over RF while keeping 0 TX",
+              wait(lambda: (drain_mons(), len(carol_mons) >= 1 and carol_mons[-1]["wave"] == 2)[1], 10.0)
+              and carol.hub.stats.get("lyoko_tx", 0) == 0,
+              carol_mons[:1])
+        alice.hub.leave(coop_rid)
+        carol.hub.unwatch(coop_rid)
+    finally:
+        for nd in nodes:
+            nd.stop()
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+# ============================================================================ 3. Playwright Desktop + Mobile + GLB
+async def _browser_checks(base_a, base_b, base_c, alice, bob, carol):
+    from playwright.async_api import async_playwright
+
+    odd_glb_path = os.path.join(ROOT, "wavelink", "web", "static", "models", "lyoko", "odd.glb")
+    ext_requests = []
+    bad_http = []
+    page_errors = []
+
+    def track_page(pg, label):
+        pg.on("pageerror", lambda e: page_errors.append(f"{label} pageerror: {e}"))
+        pg.on("console", lambda m: page_errors.append(f"{label} console.error: {m.text}")
+              if m.type == "error" else None)
+        pg.on("request", lambda req: ext_requests.append((label, req.url))
+              if not (req.url.startswith("http://127.0.0.1:") or req.url.startswith("data:") or req.url.startswith("blob:")) else None)
+        pg.on("response", lambda resp: bad_http.append((label, resp.status, resp.url))
+              if resp.status >= 400 else None)
+
+    async with async_playwright() as p:
+        browser = await p.chromium.launch(
+            headless=True,
+            args=["--use-gl=angle", "--use-angle=swiftshader", "--enable-webgl", "--ignore-gpu-blocklist"],
+        )
+        try:
+            # --- Desktop non-touch context ---
+            dctx = await browser.new_context(viewport={"width": 1280, "height": 800}, has_touch=False, is_mobile=False)
+            da = await dctx.new_page()
+            dc = await dctx.new_page()
+            track_page(da, "desk-a")
+            track_page(dc, "desk-c")
+
+            await da.goto(base_a)
+            await dc.goto(base_c)
+            await da.wait_for_function("() => typeof LYOKO !== 'undefined' && typeof THREE !== 'undefined' && typeof THREE.GLTFLoader === 'function'", timeout=15000)
+            three_rev = await da.evaluate("THREE.REVISION")
+            check("Three.js r160 + GLTFLoader loaded offline in browser", three_rev == "160", three_rev)
+
+            # Open Game Center & check 3-column layout
+            await da.click("#gcBtn")
+            await da.wait_for_selector(".poster.p-lyoko")
+            cols = await da.evaluate("getComputedStyle(document.querySelector('.gc-home')).gridTemplateColumns.split(' ').length")
+            check("Game Center renders all 3 game posters side-by-side on desktop", cols == 3, f"cols={cols}")
+
+            # Solo Co-op launch with Aelita + Forest
+            await da.click(".poster.p-lyoko [data-lymode='1']")
+            await da.click(".poster.p-lyoko [data-lychar='1']")
+            await da.click(".poster.p-lyoko [data-lysec='0']")
+            await da.click(".poster.p-lyoko .go")
+            await da.wait_for_selector(".lobby.lyoko .primary")
+            await da.click(".lobby.lyoko .primary")
+            await da.wait_for_function("() => !!LYOKO.state && document.querySelectorAll('#lyWName').length === 1", timeout=15000)
+            await asyncio.sleep(0.5)
+
+            desk_hud = await da.evaluate("""(() => {
+              const t = document.querySelector('#lyTouch');
+              return {
+                wname: document.querySelector('#lyWName')?.textContent,
+                lp: document.querySelector('#lyLpVal')?.textContent,
+                touchDisplay: t ? getComputedStyle(t).display : 'missing',
+                cw: document.querySelector('canvas.ly-world')?.width,
+                ch: document.querySelector('canvas.ly-world')?.height,
+                source: LYOKO.state?.warriors[0]?.model?.source || 'pending',
+              };
+            })()""")
+            check("Desktop Co-op mounts WebGL 3D scene with hidden mobile touch overlay",
+                  desk_hud["wname"] == "Aelita" and desk_hud["lp"] == "100"
+                  and desk_hud["touchDisplay"] == "none"
+                  and desk_hud["cw"] > 300 and desk_hud["ch"] > 200,
+                  desk_hud)
+
+            # Test Warrior movement + Angel Wings ability + Fire
+            x0, z0 = await da.evaluate("[LYOKO.state.warriors[0].x, LYOKO.state.warriors[0].z]")
+            await da.keyboard.down("w")
+            await da.wait_for_function(
+                f"() => Math.hypot(LYOKO.state.warriors[0].x - ({x0}), LYOKO.state.warriors[0].z - ({z0})) > 0.25",
+                timeout=5000,
+            )
+            await da.keyboard.up("w")
+            await da.keyboard.press("e")
+            await da.wait_for_function(
+                "() => LYOKO.state.warriors[0].cooldown > 0 && document.querySelector('#lySkillCd')?.textContent !== 'READY'",
+                timeout=5000,
+            )
+            x1, z1, cd_txt = await da.evaluate("[LYOKO.state.warriors[0].x, LYOKO.state.warriors[0].z, document.querySelector('#lySkillCd')?.textContent]")
+            moved = ((x1 - x0) ** 2 + (z1 - z0) ** 2) ** 0.5
+            check("WASD movement and E Angel Wings ability respond immediately",
+                  moved > 0.2 and cd_txt != "READY", {"moved": round(moved, 2), "cd": cd_txt})
+
+            # Spectator watches Alice's Co-op room in 3D from Carol's desktop page
+            await dc.click("#gcBtn")
+            await dc.wait_for_selector(".live-row .watch", timeout=15000)
+            await dc.click(".live-row .watch")
+            await dc.wait_for_function("() => !!LYOKO.state && LYOKO.state.spec === true", timeout=15000)
+            await dc.click("#lySpecBar [data-cam='0']")
+            follow_0 = await dc.evaluate("LYOKO.state.specFollow")
+            await dc.keyboard.press("0")
+            follow_free = await dc.evaluate("LYOKO.state.specFollow")
+            check("3D Spectator supports Follow Cam and Orbit Cam without DGRAM TX",
+                  follow_0 == 0 and follow_free == -1 and carol.hub.stats.get("lyoko_tx", 0) == 0,
+                  {"follow_0": follow_0, "follow_free": follow_free, "carol_tx": carol.hub.stats.get("lyoko_tx", 0)})
+
+            # Hybrid .glb loader check: procedural when exact .glb absent, then live .glb when dropped in
+            absent_res = await da.evaluate("LYOKO.loadModel('odd', { forceProbe: true, exactOnly: true }).then(r => ({ source: r.source, hasRoot: !!r.root }))")
+            with open(odd_glb_path, "wb") as f:
+                f.write(build_minimal_glb())
+            try:
+                glb_res = await da.evaluate("""(async () => {
+                  LYOKO.clearModelCache();
+                  const r = await LYOKO.loadModel('odd', { forceProbe: true, exactOnly: true });
+                  return { source: r.source, children: r.root ? r.root.children.length : 0 };
+                })()""")
+            finally:
+                if os.path.exists(odd_glb_path):
+                    os.remove(odd_glb_path)
+            check("hybrid loader falls back to procedural when .glb absent and loads valid .glb override",
+                  absent_res["source"] == "procedural" and absent_res["hasRoot"]
+                  and glb_res["source"] == "glb" and glb_res["children"] >= 1,
+                  {"absent": absent_res, "glb": glb_res})
+
+            # Exit Co-op room cleanly before mobile check
+            await da.click("[data-act='leave']")
+            await asyncio.sleep(0.3)
+            await dc.click(".gc-close")
+            await dctx.close()
+
+            # --- Mobile portrait touch context ---
+            mctx = await browser.new_context(viewport={"width": 390, "height": 844}, has_touch=True, is_mobile=True)
+            mb = await mctx.new_page()
+            track_page(mb, "mob-b")
+            await mb.goto(base_b)
+            await mb.click("#gcBtn")
+            await mb.wait_for_selector(".poster.p-lyoko")
+            await mb.click(".poster.p-lyoko [data-lymode='1']")
+            await mb.click(".poster.p-lyoko [data-lychar='0']")
+            await mb.click(".poster.p-lyoko .go")
+            await mb.wait_for_selector(".lobby.lyoko .primary")
+            await mb.click(".lobby.lyoko .primary")
+            await mb.wait_for_function("() => !!LYOKO.state && !!document.querySelector('#lyTouch')", timeout=15000)
+
+            mob_check = await mb.evaluate("""(() => {
+              const t = document.querySelector('#lyTouch');
+              const fire = document.querySelector('#ltFire')?.getBoundingClientRect();
+              const skill = document.querySelector('#ltSkill')?.getBoundingClientRect();
+              const jump = document.querySelector('#ltJump')?.getBoundingClientRect();
+              return {
+                display: getComputedStyle(t).display,
+                hidden: t.hidden,
+                fireOk: fire && fire.width >= 44 && fire.height >= 44,
+                skillOk: skill && skill.width >= 44 && skill.height >= 44,
+                jumpOk: jump && jump.width >= 44 && jump.height >= 44,
+              };
+            })()""")
+            # Open Game Chat -> verify mobile touch overlay auto-hides, then closes cleanly
+            await mb.click("[data-act='chat']")
+            hidden_in_chat = await mb.evaluate("document.querySelector('#lyTouch').hidden")
+            await mb.click(".gcc-x")
+            restored_after_chat = await mb.evaluate("document.querySelector('#lyTouch').hidden")
+            check("Mobile touch controls visible >=44px and auto-hide when Game Chat opens",
+                  mob_check["display"] != "none" and not mob_check["hidden"]
+                  and mob_check["fireOk"] and mob_check["skillOk"] and mob_check["jumpOk"]
+                  and hidden_in_chat is True and restored_after_chat is False,
+                  {"mob": mob_check, "hidden_in_chat": hidden_in_chat, "restored": restored_after_chat})
+            await mctx.close()
+        finally:
+            await browser.close()
+
+    check("zero external CDN/internet requests made by browser", len(ext_requests) == 0, ext_requests)
+    check("zero browser page errors", len(page_errors) == 0, page_errors)
+    check("zero HTTP >=400 errors during Code Lyoko flow", len(bad_http) == 0, bad_http)
+
+
+def part3_playwright_browser():
+    print("3. Playwright Desktop + Mobile + Hybrid GLB verification")
+    air, nodes, tmp = make_stations(3, ebn0=28, key="lyoko-web-key", seed=21)
+    alice, bob, carol = nodes
+    p_a, p_b, p_c = free_port(), free_port(), free_port()
+    srv_a = serve(alice, "127.0.0.1", p_a)
+    srv_b = serve(bob, "127.0.0.1", p_b)
+    srv_c = serve(carol, "127.0.0.1", p_c)
+    try:
+        asyncio.run(_browser_checks(
+            f"http://127.0.0.1:{p_a}", f"http://127.0.0.1:{p_b}", f"http://127.0.0.1:{p_c}",
+            alice, bob, carol,
+        ))
+    finally:
+        for srv in (srv_a, srv_b, srv_c):
+            srv.shutdown()
+        for nd in nodes:
+            nd.stop()
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def main():
+    part1_codecs()
+    part2_rf_air()
+    part3_playwright_browser()
+    n = sum(RESULTS)
+    print(f"Code Lyoko test suite: {'PASS' if all(RESULTS) else 'FAIL'} ({n}/{len(RESULTS)} checks)")
+    return 0 if all(RESULTS) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
