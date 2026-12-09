@@ -5,7 +5,7 @@
 
 const GC = {
   snap: null, open: false, focus: null, mods: {}, laps: 3, biome: 255,
-  lyokoMode: 0, lyokoSector: 255, lyokoChar: 0,
+  lyokoMode: 1, lyokoSector: 255, lyokoChar: 0,
   pick: { uno: new Set(), race: new Set(), lyoko: new Set() },
   clocks: {}, anim: 0, lyokoAnim: 0, mounted: null,
 };
@@ -257,7 +257,7 @@ GC.renderHome = function () {
       <section class="poster p-lyoko">
         <canvas class="bg" aria-hidden="true"></canvas>
         <h2>Code <em>Lyoko</em></h2>
-        <p class="tag">3D cel-shaded virtual arena across 5 Sectors. Battle in PvP Tower Control or defend the Way Tower from X.A.N.A. waves solo or in co-op.</p>
+        <p class="tag">3D virtual expedition across 5 Sectors. Start together at the Scanner Sanctuary, battle X.A.N.A. monsters across branching crossroads, and unlock the distant Way Tower.</p>
         <div class="pick">${GC.pickHtml("lyoko")}</div>
         <div class="ly-opts">
           <div class="ly-modes" role="group" aria-label="Mode">${GC_LYOKO_MODES.map(([id, lbl]) =>
