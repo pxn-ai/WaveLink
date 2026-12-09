@@ -456,6 +456,7 @@ class GameHub:
                 t0=srt.get("spec_t0", e.get("spec_t0")),
                 results=e.get("results"),
                 last_lyoko=[dict(v) for v in srt.get("last", {}).values()],
+                vkind=dict(srt.get("vkind", {})),
                 mon_sync=dict(srt["mon_sync"]) if srt.get("mon_sync") else None,
             )
         elif e["game"] == "uno" and srt.get("uno_pub"):
@@ -487,8 +488,11 @@ class GameHub:
             d["P"] = rt.get("P")
             if room["g"] == "race":
                 d["finish"] = {str(k): v for k, v in rt.get("finish", {}).items()}
-            if room["g"] == "lyoko" and rt.get("mon_sync"):
-                d["mon_sync"] = dict(rt["mon_sync"])
+            if room["g"] == "lyoko":
+                if rt.get("mon_sync"):
+                    d["mon_sync"] = dict(rt["mon_sync"])
+                if rt.get("vkind"):
+                    d["vkind"] = dict(rt["vkind"])
             if room["state"] == "playing" and rt.get("state"):
                 d["mine"] = dict(rt["state"])     # resume own car/warrior on reload
         return d
@@ -2307,6 +2311,8 @@ class GameHub:
                     rt["state_at"] = self.mono()
                 for ev_c in evs:
                     rt["events"].append([ev_c, L.REPEATS + 1])
+                    if ev_c["k"] == "pickup" and ev_c["v2"] in (0, 1, 2):
+                        rt.setdefault("vkind", {})[str(rt["seat"])] = int(ev_c["v2"])
                 if clean_ms is not None:
                     prev_w = rt.get("mon_last_wave")
                     prev_fl = (rt.get("mon_sync") or {}).get("flags")
@@ -2469,11 +2475,14 @@ class GameHub:
                     seen[ekey] = now_m
                     fresh.append(e)
                     self.stats["lyoko_ev_rx"] += 1
+                    if e["k"] == "pickup" and e["v2"] in (0, 1, 2):
+                        rt.setdefault("vkind", {})[str(seat)] = int(e["v2"])
                 if len(seen) > 128:
                     cut = now_m - 20.0
                     for kk in [k for k, v in seen.items() if v < cut]:
                         seen.pop(kk, None)
-                out = dict(r=rid, s=seat, t=p["t"], seq=p["seq"], state=p["state"], ev=fresh)
+                out = dict(r=rid, s=seat, t=p["t"], seq=p["seq"], state=p["state"], ev=fresh,
+                           vkind=rt.get("vkind", {}).get(str(seat)))
                 rt["last"][seat] = out
                 emit_msg = out
             else:
@@ -2488,7 +2497,7 @@ class GameHub:
                 live["last_heard"] = now_m
                 srt = self.spec_rt.setdefault(rid, {})
                 if "seen" not in srt:
-                    srt.update(seen={}, last={}, t0_samples=collections.deque(maxlen=24),
+                    srt.update(seen={}, last={}, vkind={}, t0_samples=collections.deque(maxlen=24),
                                spec_t0=live.get("spec_t0", now_m))
                 est_t0 = now_m - p["t"] / 1000.0 - 0.02
                 srt["t0_samples"].append((now_m, est_t0))
@@ -2507,7 +2516,10 @@ class GameHub:
                     seen[ekey] = now_m
                     fresh.append(e)
                     self.stats["lyoko_ev_rx"] += 1
-                out = dict(r=rid, s=seat, t=p["t"], seq=p["seq"], state=p["state"], ev=fresh)
+                    if e["k"] == "pickup" and e["v2"] in (0, 1, 2):
+                        srt.setdefault("vkind", {})[str(seat)] = int(e["v2"])
+                out = dict(r=rid, s=seat, t=p["t"], seq=p["seq"], state=p["state"], ev=fresh,
+                           vkind=srt.get("vkind", {}).get(str(seat)))
                 srt["last"][seat] = out
                 if self.spectating == rid:
                     emit_msg = out

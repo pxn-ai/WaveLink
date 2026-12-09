@@ -471,8 +471,9 @@ def part4():
               len(boot))
         vendor_ok = (req("/static/vendor/three.min.js")[0] == 200
                      and req("/static/vendor/GLTFLoader.js")[0] == 200
-                     and req("/static/lyoko.js")[0] == 200)
-        hr = urllib.request.Request(base + "/static/models/lyoko/odd.glb", method="HEAD")
+                     and req("/static/lyoko.js")[0] == 200
+                     and req("/static/models/lyoko/odd.glb")[0] == 200)
+        hr = urllib.request.Request(base + "/static/models/lyoko/loaderprobe.glb", method="HEAD")
         with urllib.request.urlopen(hr, timeout=5) as hresp:
             head_st = hresp.status
             head_hdr = hresp.headers.get("X-Lyoko-Model")

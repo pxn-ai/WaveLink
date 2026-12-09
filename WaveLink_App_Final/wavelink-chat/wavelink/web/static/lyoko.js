@@ -28,11 +28,11 @@ const LY_SECTORS = [
   },
   {
     id: 1, name: "Desert Sector", friction: 0.86,
-    sky: 0xffdfc1, zenith: 0x508fbe, mid: 0xd2bdba, horizon: 0xffdfc1,
-    fog: 0xf3cfae, fogDensity: 0.0085,
-    plat: 0xe09d54, cliff: 0x9c5126, edge: 0xffd166, accent: 0xfde68a,
-    sunCol: 0xfff0cc, sunInt: 2.45, hemiSky: 0xffe8bf, hemiGround: 0x8f4e28,
-    sunDir: [0.55, 0.52, -0.65],
+    sky: 0xffdfc1, zenith: 0x4c8ec2, mid: 0xd9c2b8, horizon: 0xffdfc1,
+    fog: 0xf4cfb0, fogDensity: 0.0078,
+    plat: 0xe3a862, cliff: 0x9e5329, edge: 0xffd166, accent: 0xfde68a,
+    sunCol: 0xfff2d2, sunInt: 2.35, hemiSky: 0xffe9c6, hemiGround: 0x96552c,
+    sunDir: [0.62, 0.64, 0.45],
   },
   {
     id: 2, name: "Ice Sector", friction: 0.965,
@@ -480,6 +480,10 @@ LYOKO.loadModel = async function (name, opts = {}) {
           wings = makeAngelWings();
           root.add(wings);
         }
+        const equipment = [];
+        gltf.scene.traverse((part) => {
+          if (part.userData && part.userData.equipment) equipment.push(part);
+        });
         const shield = clean === "odd" || clean === "william" ? makeShield(clean === "william") : null;
         if (shield) root.add(shield);
         const hover = riggedWarrior || wings ? makeHoverDeck(LYOKO.state?.grad) : null;
@@ -497,7 +501,7 @@ LYOKO.loadModel = async function (name, opts = {}) {
           roller.add(shell);
           root.add(roller);
         }
-        return { root, source: "glb", name: clean, mixer, actions, activeAction: actions.idle || null, wings, shield, hover, rider, roller, rig: null };
+        return { root, source: "glb", name: clean, mixer, actions, activeAction: actions.idle || null, wings, equipment, shield, hover, rider, roller, rig: null };
       }
     } catch (e) {
       LYOKO._absCache.set(clean, true);
@@ -539,33 +543,38 @@ function makeWingBladeGeo() {
   const T = window.THREE;
   const sh = new T.Shape();
   sh.moveTo(0, 0);
-  sh.quadraticCurveTo(0.45, 0.32, 1.05, 0.16);
-  sh.quadraticCurveTo(0.75, -0.08, 0.25, -0.14);
+  sh.bezierCurveTo(0.32, 0.24, 0.72, 0.36, 1.18, 0.20);
+  sh.bezierCurveTo(0.95, 0.04, 0.56, -0.09, 0.16, -0.11);
   sh.closePath();
-  return new T.ShapeGeometry(sh, 10);
+  return new T.ShapeGeometry(sh, 14);
 }
 
 function makeAngelWings() {
   const T = window.THREE;
   const wings = new T.Group();
-  wings.position.set(0, 1.24, -0.14);
+  wings.position.set(0, 1.24, -0.15);
   const bladeGeo = makeWingBladeGeo();
-  const wOuterMat = new T.MeshBasicMaterial({ color: 0xff5fa2, transparent: true, opacity: 0.62, side: T.DoubleSide, blending: T.AdditiveBlending, depthWrite: false });
-  const wInnerMat = new T.MeshBasicMaterial({ color: 0xffcce6, transparent: true, opacity: 0.72, side: T.DoubleSide, blending: T.AdditiveBlending, depthWrite: false });
+  const wOuterMat = new T.MeshBasicMaterial({ color: 0xff4c9b, transparent: true, opacity: 0.64, side: T.DoubleSide, blending: T.AdditiveBlending, depthWrite: false });
+  const wInnerMat = new T.MeshBasicMaterial({ color: 0xffd6ec, transparent: true, opacity: 0.78, side: T.DoubleSide, blending: T.AdditiveBlending, depthWrite: false });
+  const starGeo = new T.OctahedronGeometry(0.08, 0);
+  const starMat = new T.MeshBasicMaterial({ color: 0xffe4f3, transparent: true, opacity: 0.92, blending: T.AdditiveBlending, depthWrite: false });
   for (const dir of [-1, 1]) {
     const wing = new T.Group();
     wing.scale.x = dir;
-    wing.position.set(dir * 0.10, 0, 0);
-    [0.68, 0.39, 0.11].forEach((rotZ, idx) => {
-      const feather = new T.Mesh(bladeGeo, idx === 1 ? wInnerMat : wOuterMat);
-      feather.scale.set(1.18 - idx * 0.16, 1.0 - idx * 0.12, 1);
+    wing.position.set(dir * 0.11, 0, 0);
+    const star = new T.Mesh(starGeo, starMat);
+    star.scale.set(0.85, 1.5, 0.35);
+    wing.add(star);
+    [0.82, 0.54, 0.27, 0.02, -0.20].forEach((rotZ, idx) => {
+      const feather = new T.Mesh(bladeGeo, (idx === 1 || idx === 2) ? wInnerMat : wOuterMat);
+      feather.scale.set(1.20 - idx * 0.13, 0.96 - idx * 0.08, 1);
       feather.rotation.z = rotZ;
-      feather.rotation.y = -0.22 - idx * 0.05;
+      feather.rotation.y = -0.18 - idx * 0.04;
       wing.add(feather);
     });
     wings.add(wing);
   }
-  wings.add(makeGlowSprite(0xff5fa2, 1.6, 0.55));
+  wings.add(makeGlowSprite(0xff5fa2, 1.85, 0.58));
   wings.visible = false;
   return wings;
 }
@@ -583,13 +592,114 @@ function makeShield(smoke) {
   return shield;
 }
 
+function buildVehicleModel(vKind, grad, scale = 1.0) {
+  const T = window.THREE;
+  const g = new T.Group();
+  const silver = toon(0xe2e8f0, grad, 0x334155, 0.18);
+  const dark = toon(0x1e293b, grad, 0x0f172a, 0.1);
+  const glowCyan = new T.MeshBasicMaterial({ color: 0x38f8ff });
+
+  if (vKind === 1) {
+    // Overbike: deep cobalt & silver single-rider hovercycle with glowing front/rear gyro rings
+    const blue = toon(0x1d4ed8, grad, 0x1e40af, 0.28);
+    const hull = new T.Mesh(new T.BoxGeometry(0.32, 0.26, 1.42), blue);
+    hull.position.set(0, 0.30, 0.02);
+    g.add(hull);
+    const cowl = new T.Mesh(new T.ConeGeometry(0.20, 0.62, 6), silver);
+    cowl.rotation.x = Math.PI * 0.44;
+    cowl.position.set(0, 0.38, 0.72);
+    g.add(cowl);
+    const seat = new T.Mesh(new T.BoxGeometry(0.26, 0.10, 0.56), dark);
+    seat.position.set(0, 0.46, -0.14);
+    g.add(seat);
+    const bar = new T.Mesh(new T.BoxGeometry(0.56, 0.05, 0.06), silver);
+    bar.position.set(0, 0.62, 0.38);
+    g.add(bar);
+    const frontWheel = new T.Mesh(new T.TorusGeometry(0.23, 0.045, 8, 18), glowCyan);
+    frontWheel.rotation.y = Math.PI * 0.5;
+    frontWheel.position.set(0, 0.24, 0.78);
+    g.add(frontWheel);
+    const rearWheel = new T.Mesh(new T.TorusGeometry(0.19, 0.04, 8, 16), glowCyan);
+    rearWheel.rotation.y = Math.PI * 0.5;
+    rearWheel.position.set(0, 0.23, -0.68);
+    g.add(rearWheel);
+    const fin = new T.Mesh(new T.BoxGeometry(0.06, 0.26, 0.34), blue);
+    fin.position.set(0, 0.46, -0.58);
+    g.add(fin);
+  } else if (vKind === 2) {
+    // Overwing: sleek silver/crimson manta air-glider with iconic red emblem
+    const body = new T.Mesh(new T.BoxGeometry(0.42, 0.13, 1.38), silver);
+    body.position.set(0, 0.22, -0.02);
+    g.add(body);
+    const nose = new T.Mesh(new T.ConeGeometry(0.21, 0.56, 6), silver);
+    nose.rotation.x = Math.PI * 0.5;
+    nose.position.set(0, 0.22, 0.88);
+    g.add(nose);
+    const crimson = toon(0xef4444, grad, 0x991b1b, 0.35);
+    const emblem = new T.Mesh(new T.CylinderGeometry(0.16, 0.16, 0.04, 16), crimson);
+    emblem.position.set(0, 0.29, 0.24);
+    g.add(emblem);
+    const wingGeo = new T.BoxGeometry(0.92, 0.06, 0.64);
+    for (const side of [-1, 1]) {
+      const wing = new T.Mesh(wingGeo, silver);
+      wing.position.set(side * 0.54, 0.23, -0.10);
+      wing.rotation.set(0, side * -0.44, side * 0.12);
+      g.add(wing);
+      const edge = new T.Mesh(new T.BoxGeometry(0.90, 0.05, 0.08), glowCyan);
+      edge.position.set(side * 0.54, 0.24, 0.16);
+      edge.rotation.set(0, side * -0.44, side * 0.12);
+      g.add(edge);
+      const pod = new T.Mesh(new T.CylinderGeometry(0.08, 0.10, 0.32, 8), dark);
+      pod.rotation.x = Math.PI * 0.5;
+      pod.position.set(side * 0.26, 0.14, -0.46);
+      g.add(pod);
+    }
+  } else {
+    // Overboard: violet hoverboard with metallic center spine & feline cat-ear prow
+    const violet = toon(0x7e22ce, grad, 0x6b21a8, 0.35);
+    const deck = new T.Mesh(new T.BoxGeometry(0.56, 0.10, 1.56), violet);
+    deck.position.set(0, 0.18, 0);
+    g.add(deck);
+    const spine = new T.Mesh(new T.BoxGeometry(0.18, 0.12, 1.38), silver);
+    spine.position.set(0, 0.19, 0);
+    g.add(spine);
+    const prow = new T.Mesh(new T.ConeGeometry(0.28, 0.44, 4), violet);
+    prow.rotation.set(Math.PI * 0.45, Math.PI * 0.25, 0);
+    prow.position.set(0, 0.24, 0.88);
+    g.add(prow);
+    const earGeo = new T.ConeGeometry(0.08, 0.24, 4);
+    for (const side of [-1, 1]) {
+      const ear = new T.Mesh(earGeo, violet);
+      ear.position.set(side * 0.16, 0.35, 0.82);
+      ear.rotation.set(0.28, 0, -side * 0.32);
+      g.add(ear);
+      const eye = new T.Mesh(new T.BoxGeometry(0.07, 0.03, 0.04), glowCyan);
+      eye.position.set(side * 0.10, 0.28, 0.94);
+      g.add(eye);
+      const jet = new T.Mesh(new T.CylinderGeometry(0.11, 0.13, 0.08, 10), glowCyan);
+      jet.position.set(side * 0.14, 0.11, -0.36);
+      g.add(jet);
+    }
+  }
+  if (scale !== 1.0) g.scale.setScalar(scale);
+  return g;
+}
+
 function makeHoverDeck(grad) {
   const T = window.THREE;
   const hover = new T.Group();
-  const hDeck = new T.Mesh(new T.BoxGeometry(0.62, 0.11, 1.85), toon(0x38bdf8, grad, 0x00f0ff, 0.5));
-  hDeck.position.y = 0.16;
-  hover.add(hDeck);
-  hover.add(makeGlowSprite(0x00f0ff, 1.4, 0.45));
+  const vehicles = [
+    buildVehicleModel(0, grad, 1.0),
+    buildVehicleModel(1, grad, 1.0),
+    buildVehicleModel(2, grad, 1.0),
+  ];
+  vehicles[1].visible = false;
+  vehicles[2].visible = false;
+  for (const v of vehicles) hover.add(v);
+  const glow = makeGlowSprite(0x00f0ff, 1.55, 0.44);
+  glow.position.y = 0.08;
+  hover.add(glow);
+  hover.userData.vehicles = vehicles;
   hover.visible = false;
   return hover;
 }
@@ -1207,6 +1317,24 @@ function buildWayTower(st, world, rng) {
     towerGrp.add(new T.Line(new T.BufferGeometry().setFromPoints(pts), lineMat));
   }
 
+  // Concentric ascending binary code rings activated during CODE: LYOKO channeling
+  const codeRingGeo = new T.TorusGeometry(2.68, 0.055, 8, 36);
+  const codeRingMat = new T.MeshBasicMaterial({
+    color: 0xe0faff,
+    transparent: true,
+    opacity: 0,
+    blending: T.AdditiveBlending,
+    depthWrite: false,
+  });
+  const codeRings = [];
+  for (let r = 0; r < 3; r++) {
+    const cr = new T.Mesh(codeRingGeo, codeRingMat);
+    cr.rotation.x = Math.PI / 2;
+    cr.visible = false;
+    towerGrp.add(cr);
+    codeRings.push(cr);
+  }
+
   world.add(towerGrp);
   st.towerMesh = {
     grp: towerGrp, facade, auraMesh, beamMesh, ringMesh,
@@ -1215,6 +1343,8 @@ function buildWayTower(st, world, rng) {
     beamMat,
     haloMat: auraMat.uniforms.uColor.value, // compatibility alias if needed
     portalMat,
+    codeRings,
+    codeRingMat,
   };
 }
 
@@ -1273,7 +1403,8 @@ function buildDigitalSea(st, world, sec) {
       }
     `,
   });
-  const sea = new T.Mesh(new T.PlaneGeometry(440, 440, 88, 88), mat);
+  const segs = st.isSwiftShader ? 44 : 88;
+  const sea = new T.Mesh(new T.PlaneGeometry(440, 440, segs, segs), mat);
   sea.rotation.x = -Math.PI / 2;
   sea.position.y = -15.5;
   world.add(sea);
@@ -1301,8 +1432,8 @@ function onDesertPlateau(x, z) {
 }
 
 function setDesertLayout(st) {
-  st.spawnPads = [[-24, 7], [7, 24], [24, -5], [-5, -24]].map(([x, z]) => ({
-    x, z, y: 0.1, yaw: Math.atan2(x, z), pitch: 0.12,
+  st.spawnPads = [[-25.5, 7.5], [7.5, 25.5], [25.5, -5.5], [-5.5, -25.5]].map(([x, z]) => ({
+    x, z, y: 0.1, yaw: Math.atan2(x, z), pitch: 0.17,
   }));
   st.pickups = [[-15, -14], [15, -17], [19, 14], [-18, 16]].map(([x, z], id) => ({
     id, kind: id, x, y: 0, z, cd: 0,
@@ -1348,25 +1479,56 @@ function buildDesertScene(st, world) {
       return;
     }
     scene.name = "Desert sector";
+    scene.updateMatrixWorld(true);
+    const box = new THREE.Box3();
     scene.traverse((obj) => {
       if (!obj.isMesh) return;
+      if (obj.name.startsWith("Horizon")) {
+        box.setFromObject(obj);
+        // Keep only full-depth rocky mesa cliffs (hide skirtless flat slabs & floating chips).
+        if (box.max.y - box.min.y < 10.0 || box.min.y > -5.0) {
+          obj.visible = false;
+          return;
+        }
+      }
+      if (obj.name === "Plateau29" && obj.material) {
+        obj.material.roughness = 0.98;
+      }
       obj.receiveShadow = true;
-      obj.castShadow = !obj.name.startsWith("Horizon");
+      obj.castShadow = !obj.name.startsWith("Horizon") && !obj.name.startsWith("Plateau");
     });
     world.add(scene);
     world.remove(placeholder);
     disposeLyokoObject(placeholder);
-    useModelledTower(st);
+    useModelledTower(st, scene);
   }, undefined, () => { /* The matching local plateau and tower remain playable. */ });
 }
 
-function useModelledTower(st) {
+function useModelledTower(st, rootScene) {
   const tower = st.towerMesh;
   tower.facade.visible = false;
-  tower.beamMesh.visible = false;
-  tower.ringMesh.visible = false;
+  tower.beamMesh.visible = true;
+  tower.beamMesh.scale.set(0.62, 1, 0.62);
+  tower.beamMesh.position.y = 45.2;
+  tower.ringMesh.visible = true;
+  tower.ringMesh.scale.setScalar(1.06);
+  tower.ringMesh.position.y = 0.04;
   tower.auraMesh.scale.set(0.88, 0.95, 0.88);
   tower.auraMesh.position.y = 10.45;
+  rootScene?.traverse((obj) => {
+    if (!obj.isMesh || !/way[\s_]*tower/i.test(obj.name)) return;
+    for (const mat of [].concat(obj.material)) {
+      if (!mat) continue;
+      mat.color?.setHex(0xffffff);
+      if (mat.emissive) {
+        mat.emissive.setHex(0xf4f8ff);
+        if (mat.map && !mat.emissiveMap) mat.emissiveMap = mat.map;
+        mat.emissiveIntensity = 0.72;
+      }
+      mat.roughness = 0.72;
+      mat.needsUpdate = true;
+    }
+  });
 }
 
 async function loadSectorScenery(st, world, slug, topMat, cliffMat) {
@@ -1412,25 +1574,192 @@ async function loadSectorScenery(st, world, slug, topMat, cliffMat) {
     topMat.needsUpdate = cliffMat.needsUpdate = true;
     // Some source maps appear only on the playing surface.
     st.disposables.push(floor, cliff, floor.map, cliff.map);
+    const modelTower = scene.getObjectByName("WayTower");
+    if (modelTower && st.towerY) modelTower.position.y = st.towerY;
     scene.name = st.sectorInfo.name;
     world.add(scene);
-    useModelledTower(st);
+    useModelledTower(st, scene);
   } catch (error) {
     console.warn("Lyoko sector scenery could not load", slug, error);
   }
 }
 
-function buildCarthageChamber(world) {
+function pointInPolyXZ(poly, x, z) {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const [x1, z1] = poly[i], [x2, z2] = poly[j];
+    if ((z1 > z) !== (z2 > z) && x < x1 + (x2 - x1) * (z - z1) / (z2 - z1)) inside = !inside;
+  }
+  return inside;
+}
+
+function polyBounds(poly) {
+  let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
+  for (const [x, z] of poly) {
+    if (x < minX) minX = x; if (x > maxX) maxX = x;
+    if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+  }
+  return { minX, maxX, minZ, maxZ };
+}
+
+function makeOctPoly(cx, cz, rx, rz, sides = 8, jitter = 0, rng = null) {
+  const pts = [];
+  for (let i = 0; i < sides; i++) {
+    const a = (i / sides) * Math.PI * 2 + (Math.PI / sides);
+    const sc = 1 + (jitter && rng ? (rng() - 0.5) * jitter : 0);
+    pts.push([+(cx + Math.cos(a) * rx * sc).toFixed(2), +(cz + Math.sin(a) * rz * sc).toFixed(2)]);
+  }
+  return pts;
+}
+
+function makeRectPoly(cx, cz, hw, hd) {
+  return [[cx - hw, cz - hd], [cx + hw, cz - hd], [cx + hw, cz + hd], [cx - hw, cz + hd]];
+}
+
+function makeStripPoly(ax, az, bx, bz, halfW) {
+  const dx = bx - ax, dz = bz - az;
+  const len = Math.max(0.1, Math.hypot(dx, dz));
+  const nx = (-dz / len) * halfW, nz = (dx / len) * halfW;
+  return [
+    [+(ax + nx).toFixed(2), +(az + nz).toFixed(2)],
+    [+(bx + nx).toFixed(2), +(bz + nz).toFixed(2)],
+    [+(bx - nx).toFixed(2), +(bz - nz).toFixed(2)],
+    [+(ax - nx).toFixed(2), +(az - nz).toFixed(2)],
+  ];
+}
+
+function registerTerrainPoly(st, poly, yFn, opts = {}) {
+  const b = polyBounds(poly);
+  let minY = Infinity, maxY = -Infinity;
+  for (const [x, z] of poly) {
+    const y = yFn(x, z);
+    if (y < minY) minY = y; if (y > maxY) maxY = y;
+  }
+  st.terrainPolys.push({
+    poly, ...b, minY, maxY, yAt: yFn,
+    isRamp: !!opts.isRamp,
+    carthage: !!opts.carthage,
+    skirt: opts.skirt ?? 6.5,
+  });
+  if (!opts.isRamp) {
+    const cx = (b.minX + b.maxX) * 0.5, cz = (b.minZ + b.maxZ) * 0.5;
+    const iw = (b.maxX - b.minX) * 0.30, id = (b.maxZ - b.minZ) * 0.30;
+    st.colliders.push({
+      minX: cx - iw, maxX: cx + iw, minY: maxY - 2.2, maxY, minZ: cz - id, maxZ: cz + id, kind: "plat",
+    });
+  }
+}
+
+function buildPolyVisual(T, item, rng, topMat, cliffMat, wireColor, yBias = 0) {
+  const grp = new T.Group();
+  grp.position.y = yBias;
+  const { poly, yAt, isRamp, carthage, skirt } = item;
+  const sh = new T.Shape(poly.map(([x, z]) => new T.Vector2(x, -z)));
+  const topGeo = new T.ExtrudeGeometry(sh, {
+    depth: carthage ? 0.42 : 0.30,
+    bevelEnabled: true,
+    bevelThickness: carthage ? 0.08 : 0.12,
+    bevelSize: carthage ? 0.10 : 0.14,
+    bevelSegments: 1,
+    curveSegments: 1,
+  });
+  topGeo.rotateX(-Math.PI / 2);
+  topGeo.computeBoundingBox();
+  topGeo.translate(0, -topGeo.boundingBox.max.y, 0);
+
+  const pos = topGeo.getAttribute("position");
+  const uv = topGeo.getAttribute("uv");
+  for (let i = 0; i < pos.count; i++) {
+    const px = pos.getX(i), py = pos.getY(i), pz = pos.getZ(i);
+    const surf = yAt(px, pz);
+    pos.setY(i, py + surf);
+    uv.setXY(i, (px + 40) / 8.0 + py * 0.08, (pz + 40) / 8.0 - py * 0.08);
+  }
+  pos.needsUpdate = true;
+  uv.needsUpdate = true;
+  topGeo.computeVertexNormals();
+
+  const topMesh = new T.Mesh(topGeo, topMat);
+  topMesh.castShadow = false;
+  topMesh.receiveShadow = true;
+  grp.add(topMesh);
+
+  if (!carthage) {
+    const b = polyBounds(poly);
+    const cx = (b.minX + b.maxX) * 0.5, cz = (b.minZ + b.maxZ) * 0.5;
+    const minEdgeY = item.minY;
+    const depth = isRamp ? Math.min(2.6, skirt) : skirt;
+    const ringFrac = isRamp
+      ? [{ s: 0.96, d: 0.25, j: 0.0 }, { s: 0.62, d: depth * 0.7, j: 0.06 }]
+      : [{ s: 0.99, d: 0.28, j: 0.0 }, { s: 0.84, d: depth * 0.36, j: 0.10 }, { s: 0.50, d: depth * 0.72, j: 0.14 }];
+    const rings = ringFrac.map((rf) => poly.map(([px, pz]) => {
+      const dx = px - cx, dz = pz - cz;
+      const j = 1 + (rng() - 0.5) * rf.j;
+      const surf = yAt(px, pz);
+      return [cx + dx * rf.s * j, surf - rf.d - (rng() - 0.5) * rf.j * 1.4, cz + dz * rf.s * j];
+    }));
+    const apex = [cx + (rng() - 0.5) * 1.2, minEdgeY - depth, cz + (rng() - 0.5) * 1.2];
+    const cVerts = [], cUVs = [];
+    const pushTri = (pa, pb, pc) => {
+      cVerts.push(pa[0], pa[1], pa[2], pb[0], pb[1], pb[2], pc[0], pc[1], pc[2]);
+      cUVs.push((pa[0] + 40) / 8, (pa[1] + 20) / 8, (pb[0] + 40) / 8, (pb[1] + 20) / 8, (pc[0] + 40) / 8, (pc[1] + 20) / 8);
+    };
+    const N = poly.length;
+    for (let r = 0; r < rings.length - 1; r++) {
+      const cur = rings[r], nxt = rings[r + 1];
+      for (let i = 0; i < N; i++) {
+        const i2 = (i + 1) % N;
+        pushTri(cur[i], nxt[i], cur[i2]);
+        pushTri(cur[i2], nxt[i], nxt[i2]);
+      }
+    }
+    const lastR = rings[rings.length - 1];
+    for (let i = 0; i < N; i++) pushTri(lastR[i], apex, lastR[(i + 1) % N]);
+    const cliffGeo = new T.BufferGeometry();
+    cliffGeo.setAttribute("position", new T.Float32BufferAttribute(cVerts, 3));
+    cliffGeo.setAttribute("uv", new T.Float32BufferAttribute(cUVs, 2));
+    cliffGeo.computeVertexNormals();
+    const cliffMesh = new T.Mesh(cliffGeo, cliffMat);
+    cliffMesh.castShadow = true;
+    cliffMesh.receiveShadow = true;
+    grp.add(cliffMesh);
+  } else {
+    // Sleek Sector 5 bottom neon frame trim under architectural holo-decks
+    const lowPts = poly.map(([px, pz]) => new T.Vector3(px * 0.995, yAt(px, pz) - 0.50, pz * 0.995));
+    grp.add(new T.LineLoop(new T.BufferGeometry().setFromPoints(lowPts),
+      new T.LineBasicMaterial({ color: 0x00e5ff, transparent: true, opacity: 0.45 })));
+  }
+
+  if (isRamp) {
+    const sideMat = new T.LineBasicMaterial({ color: wireColor, transparent: true, opacity: carthage ? 0.88 : 0.72 });
+    const [p0, p1, p2, p3] = poly;
+    grp.add(new T.Line(new T.BufferGeometry().setFromPoints([
+      new T.Vector3(p0[0], yAt(p0[0], p0[1]) + 0.025, p0[1]),
+      new T.Vector3(p1[0], yAt(p1[0], p1[1]) + 0.025, p1[1]),
+    ]), sideMat));
+    grp.add(new T.Line(new T.BufferGeometry().setFromPoints([
+      new T.Vector3(p3[0], yAt(p3[0], p3[1]) + 0.025, p3[1]),
+      new T.Vector3(p2[0], yAt(p2[0], p2[1]) + 0.025, p2[1]),
+    ]), sideMat));
+  } else {
+    const wirePts = poly.map(([px, pz]) => new T.Vector3(px * 0.994, yAt(px, pz) + 0.025, pz * 0.994));
+    grp.add(new T.LineLoop(new T.BufferGeometry().setFromPoints(wirePts),
+      new T.LineBasicMaterial({ color: wireColor, transparent: true, opacity: carthage ? 0.88 : 0.70 })));
+  }
+  return grp;
+}
+
+function buildCarthageChamber(world, secEdge = 0x00f0ff) {
   const T = window.THREE;
   const segments = 28, rows = 9, radius = 58;
-  const wall = new T.MeshStandardMaterial({ color: 0xffffff, roughness: 0.60, metalness: 0.22 });
-  const light = new T.MeshBasicMaterial({ color: 0x70b9f5 });
+  const wall = new T.MeshStandardMaterial({ color: 0xffffff, roughness: 0.56, metalness: 0.25 });
+  const light = new T.MeshBasicMaterial({ color: 0x70c8ff });
   const panel = new T.BoxGeometry();
   const tiles = new T.InstancedMesh(panel, wall, segments * rows);
   const strips = new T.InstancedMesh(panel, light, segments * rows);
   const frame = new T.Object3D();
   const tint = new T.Color();
-  const shades = [0x24518f, 0x244782, 0x2b5a9e, 0x325f9d, 0x3868a5];
+  const shades = [0x1c468f, 0x204282, 0x24559e, 0x2c60a8, 0x183c7a];
   for (let row = 0; row < rows; row++) {
     const lat = -0.74 + row * 0.255;
     const r = radius * Math.cos(lat);
@@ -1440,19 +1769,224 @@ function buildCarthageChamber(world) {
       const width = 2 * r * Math.tan(Math.PI / segments);
       frame.position.set(r * Math.sin(a), 6 + radius * Math.sin(lat), r * Math.cos(a));
       frame.rotation.set(-lat, a, 0, "YXZ");
-      frame.scale.set(width * 0.987, 14.58, 1.1);
+      frame.scale.set(width * 0.985, 14.55, 1.1);
       frame.updateMatrix();
       tiles.setMatrixAt(idx, frame.matrix);
       tiles.setColorAt(idx, tint.setHex(shades[(col * 7 + row * 3) % shades.length]));
-      frame.translateZ(-0.60);
+      frame.translateZ(-0.62);
       frame.translateY(row % 2 ? -4.8 : 4.8);
-      frame.scale.set(width * (col % 4 ? 0.61 : 0.88), 0.09, 0.035);
+      frame.scale.set(width * (col % 4 ? 0.62 : 0.88), 0.10, 0.04);
       frame.updateMatrix();
       strips.setMatrixAt(idx, frame.matrix);
     }
   }
   tiles.name = "Carthage chamber";
   world.add(tiles, strips);
+
+  // 4 grand illuminated N/S/E/W recessed portal arches & 8 vertical cyan data conduits
+  const archMat = new T.MeshStandardMaterial({ color: 0x164196, roughness: 0.35, metalness: 0.45 });
+  const glowMat = new T.MeshBasicMaterial({ color: secEdge, transparent: true, opacity: 0.72 });
+  for (let i = 0; i < 4; i++) {
+    const a = (i * Math.PI) / 2;
+    const door = new T.Group();
+    door.position.set(Math.sin(a) * 52, 5.5, Math.cos(a) * 52);
+    door.rotation.y = a;
+    const postL = new T.Mesh(new T.BoxGeometry(1.8, 16, 2.2), archMat);
+    postL.position.x = -4.2;
+    const postR = new T.Mesh(new T.BoxGeometry(1.8, 16, 2.2), archMat);
+    postR.position.x = 4.2;
+    const lintel = new T.Mesh(new T.BoxGeometry(11.0, 2.0, 2.4), archMat);
+    lintel.position.y = 8.4;
+    const screen = new T.Mesh(new T.PlaneGeometry(6.4, 14.5), new T.MeshBasicMaterial({ color: 0x05286e, transparent: true, opacity: 0.82, side: T.DoubleSide }));
+    const rim = new T.Mesh(new T.BoxGeometry(6.8, 14.8, 0.25), glowMat);
+    rim.position.z = -0.3;
+    door.add(postL, postR, lintel, screen, rim);
+    world.add(door);
+
+    const colA = a + Math.PI / 4;
+    const beam = new T.Mesh(new T.CylinderGeometry(0.32, 0.32, 46, 8), glowMat);
+    beam.position.set(Math.sin(colA) * 51, 8, Math.cos(colA) * 51);
+    world.add(beam);
+  }
+}
+
+function buildSectorLayoutSpec(st, rng) {
+  const secId = st.sector;
+  st.terrainPolys = [];
+  st.colliders = [];
+  st.jumpPads = [];
+  st.pickups = [];
+  st.spawnPads = [];
+  st.covers = [];
+  st.monSpawns = [];
+  st.coverSpecs = [];
+  st.towerY = 0;
+
+  if (secId === 1) {
+    setDesertLayout(st);
+    st.monSpawns = [[-19, 10], [18, 9], [16, -18], [-17, -19], [-24, -4], [24, 14]];
+    return;
+  }
+
+  const addFlat = (poly, yTop, opts = {}) => registerTerrainPoly(st, poly, () => yTop, opts);
+  const addRamp = (ax, az, ay, bx, bz, by, halfW, opts = {}) => {
+    const dx = bx - ax, dz = bz - az, l2 = Math.max(0.01, dx * dx + dz * dz);
+    const poly = makeStripPoly(ax, az, bx, bz, halfW);
+    registerTerrainPoly(st, poly, (x, z) => {
+      const t = clamp(((x - ax) * dx + (z - az) * dz) / l2, 0, 1);
+      return ay + t * (by - ay);
+    }, { ...opts, isRamp: true });
+  };
+
+  if (secId === 0) {
+    // FOREST SECTOR: Organic Tower Grove (y=0) + curved sloping root paths to 4 asymmetric woodland glades
+    addFlat(makeOctPoly(0, 0, 12.2, 11.4, 10, 0.22, rng), 0, { skirt: 10 });
+    addFlat(makeOctPoly(-23, -18, 7.6, 7.2, 8, 0.18, rng), 1.4, { skirt: 8.5 }); // NW High Bough
+    addFlat(makeOctPoly(22, -16, 7.4, 7.0, 8, 0.18, rng), 0.0, { skirt: 8.0 });  // NE Twin-Trunk Glade
+    addFlat(makeOctPoly(21, 19, 7.8, 7.2, 8, 0.18, rng), 1.1, { skirt: 8.5 });   // SE Fern Spur
+    addFlat(makeOctPoly(-22, 18, 7.6, 7.0, 8, 0.18, rng), 0.0, { skirt: 8.0 });  // SW Root Crescent
+
+    // Winding root-bark bridges & flanking north rim path
+    addRamp(-7.5, -7.0, 0.0, -15.5, -13.0, 0.7, 2.25, { skirt: 2.2 });
+    addRamp(-14.5, -12.3, 0.7, -21.5, -17.0, 1.4, 2.25, { skirt: 2.2 });
+    addRamp(7.5, -6.5, 0.0, 15.0, -11.5, 0.0, 2.15, { skirt: 2.0 });
+    addRamp(14.0, -10.8, 0.0, 20.5, -15.0, 0.0, 2.15, { skirt: 2.0 });
+    addRamp(7.2, 6.8, 0.0, 14.5, 13.5, 0.55, 2.2, { skirt: 2.2 });
+    addRamp(13.5, 12.8, 0.55, 19.5, 17.5, 1.1, 2.2, { skirt: 2.2 });
+    addRamp(-7.8, 6.5, 0.0, -15.0, 12.5, 0.0, 2.15, { skirt: 2.0 });
+    addRamp(-14.0, 11.8, 0.0, -20.5, 16.5, 0.0, 2.15, { skirt: 2.0 });
+    addRamp(-18.5, -17.5, 1.4, 17.5, -16.0, 0.0, 2.0, { skirt: 2.2 }); // North forest cross-trail
+
+    st.spawnPads = [
+      { x: -21, y: 1.5, z: -17, yaw: Math.atan2(-21, -17), pitch: 0.12 },
+      { x: 20, y: 0.1, z: -15, yaw: Math.atan2(20, -15), pitch: 0.12 },
+      { x: 19, y: 1.2, z: 18, yaw: Math.atan2(19, 18), pitch: 0.12 },
+      { x: -20, y: 0.1, z: 17, yaw: Math.atan2(-20, 17), pitch: 0.12 },
+    ];
+    st.pickups = [
+      { id: 0, kind: 0, x: 0, y: 0, z: -8.5, cd: 0, mesh: null },
+      { id: 1, kind: 1, x: 23, y: 0, z: -17, cd: 0, mesh: null },
+      { id: 2, kind: 2, x: -24, y: 1.4, z: -19, cd: 0, mesh: null },
+      { id: 3, kind: 3, x: 22, y: 1.1, z: 20, cd: 0, mesh: null },
+    ];
+    st.monSpawns = [[20, -15], [19, 18], [-19, 17], [-14, -12], [14, -11], [14, 13]];
+    const trees = [
+      [-6.5, 0, -5.8], [6.8, 0, -5.2], [6.4, 0, 6.2], [-6.8, 0, 5.8],
+      [-26, 1.4, -15], [-20, 1.4, -22], [19, 0, -20], [26, 0, -13],
+      [25, 1.1, 16], [17, 1.1, 23], [-19, 0, 22], [-26, 0, 15],
+    ];
+    trees.forEach(([x, y, z]) => st.coverSpecs.push({ x, y, z, w: 1.15, h: 3.4, d: 1.15, style: "tree" }));
+  } else if (secId === 2) {
+    // ICE SECTOR: Fractured South-Central Glacier (y=0) + Northern Ice Shelf (y=+1.8) across chasm + East/West spurs
+    const southGlacier = [[-16, -9], [16, -9], [18, 6], [11, 18], [-11, 18], [-18, 6]];
+    const northShelf = [[-19, -29], [19, -29], [21, -17], [-21, -17]];
+    addFlat(southGlacier, 0.0, { skirt: 11.5 });
+    addFlat(northShelf, 1.8, { skirt: 11.0 });
+    addFlat(makeOctPoly(-26, 5, 7.6, 6.8, 7, 0.14, rng), 0.6, { skirt: 8.5 }); // West crystal spur
+    addFlat(makeOctPoly(26, 5, 7.6, 6.8, 7, 0.14, rng), 0.6, { skirt: 8.5 });  // East crystal spur
+    addFlat(makeOctPoly(12, -13, 4.4, 3.6, 6, 0.08, rng), 0.9, { skirt: 5.5 }); // East middle floe
+
+    // Ice ramps & fractured arch bridges
+    addRamp(-12.5, -7.8, 0.0, -13.5, -18.0, 1.8, 2.6, { skirt: 2.4 }); // Wide West ice ramp
+    addRamp(11.5, -7.8, 0.0, 12.0, -12.2, 0.9, 2.2, { skirt: 2.0 });  // East floe leg 1
+    addRamp(12.0, -13.8, 0.9, 12.5, -18.0, 1.8, 2.2, { skirt: 2.0 }); // East floe leg 2
+    addRamp(-14.8, 4.5, 0.0, -21.0, 5.0, 0.6, 2.3, { skirt: 2.1 });   // West spur bridge
+    addRamp(14.8, 4.5, 0.0, 21.0, 5.0, 0.6, 2.3, { skirt: 2.1 });     // East spur bridge
+
+    st.spawnPads = [
+      { x: -10, y: 0.1, z: 13, yaw: Math.atan2(-10, 13), pitch: 0.12 },
+      { x: 10, y: 0.1, z: 13, yaw: Math.atan2(10, 13), pitch: 0.12 },
+      { x: 0, y: 1.9, z: -24, yaw: Math.atan2(0, -24), pitch: 0.08 },
+      { x: -26, y: 0.7, z: 5, yaw: Math.atan2(-26, 5), pitch: 0.11 },
+    ];
+    st.pickups = [
+      { id: 0, kind: 0, x: 26, y: 0.6, z: 5, cd: 0, mesh: null },
+      { id: 1, kind: 1, x: -13, y: 1.8, z: -22, cd: 0, mesh: null },
+      { id: 2, kind: 2, x: 13, y: 1.8, z: -22, cd: 0, mesh: null },
+      { id: 3, kind: 3, x: 0, y: 0, z: 13, cd: 0, mesh: null },
+    ];
+    st.monSpawns = [[0, -20], [-13, -20], [13, -20], [25, 4], [12, -13], [0, -3]];
+    const crystals = [
+      [-7.5, 0, 5.5], [7.5, 0, 5.5], [-8.5, 0, -5.5], [8.5, 0, -5.5],
+      [-7, 1.8, -22], [7, 1.8, -22], [-16, 1.8, -26], [16, 1.8, -26],
+      [-28, 0.6, 2], [-24, 0.6, 9], [28, 0.6, 2], [24, 0.6, 9],
+    ];
+    crystals.forEach(([x, y, z]) => st.coverSpecs.push({ x, y, z, w: 1.5, h: 2.8, d: 1.5, style: "ice" }));
+  } else if (secId === 3) {
+    // MOUNTAIN SECTOR: High-verticality Way Tower Peak (y=+2.4), Mid Terraces (+1.2), Lower Ledges (0), Outer Crags (+3.2)
+    st.towerY = 2.4;
+    addFlat(makeOctPoly(0, 0, 9.6, 9.6, 8, 0.14, rng), 2.4, { skirt: 13.5 });    // Central Tower Peak
+    addFlat(makeOctPoly(-17, -1, 7.2, 6.8, 8, 0.16, rng), 1.2, { skirt: 10.5 }); // West Mid Terrace
+    addFlat(makeOctPoly(17, 1, 7.2, 6.8, 8, 0.16, rng), 1.2, { skirt: 10.5 });   // East Mid Terrace
+    addFlat(makeOctPoly(0, -21, 7.6, 7.0, 8, 0.16, rng), 0.0, { skirt: 9.0 });   // North Lower Ledge
+    addFlat(makeOctPoly(0, 21, 7.6, 7.0, 8, 0.16, rng), 0.0, { skirt: 9.0 });    // South Lower Ledge
+    addFlat(makeOctPoly(-19, -18, 6.4, 6.4, 7, 0.15, rng), 3.2, { skirt: 12.0 }); // NW Sniper Crag
+    addFlat(makeOctPoly(19, 18, 6.4, 6.4, 7, 0.15, rng), 3.2, { skirt: 12.0 });   // SE Sniper Crag
+
+    // Spiral mountain causeways connecting all elevation tiers cleanly!
+    addRamp(-12.2, -0.8, 1.2, -7.2, -0.2, 2.4, 2.35, { skirt: 2.6 });   // West Mid -> Peak
+    addRamp(12.2, 0.8, 1.2, 7.2, 0.2, 2.4, 2.35, { skirt: 2.6 });       // East Mid -> Peak
+    addRamp(-4.5, -19.0, 0.0, -14.8, -5.5, 1.2, 2.25, { skirt: 2.4 });  // North Lower -> West Mid
+    addRamp(4.5, 19.0, 0.0, 14.8, 5.5, 1.2, 2.25, { skirt: 2.4 });      // South Lower -> East Mid
+    addRamp(-17.8, -5.8, 1.2, -18.8, -13.5, 3.2, 2.1, { skirt: 2.5 });  // West Mid -> NW Crag
+    addRamp(17.8, 5.8, 1.2, 18.8, 13.5, 3.2, 2.1, { skirt: 2.5 });      // East Mid -> SE Crag
+
+    st.spawnPads = [
+      { x: 0, y: 0.1, z: 22, yaw: 0, pitch: 0.14 },
+      { x: 0, y: 0.1, z: -22, yaw: Math.PI, pitch: 0.14 },
+      { x: -17, y: 1.3, z: -1, yaw: Math.atan2(-17, -1), pitch: 0.14 },
+      { x: 17, y: 1.3, z: 1, yaw: Math.atan2(17, 1), pitch: 0.14 },
+    ];
+    st.pickups = [
+      { id: 0, kind: 0, x: -19, y: 3.2, z: -18, cd: 0, mesh: null },
+      { id: 1, kind: 1, x: 19, y: 3.2, z: 18, cd: 0, mesh: null },
+      { id: 2, kind: 2, x: -19, y: 1.2, z: -3, cd: 0, mesh: null },
+      { id: 3, kind: 3, x: 19, y: 1.2, z: 3, cd: 0, mesh: null },
+    ];
+    st.monSpawns = [[-16, -2], [16, 2], [-4, 1], [4, -1], [-18, -17], [18, 17]];
+    const spires = [
+      [-6.0, 2.4, -4.5], [6.0, 2.4, -4.5], [6.0, 2.4, 4.5], [-6.0, 2.4, 4.5],
+      [-20, 1.2, 2.8], [20, 1.2, -2.8], [-3.8, 0, -24], [3.8, 0, -18],
+      [3.8, 0, 24], [-3.8, 0, 18], [-22, 3.2, -16], [22, 3.2, 16],
+    ];
+    spires.forEach(([x, y, z]) => st.coverSpecs.push({ x, y, z, w: 1.5, h: 2.6, d: 1.5, style: "spire" }));
+    st.jumpPads = [
+      { x: -11, y: 0.65, z: -11, r: 1.55, mesh: null },
+      { x: 11, y: 0.65, z: 11, r: 1.55, mesh: null },
+    ];
+  } else {
+    // SECTOR 5 (CARTHAGE): Central Octagonal Core Arena (y=0) + 4 orthogonal holo-bridges & sloped ramps to 4 elevated Conduit Decks (+1.2)
+    addFlat(makeOctPoly(0, 0, 14.5, 14.5, 8, 0.0, null), 0.0, { carthage: true, skirt: 1 });
+    const dirs = [[0, -1], [1, 0], [0, 1], [-1, 0]];
+    dirs.forEach(([dx, dz]) => {
+      addFlat(makeRectPoly(dx * 27, dz * 27, dx ? 5.6 : 6.4, dz ? 5.6 : 6.4), 1.2, { carthage: true, skirt: 1 });
+      addRamp(dx * 12.8, dz * 12.8, 0.0, dx * 22.0, dz * 22.0, 1.2, 2.4, { carthage: true, skirt: 1 });
+    });
+    st.spawnPads = [
+      { x: 0, y: 1.3, z: 27, yaw: 0, pitch: 0.11 },
+      { x: 0, y: 1.3, z: -27, yaw: Math.PI, pitch: 0.11 },
+      { x: 27, y: 1.3, z: 0, yaw: Math.PI / 2, pitch: 0.11 },
+      { x: -27, y: 1.3, z: 0, yaw: -Math.PI / 2, pitch: 0.11 },
+    ];
+    st.pickups = [
+      { id: 0, kind: 0, x: -29, y: 1.2, z: -3, cd: 0, mesh: null },
+      { id: 1, kind: 1, x: 29, y: 1.2, z: 3, cd: 0, mesh: null },
+      { id: 2, kind: 2, x: -3, y: 1.2, z: -29, cd: 0, mesh: null },
+      { id: 3, kind: 3, x: 3, y: 1.2, z: 29, cd: 0, mesh: null },
+    ];
+    st.monSpawns = [[0, -24], [25, 0], [-25, 0], [0, -15], [16, 0], [-16, 0]];
+    const pylons = [
+      [-6.8, 0, -6.8], [6.8, 0, -6.8], [6.8, 0, 6.8], [-6.8, 0, 6.8],
+      [-3.8, 1.2, -24.5], [3.8, 1.2, -29.5], [24.5, 1.2, -3.8], [29.5, 1.2, 3.8],
+      [-3.8, 1.2, 29.5], [3.8, 1.2, 24.5], [-29.5, 1.2, -3.8], [-24.5, 1.2, 3.8],
+    ];
+    pylons.forEach(([x, y, z]) => st.coverSpecs.push({ x, y, z, w: 1.4, h: 2.5, d: 1.4, style: "pylon" }));
+  }
+
+  // Central Way Tower collision cylinder (elevated cleanly on Mountain Peak when st.towerY > 0)
+  st.colliders.push({
+    minX: -1.15, maxX: 1.15, minY: st.towerY, maxY: st.towerY + 18, minZ: -1.15, maxZ: 1.15, kind: "cover",
+  });
 }
 
 function buildSectorWorld(st) {
@@ -1463,11 +1997,7 @@ function buildSectorWorld(st) {
 
   const world = new T.Group();
   st.scene.add(world);
-  st.colliders = [];   // { minX, maxX, minY, maxY, minZ, maxZ, kind }
-  st.jumpPads = [];    // { x, y, z, r, mesh }
-  st.pickups = [];     // { id, x, y, z, kind, cd, mesh }
-  st.covers = [];
-
+  buildSectorLayoutSpec(st, rng);
   buildSkyDome(st, world, sec);
 
   if (sec.id === 1) {
@@ -1483,10 +2013,10 @@ function buildSectorWorld(st) {
     map: diffTex,
     bumpMap: bumpTex,
     bumpScale: sec.id === 2 ? 0.08 : 0.20,
-    roughness: sec.id === 2 ? 0.24 : sec.id === 4 ? 0.32 : 0.78,
-    metalness: sec.id === 4 ? 0.42 : sec.id === 2 ? 0.18 : 0.05,
+    roughness: sec.id === 2 ? 0.24 : sec.id === 4 ? 0.30 : 0.78,
+    metalness: sec.id === 4 ? 0.45 : sec.id === 2 ? 0.18 : 0.05,
     emissive: sec.id === 4 ? new T.Color(0x06206e) : new T.Color(0x000000),
-    emissiveIntensity: sec.id === 4 ? 0.45 : 0.0,
+    emissiveIntensity: sec.id === 4 ? 0.48 : 0.0,
   });
   const cliffMat = new T.MeshStandardMaterial({
     color: sec.cliff,
@@ -1496,18 +2026,58 @@ function buildSectorWorld(st) {
     metalness: sec.id === 4 ? 0.35 : 0.05,
     flatShading: true,
   });
+  st.disposables.push(topMat, cliffMat);
 
-  function addPlatform(x, y, z, w, h, d, yVisBias = 0) {
-    const skirtDepth = Math.max(h + 1.8, Math.min(w, d) * 0.56);
-    const plat = createFloatingPlateau(T, w, d, skirtDepth, rng, topMat, cliffMat, sec.edge, yVisBias);
-    plat.position.set(x, y + yVisBias, z);
-    world.add(plat);
-    st.colliders.push({
-      minX: x - w / 2, maxX: x + w / 2,
-      minY: y - h, maxY: y,
-      minZ: z - d / 2, maxZ: z + d / 2,
-      kind: "plat",
+  // Build every sculpted terrain island, bridge, causeway & Carthage holo-deck
+  for (const item of st.terrainPolys) {
+    const bias = item.isRamp && !item.carthage ? 0.02 : 0.0;
+    world.add(buildPolyVisual(T, item, rng, topMat, cliffMat, sec.edge, bias));
+  }
+
+  // Way Tower seated at st.towerY (0 in Forest/Ice/Carthage, +2.4 on Mountain Peak)
+  buildWayTower(st, world, rng);
+  st.towerMesh.grp.position.y = st.towerY || 0;
+
+  if (sec.id === 4) {
+    // Sector 5 Carthage architectural floor Eye/circuit emblem + Monolithic Interface Tower shroud
+    const eyeRing = new T.Mesh(
+      new T.RingGeometry(5.8, 6.25, 32),
+      new T.MeshBasicMaterial({ color: 0x00f0ff, transparent: true, opacity: 0.62, side: T.DoubleSide }),
+    );
+    eyeRing.rotation.x = -Math.PI / 2;
+    eyeRing.position.y = 0.03;
+    const outerOct = new T.Mesh(
+      new T.RingGeometry(9.6, 9.9, 8),
+      new T.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.45, side: T.DoubleSide }),
+    );
+    outerOct.rotation.x = -Math.PI / 2;
+    outerOct.position.y = 0.03;
+    world.add(eyeRing, outerOct);
+
+    // Sleek octagonal cobalt-silver Sector 5 Interface Tower jacket over WayTower facade
+    const monoMat = new T.MeshStandardMaterial({
+      map: st.binTex, color: 0x9fd8ff, emissive: 0x0a66ff, emissiveMap: st.binTex,
+      emissiveIntensity: 0.65, roughness: 0.25, metalness: 0.55,
     });
+    const mono = new T.Mesh(new T.CylinderGeometry(2.35, 2.55, 21.8, 8), monoMat);
+    mono.position.y = 10.9;
+    st.towerMesh.facade.add(mono);
+  }
+
+  // Pickups
+  for (const pk of st.pickups) {
+    pk.mesh = buildPickupMesh(pk.kind, st.grad);
+    pk.mesh.position.set(pk.x, pk.y + 0.9, pk.z);
+    world.add(pk.mesh);
+  }
+
+  // Mountain wind-draft jump pads
+  for (const jp of st.jumpPads) {
+    const padMesh = new T.Mesh(new T.CylinderGeometry(1.15, 1.25, 0.22, 18), new T.MeshBasicMaterial({ color: 0x00f0ff }));
+    padMesh.position.set(jp.x, jp.y + 0.14, jp.z);
+    padMesh.add(makeGlowSprite(0x00f0ff, 2.8, 0.55));
+    world.add(padMesh);
+    jp.mesh = padMesh;
   }
 
   function addRockSpireVisual(grp, h, baseW, mat, spireCount = 3) {
@@ -1518,29 +2088,34 @@ function buildSectorWorld(st) {
       const spire = new T.Mesh(new T.CylinderGeometry(rTop, rBot, kh, 6), mat);
       spire.position.set((k - (spireCount - 1) * 0.5) * 0.36, kh * 0.5, (rng() - 0.5) * 0.35);
       spire.rotation.set((rng() - 0.5) * 0.18, rng() * Math.PI, (rng() - 0.5) * 0.20);
-      spire.castShadow = true;
-      spire.receiveShadow = true;
+      spire.castShadow = true; spire.receiveShadow = true;
       grp.add(spire);
     }
-    // Natural base boulders
     for (let b = 0; b < 2; b++) {
       const rad = baseW * (0.28 + rng() * 0.18);
       const bdr = new T.Mesh(new T.DodecahedronGeometry(rad, 0), mat);
       bdr.position.set((b === 0 ? -0.45 : 0.48) * baseW, rad * 0.55, (rng() - 0.5) * 0.5);
       bdr.rotation.set(rng() * 2, rng() * 2, 0);
-      bdr.castShadow = true;
-      bdr.receiveShadow = true;
+      bdr.castShadow = true; bdr.receiveShadow = true;
       grp.add(bdr);
     }
   }
 
-  function addCover(x, y, z, w, h, d, style = "auto", isArch = false) {
+  const iceMat = sec.id === 2 ? new T.MeshStandardMaterial({
+    color: 0xa5f3fc, emissive: 0x0891b2, emissiveIntensity: 0.22,
+    roughness: 0.14, metalness: 0.18, transparent: true, opacity: 0.88, flatShading: true,
+  }) : null;
+  const pylonMat = sec.id === 4 ? new T.MeshStandardMaterial({
+    color: 0x1642b8, emissive: 0x0ea5e9, emissiveIntensity: 0.35, roughness: 0.25, metalness: 0.5,
+  }) : null;
+
+  for (const cvSpec of st.coverSpecs) {
+    const { x, y, z, w, h, d, style } = cvSpec;
     const grp = new T.Group();
     grp.position.set(x, y, z);
 
-    if (sec.id === 0 && style !== "pillar") { // Forest sculpted gnarled trunk + lush canopy
-      const trunkMat = toon(0x6e472b, st.grad);
-      const bark = new T.Mesh(new T.CylinderGeometry(0.32, 0.62, h, 7), trunkMat);
+    if (sec.id === 0) {
+      const bark = new T.Mesh(new T.CylinderGeometry(0.32, 0.62, h, 7), toon(0x6e472b, st.grad));
       bark.position.y = h * 0.5;
       bark.castShadow = true; bark.receiveShadow = true;
       grp.add(bark);
@@ -1551,52 +2126,17 @@ function buildSectorWorld(st) {
         crown.castShadow = true; crown.receiveShadow = true;
         grp.add(crown);
       }
-    } else if (sec.id === 1) { // Desert tapered jagged sandstone spires, boulders & natural arches
-      const sandMat = new T.MeshStandardMaterial({
-        color: 0xd48442,
-        bumpMap: bumpTex,
-        bumpScale: 0.25,
-        roughness: 0.88,
-        flatShading: true,
-      });
-      if (isArch) {
-        for (const side of [-0.95, 0.95]) {
-          const leg = new T.Mesh(new T.CylinderGeometry(0.38, 0.62, h, 6), sandMat);
-          leg.position.set(side, h * 0.5, 0);
-          leg.rotation.z = side > 0 ? 0.18 : -0.18;
-          leg.castShadow = true; leg.receiveShadow = true;
-          grp.add(leg);
-        }
-        const span = new T.Mesh(new T.DodecahedronGeometry(0.85, 0), sandMat);
-        span.scale.set(1.75, 0.52, 0.85);
-        span.position.set(0, h * 0.92, 0);
-        span.castShadow = true; span.receiveShadow = true;
-        grp.add(span);
-      } else {
-        addRockSpireVisual(grp, h * 1.15, Math.max(w, d) * 0.62, sandMat, 3);
-      }
-    } else if (sec.id === 2) { // Ice translucent faceted crystal shards
-      const iceMat = new T.MeshStandardMaterial({
-        color: 0xa5f3fc,
-        emissive: 0x0891b2,
-        emissiveIntensity: 0.22,
-        roughness: 0.14,
-        metalness: 0.18,
-        transparent: true,
-        opacity: 0.88,
-        flatShading: true,
-      });
+    } else if (sec.id === 2) {
       addRockSpireVisual(grp, h * 1.2, Math.max(w, d) * 0.58, iceMat, 3);
-    } else if (sec.id === 3) { // Mountain stratified slate spires
+    } else if (sec.id === 3) {
       addRockSpireVisual(grp, h * 1.15, Math.max(w, d) * 0.60, cliffMat, 2);
-    } else { // Sector 5 (Carthage) glowing cyber pylons
-      const pylonMat = new T.MeshStandardMaterial({ color: 0x1642b8, emissive: 0x0ea5e9, emissiveIntensity: 0.35, roughness: 0.25, metalness: 0.5 });
-      const cyl = new T.Mesh(new T.CylinderGeometry(0.42, 0.72, h, 6), pylonMat);
-      cyl.position.y = h * 0.5;
-      cyl.castShadow = true; cyl.receiveShadow = true;
-      const ring = new T.Mesh(new T.TorusGeometry(0.68, 0.06, 6, 18), new T.MeshBasicMaterial({ color: 0x00f0ff }));
-      ring.rotation.x = Math.PI / 2; ring.position.y = h * 0.72;
-      grp.add(cyl, ring);
+    } else { // Sector 5 angular modular Carthage data terminal block
+      const base = new T.Mesh(new T.BoxGeometry(w, h, d), pylonMat);
+      base.position.y = h * 0.5;
+      base.castShadow = true; base.receiveShadow = true;
+      const band = new T.Mesh(new T.BoxGeometry(w + 0.08, 0.16, d + 0.08), new T.MeshBasicMaterial({ color: 0x00f0ff }));
+      band.position.y = h * 0.72;
+      grp.add(base, band);
     }
 
     const forestHeight = sec.id === 0 ? h * 5.4 : h;
@@ -1604,107 +2144,60 @@ function buildSectorWorld(st) {
     world.add(grp);
     st.covers.push(grp);
     st.colliders.push({
-      minX: x - w / 2, maxX: x + w / 2,
-      minY: y, maxY: y + forestHeight,
-      minZ: z - d / 2, maxZ: z + d / 2,
-      kind: "cover",
+      minX: x - w / 2, maxX: x + w / 2, minY: y, maxY: y + forestHeight,
+      minZ: z - d / 2, maxZ: z + d / 2, kind: "cover",
     });
   }
 
-  // Central sculpted floating arena around Way Tower
-  addPlatform(0, 0, 0, 26, 3.2, 26);
-  buildWayTower(st, world, rng);
-
-  // Inner Way Tower collider
-  st.colliders.push({
-    minX: -1.1, maxX: 1.1, minY: 0, maxY: 16, minZ: -1.1, maxZ: 1.1, kind: "cover",
-  });
-
-  // 4 cardinal bridges & 8 sculpted outer platforms (zero Z-fighting bias)
-  const outerCount = 8;
-  st.spawnPads = [];
-  for (let i = 0; i < outerCount; i++) {
-    const ang = (i / outerCount) * Math.PI * 2;
-    const dist = 24 + (i % 2 === 0 ? 2 : 5);
-    const py = sec.id === 3 ? (i % 2 === 0 ? 1.8 : 3.4) : (rng() > 0.55 ? 1.4 : 0.0);
-    const px = Math.cos(ang) * dist;
-    const pz = Math.sin(ang) * dist;
-    const pw = 10 + Math.floor(rng() * 3) * 2;
-    addPlatform(px, py, pz, pw, 2.6, pw, 0.0);
-
-    // Bridge or stepping pad inward toward central plateau (visual +0.025m prevents Z-fighting)
-    const bx = Math.cos(ang) * 16.5;
-    const bz = Math.sin(ang) * 16.5;
-    const by = py * 0.5;
-    addPlatform(bx, by, bz, i % 2 === 0 ? 5.2 : 4.2, 1.4, i % 2 === 0 ? 5.2 : 4.2, 0.025);
-
-    if (i % 2 === 0) {
-      st.spawnPads.push({ x: px, y: py + 0.1, z: pz, yaw: Math.atan2(px, pz), pitch: 0.12 });
-    } else {
-      const pkind = (i - 1) >> 1;
-      const pmesh = buildPickupMesh(pkind, st.grad);
-      pmesh.position.set(px, py + 1.0, pz);
-      world.add(pmesh);
-      st.pickups.push({ id: pkind, x: px, y: py, z: pz, kind: pkind, cd: 0, mesh: pmesh });
-    }
-
-    // Sector-themed cover & landmarks
-    if (sec.id === 0) {
-      addCover(px + 2.6, py, pz + 2.6, 1.2, 3.4, 1.2, "tree");
-    } else if (sec.id === 1) {
-      addCover(px - 2.4, py, pz + 1.8, 1.7, 2.9, 1.7, "rock", i % 2 === 1);
-    } else if (sec.id === 2) {
-      addCover(px + 2.2, py, pz - 2.2, 1.5, 2.8, 1.5, "ice");
-    } else if (sec.id === 3) {
-      addCover(px - 2.2, py, pz - 2.2, 1.6, 2.5, 1.6, "spire");
-      const padMesh = new T.Mesh(new T.CylinderGeometry(1.15, 1.25, 0.22, 18), new T.MeshBasicMaterial({ color: 0x00f0ff }));
-      padMesh.position.set(bx, by + 0.14, bz);
-      padMesh.add(makeGlowSprite(0x00f0ff, 2.8, 0.55));
-      world.add(padMesh);
-      st.jumpPads.push({ x: bx, y: by, z: bz, r: 1.5, mesh: padMesh });
-    } else {
-      addCover(px + 2.2, py, pz + 2.2, 1.5, 2.4, 1.5, "pylon");
-    }
-  }
-
-  // Cover landmarks inside central plateau around Way Tower
-  for (let c = 0; c < 4; c++) {
-    const ca = (c * Math.PI) / 2 + Math.PI / 4;
-    addCover(Math.cos(ca) * 8.2, 0, Math.sin(ca) * 8.2, 1.6, 2.5, 1.6, "pillar", sec.id === 1 && c % 2 === 0);
-  }
-
   if (sec.id === 4) {
-    buildCarthageChamber(world);
+    buildCarthageChamber(world, sec.edge);
   } else {
     const slug = { 0: "forest", 2: "ice", 3: "mountain" }[sec.id];
     loadSectorScenery(st, world, slug, topMat, cliffMat);
   }
 
-  // Custom GLSL animated Digital Sea far below the floating plateaus
   buildDigitalSea(st, world, sec);
 }
 
 function buildPickupMesh(kind, grad) {
   const T = window.THREE;
   const g = new T.Group();
-  const cols = [0xa855f7, 0xf97316, 0x38bdf8, 0x22c55e];
+  const cols = [0xa855f7, 0x3b82f6, 0xef4444, 0x22c55e];
   const col = cols[kind] || 0x00e5ff;
-  const mat = toon(col, grad, col, 0.55);
   if (kind === 3) {
-    const box = new T.Mesh(new T.OctahedronGeometry(0.55, 0), mat);
+    const mat = toon(col, grad, col, 0.55);
+    const box = new T.Mesh(new T.OctahedronGeometry(0.48, 0), mat);
+    box.position.y = 0.18;
     box.castShadow = true;
     g.add(box);
+    const cage = new T.Mesh(
+      new T.OctahedronGeometry(0.64, 0),
+      new T.MeshBasicMaterial({ color: 0x86efac, wireframe: true, transparent: true, opacity: 0.55 }),
+    );
+    cage.position.y = 0.18;
+    g.add(cage);
   } else {
-    const board = new T.Mesh(new T.BoxGeometry(0.68, 0.16, 1.38), mat);
-    board.castShadow = true;
-    g.add(board);
+    const mini = buildVehicleModel(kind, grad, 0.72);
+    mini.rotation.set(0.14, 0.35, 0.08);
+    g.add(mini);
   }
-  g.add(makeGlowSprite(col, 1.8, 0.62));
+  const spr = makeGlowSprite(col, 1.85, 0.62);
+  spr.position.y = 0.22;
+  g.add(spr);
   return g;
 }
 
 function groundHeightAt(st, x, y, z, rad, platformsOnly = false) {
-  let best = st.sector === 1 && y >= -0.85 && onDesertPlateau(x, z) ? 0 : null;
+  let best = st.sector === 1 && y >= -0.95 && pointInPolyXZ(DESERT_RIM, x, z) ? 0 : null;
+  for (const tp of (st.terrainPolys || [])) {
+    if (x + rad * 0.2 < tp.minX || x - rad * 0.2 > tp.maxX || z + rad * 0.2 < tp.minZ || z - rad * 0.2 > tp.maxZ) continue;
+    const hit = pointInPolyXZ(tp.poly, x, z)
+      || (rad > 0 && (pointInPolyXZ(tp.poly, x + rad * 0.45, z) || pointInPolyXZ(tp.poly, x - rad * 0.45, z)
+        || pointInPolyXZ(tp.poly, x, z + rad * 0.45) || pointInPolyXZ(tp.poly, x, z - rad * 0.45)));
+    if (!hit) continue;
+    const h = tp.yAt(x, z);
+    if (y >= h - 0.95 && (best === null || h > best)) best = h;
+  }
   for (const c of st.colliders) {
     if (platformsOnly && c.kind !== "plat") continue;
     if (x + rad > c.minX && x - rad < c.maxX && z + rad > c.minZ && z - rad < c.maxZ) {
@@ -1893,6 +2386,8 @@ LYOKO.show = function (room, box) {
     simTick: 0,
     evSeq: 1,
     outEvents: [],
+    fxPulses: [],
+    vfx: null,
     shoulder: 1,
     specFollow: -1,
     specYaw: 0.7,
@@ -1915,9 +2410,12 @@ LYOKO.show = function (room, box) {
   LYOKO.state = st;
 
   // Build Warriors from room players & Warrior selections
+  const vkMap = room.vkind || {};
   for (let s = 0; s < players.length; s++) {
     const addr = players[s];
     const cid = clamp(Number(chars[addr] ?? chars[String(addr)] ?? s) || 0, 0, 4);
+    const vkRaw = vkMap[s] ?? vkMap[String(s)];
+    const defVk = [0, 2, 2, 1, 1][cid] ?? 0;
     const ang = (s / Math.max(1, players.length)) * Math.PI * 2;
     const rad = 24;
     const wx = Math.cos(ang) * rad, wz = Math.sin(ang) * rad;
@@ -1939,6 +2437,7 @@ LYOKO.show = function (room, box) {
       flags: FLAG_ALIVE | FLAG_GROUNDED,
       grounded: true,
       vehicleT: 0,
+      vehicleKind: vkRaw !== undefined ? clamp(Number(vkRaw) || 0, 0, 2) : defVk,
       shieldT: 0,
       abilityT: 0,
       attackT: 0,
@@ -1977,13 +2476,19 @@ LYOKO.show = function (room, box) {
       scene.background = new T.Color(sec.horizon);
       scene.fog = new T.FogExp2(sec.fog, sec.fogDensity || 0.0058);
 
-      const cam = new T.PerspectiveCamera(62, (cv.clientWidth || 640) / Math.max(1, cv.clientHeight || 400), 0.2, 380);
+      const cam = new T.PerspectiveCamera(56, (cv.clientWidth || 640) / Math.max(1, cv.clientHeight || 400), 0.2, 380);
       scene.add(new T.HemisphereLight(sec.hemiSky, sec.hemiGround, 1.05));
 
       const gl = renderer.getContext();
       const dbgExt = gl && gl.getExtension && gl.getExtension("WEBGL_debug_renderer_info");
       const glName = dbgExt ? String(gl.getParameter(dbgExt.UNMASKED_RENDERER_WEBGL)) : "";
-      const shSize = /swiftshader/i.test(glName) ? 512 : 1024;
+      const isSwift = /swiftshader/i.test(glName);
+      st.isSwiftShader = isSwift;
+      if (isSwift) {
+        st.dpr = Math.min(st.dpr, 0.85);
+        renderer.setPixelRatio(st.dpr);
+      }
+      const shSize = isSwift ? 512 : 1024;
 
       const [sdx, sdy, sdz] = sec.sunDir || [0.5, 0.6, 0.6];
       const sun = new T.DirectionalLight(sec.sunCol, sec.sunInt);
@@ -1996,8 +2501,8 @@ LYOKO.show = function (room, box) {
       sun.shadow.camera.bottom = -40;
       sun.shadow.camera.near = 5;
       sun.shadow.camera.far = 135;
-      sun.shadow.bias = -0.0006;
-      sun.shadow.normalBias = 0.025;
+      sun.shadow.bias = -0.0008;
+      sun.shadow.normalBias = 0.045;
       scene.add(sun);
 
       const rim = new T.DirectionalLight(sec.edge, 0.58);
@@ -2041,17 +2546,11 @@ LYOKO.show = function (room, box) {
   }
   if (!st.webgl) {
     // Headless/no-WebGL deterministic fallback geometry & Co-op waves still run!
-    st.colliders = [{ minX: -13, maxX: 13, minY: -3.2, maxY: 0, minZ: -13, maxZ: 13, kind: "plat" }];
-    st.jumpPads = [];
-    st.pickups = [];
-    st.spawnPads = st.warriors.map((w, i) => ({ x: Math.cos(i) * 8, y: 0.1, z: Math.sin(i) * 8, yaw: 0 }));
-    if (sector === 1) {
-      setDesertLayout(st);
-      st.warriors.forEach((w, index) => {
-        if (index === meSeat && room.mine) return;
-        Object.assign(w, st.spawnPads[index % st.spawnPads.length]);
-      });
-    }
+    buildSectorLayoutSpec(st, mulberry32(st.seed));
+    st.warriors.forEach((w, index) => {
+      if (index === meSeat && room.mine) return;
+      if (st.spawnPads.length) Object.assign(w, st.spawnPads[index % st.spawnPads.length]);
+    });
     if (st.mode === 1) spawnMonstersForWave(st, st.wave);
   }
 
@@ -2082,6 +2581,12 @@ LYOKO.updateRoomMeta = function (room) {
   if (!st) return;
   st.room = room;
   if (!st.spec) st.isHost = room.h === GC.me();
+  if (room.vkind) {
+    st.warriors.forEach((w) => {
+      const vk = room.vkind[w.seat] ?? room.vkind[String(w.seat)];
+      if (vk !== undefined) w.vehicleKind = clamp(Number(vk) || 0, 0, 2);
+    });
+  }
   if (room.results && !st.matchOver) LYOKO.showResults(room.results);
 };
 
@@ -2124,7 +2629,7 @@ LYOKO.unmount = function () {
   }
   if (st.renderer) {
     try {
-      disposeLyokoObject(st.scene);
+      disposeLyokoObject(st.scene, st);
       st.renderer.dispose();
     } catch (e) { /* ignore */ }
   }
@@ -2462,35 +2967,223 @@ function triggerAbility(st) {
     me.vx += -Math.sin(me.yaw) * 18;
     me.vz += -Math.cos(me.yaw) * 18;
   }
+  spawnAbilityVfx(st, me.charId, me.x, me.y, me.z, me.yaw);
   queueEv(st, { k: "ability", a: me.x, b: me.y, c: me.z, by: me.seat, tgt: 255, v1: me.charId, v2: 1 });
 }
 
-function spawnProjectile(st, ownerSeat, kind, x, y, z, vx, vy, vz, dmg, life, rad, isMon = false) {
+function ensureVfxBank(st) {
+  if (st.vfx) return st.vfx;
+  if (!st.scene || typeof window.THREE === "undefined") return null;
+  const T = window.THREE;
+  const arrowGeo = new T.CylinderGeometry(0.025, 0.085, 0.90, 6);
+  arrowGeo.rotateX(Math.PI / 2);
+  const orbGeo = new T.SphereGeometry(0.25, 10, 8);
+  const orbHaloGeo = new T.TorusGeometry(0.34, 0.03, 6, 16);
+  const fanGeo = new T.CylinderGeometry(0.32, 0.05, 0.036, 8, 1, false, -Math.PI * 0.45, Math.PI * 0.9);
+  const arcGeo = new T.TorusGeometry(0.72, 0.075, 6, 14, Math.PI * 0.82);
+  arcGeo.rotateZ(Math.PI * 0.09);
+  arcGeo.rotateX(Math.PI / 2);
+  const cleaveGeo = new T.TorusGeometry(0.86, 0.095, 6, 14, Math.PI * 0.88);
+  cleaveGeo.rotateZ(Math.PI * 0.06);
+  cleaveGeo.rotateX(Math.PI / 2);
+  const monBoltGeo = new T.CylinderGeometry(0.035, 0.075, 0.78, 6);
+  monBoltGeo.rotateX(Math.PI / 2);
+  const monRingGeo = new T.TorusGeometry(0.95, 0.09, 6, 22);
+  monRingGeo.rotateX(Math.PI / 2);
+
+  const impactRingGeo = new T.RingGeometry(0.20, 0.44, 18);
+  impactRingGeo.rotateX(-Math.PI / 2);
+  const teleRingGeo = new T.TorusGeometry(1.0, 0.024, 6, 32);
+  teleRingGeo.rotateX(Math.PI / 2);
+  const sprintEchoGeo = new T.CapsuleGeometry(0.22, 0.92, 4, 8);
+  const smokePuffGeo = new T.IcosahedronGeometry(0.46, 1);
+  const voxelGeo = new T.BoxGeometry(0.22, 0.22, 0.22);
+  const scanColGeo = new T.CylinderGeometry(0.76, 0.76, 2.55, 22, 1, true);
+
+  const geos = [
+    arrowGeo, orbGeo, orbHaloGeo, fanGeo, arcGeo, cleaveGeo, monBoltGeo, monRingGeo,
+    impactRingGeo, teleRingGeo, sprintEchoGeo, smokePuffGeo, voxelGeo, scanColGeo,
+  ];
+  const coreMat = new T.MeshBasicMaterial({ color: 0xffffff });
+  const mats = {
+    core: coreMat,
+    0: new T.MeshBasicMaterial({ color: 0xd8b4fe }),
+    1: new T.MeshBasicMaterial({ color: 0xff6eb4 }),
+    2: new T.MeshBasicMaterial({ color: 0xf43f5e }),
+    3: new T.MeshBasicMaterial({ color: 0x38bdf8 }),
+    4: new T.MeshBasicMaterial({ color: 0x60a5fa }),
+    mon: new T.MeshBasicMaterial({ color: 0xff1e42 }),
+  };
+  const tex = makeGlowTexture();
+  const glowMats = {};
+  const voxelMats = {};
+  for (const hex of [0xc084fc, 0xff5fa2, 0xf43f5e, 0x38bdf8, 0x60a5fa, 0xff1e42, 0x00e5ff]) {
+    glowMats[hex] = new T.SpriteMaterial({
+      map: tex, color: hex, transparent: true, opacity: 0.92,
+      blending: T.AdditiveBlending, depthWrite: false,
+    });
+    voxelMats[hex] = new T.MeshBasicMaterial({ color: hex });
+  }
+  st.disposables.push(...geos, ...Object.values(mats), ...Object.values(glowMats), ...Object.values(voxelMats));
+  st.vfx = {
+    geos: { arrowGeo, orbGeo, orbHaloGeo, fanGeo, arcGeo, cleaveGeo, monBoltGeo, monRingGeo, impactRingGeo, teleRingGeo, sprintEchoGeo, smokePuffGeo, voxelGeo, scanColGeo },
+    mats, glowMats, voxelMats, tex,
+  };
+  return st.vfx;
+}
+
+function makeScanColMaterial(colHex) {
+  const T = window.THREE;
+  return new T.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    side: T.DoubleSide,
+    blending: T.AdditiveBlending,
+    uniforms: {
+      uColor: { value: new T.Color(colHex) },
+      uProg: { value: 0 },
+    },
+    vertexShader: `
+      varying vec2 vUv;
+      varying vec3 vN;
+      varying vec3 vV;
+      void main() {
+        vUv = uv;
+        vec4 mv = modelViewMatrix * vec4(position, 1.0);
+        vN = normalize(normalMatrix * normal);
+        vV = normalize(-mv.xyz);
+        gl_Position = projectionMatrix * mv;
+      }
+    `,
+    fragmentShader: `
+      uniform vec3 uColor;
+      uniform float uProg;
+      varying vec2 vUv;
+      varying vec3 vN;
+      varying vec3 vV;
+      void main() {
+        float fres = pow(1.0 - abs(dot(normalize(vN), normalize(vV))), 1.35);
+        float scan = smoothstep(0.15, 0.92, abs(sin((vUv.y - uProg * 1.8) * 34.0)));
+        float cols = 0.55 + 0.45 * sin(vUv.x * 50.265);
+        float edgeFade = smoothstep(0.0, 0.14, vUv.y) * (1.0 - smoothstep(0.84, 1.0, vUv.y));
+        float alpha = (0.10 + 0.68 * fres) * (0.35 + 0.65 * scan) * cols * edgeFade * (1.0 - uProg);
+        vec3 col = mix(uColor, vec3(0.92, 0.99, 1.0), 0.45 * fres + 0.25 * scan);
+        gl_FragColor = vec4(col, alpha);
+      }
+    `,
+  });
+}
+
+function getSharedGlowMat(bank, colHex) {
+  if (!bank.glowMats[colHex]) {
+    const m = new window.THREE.SpriteMaterial({
+      map: bank.tex, color: colHex, transparent: true, opacity: 0.92,
+      blending: window.THREE.AdditiveBlending, depthWrite: false,
+    });
+    bank.glowMats[colHex] = m;
+    LYOKO.state?.disposables?.push(m);
+  }
+  return bank.glowMats[colHex];
+}
+
+function spawnFxPulse(st, kind, x, y, z, colHex, life = 0.45, yaw = 0) {
+  const bank = ensureVfxBank(st);
+  if (!bank) return;
+  const T = window.THREE;
+  let geo = bank.geos.impactRingGeo;
+  let additive = true;
+  let opacity = 0.85;
+  if (kind === "tele") { geo = bank.geos.teleRingGeo; opacity = 0.64; }
+  else if (kind === "echo") { geo = bank.geos.sprintEchoGeo; additive = false; opacity = 0.36; }
+  else if (kind === "smoke") { geo = bank.geos.smokePuffGeo; additive = false; opacity = 0.65; }
+  else if (kind === "scan") { geo = bank.geos.scanColGeo; }
+  const mat = kind === "scan"
+    ? makeScanColMaterial(colHex)
+    : new T.MeshBasicMaterial({
+      color: colHex,
+      transparent: true,
+      opacity,
+      side: T.DoubleSide,
+      blending: additive ? T.AdditiveBlending : T.NormalBlending,
+      depthWrite: false,
+    });
+  const mesh = new T.Mesh(geo, mat);
+  mesh.position.set(x, y, z);
+  mesh.rotation.y = yaw;
+  st.scene.add(mesh);
+  st.fxPulses.push({ kind, mesh, mat, life, maxLife: life, baseScale: kind === "tele" ? 0.8 : 1.0 });
+}
+
+function spawnAbilityVfx(st, charId, x, y, z, yaw = 0) {
+  if (!st.scene || typeof window.THREE === "undefined") return;
+  if (charId === 0) {
+    spawnFxPulse(st, "impact", x, y + 0.95, z, 0xc084fc, 0.45, yaw);
+  } else if (charId === 1) {
+    spawnFxPulse(st, "impact", x, y + 0.35, z, 0xff5fa2, 0.50, yaw);
+  } else if (charId === 2) {
+    spawnFxPulse(st, "tele", x, y + 0.72, z, 0xe11d48, 0.55, yaw);
+  } else if (charId === 3) {
+    spawnFxPulse(st, "echo", x, y + 0.95, z, 0x06b6d4, 0.40, yaw);
+  } else {
+    for (let i = 0; i < 4; i++) {
+      const a = (i / 4) * Math.PI * 2;
+      spawnFxPulse(st, "smoke", x + Math.cos(a) * 0.5, y + 0.85, z + Math.sin(a) * 0.5, 0x2a183b, 0.52, yaw);
+    }
+  }
+}
+
+function spawnProjectile(st, ownerSeat, kind, x, y, z, vx, vy, vz, dmg, life, rad, isMon = false, monType = -1) {
   let mesh = null;
-  if (st.scene && typeof window.THREE !== "undefined") {
+  let spinY = 0;
+  const bank = ensureVfxBank(st);
+  if (bank) {
     const T = window.THREE;
     const cols = [0xc084fc, 0xff5fa2, 0xf43f5e, 0x38bdf8, 0x60a5fa];
     const col = isMon ? 0xff1e42 : (cols[kind] || 0x00e5ff);
-    mesh = new T.Mesh(
-      kind === 1 ? new T.SphereGeometry(0.26, 10, 8) : new T.BoxGeometry(0.14, 0.14, 0.72),
-      new T.MeshBasicMaterial({ color: 0xffffff }),
-    );
-    mesh.add(makeGlowSprite(col, Math.max(1.1, rad * 2.8), 0.92));
+    let geo = bank.geos.arrowGeo;
+    const mat = isMon ? bank.mats.mon : (bank.mats[kind] || bank.mats.core);
+    if (isMon) {
+      geo = monType === 3 ? bank.geos.monRingGeo : bank.geos.monBoltGeo;
+    } else if (kind === 1) {
+      geo = bank.geos.orbGeo;
+    } else if (kind === 2) {
+      geo = bank.geos.fanGeo;
+      spinY = 18;
+    } else if (kind === 3) {
+      geo = bank.geos.arcGeo;
+    } else if (kind === 4) {
+      geo = bank.geos.cleaveGeo;
+    }
+    mesh = new T.Mesh(geo, mat);
+    if (!isMon && kind === 1) {
+      const halo = new T.Mesh(bank.geos.orbHaloGeo, bank.mats.core);
+      mesh.add(halo);
+    }
+    const sp = new T.Sprite(getSharedGlowMat(bank, col));
+    const gSize = Math.max(1.1, rad * (isMon && monType === 3 ? 3.4 : 2.6));
+    sp.scale.set(gSize, gSize, 1);
+    mesh.add(sp);
     mesh.position.set(x, y, z);
     mesh.lookAt(x + vx, y + vy, z + vz);
     st.scene.add(mesh);
   }
-  st.projectiles.push({ ownerSeat, kind, isMon, x, y, z, vx, vy, vz, dmg, life, rad, mesh });
+  st.projectiles.push({ ownerSeat, kind, isMon, monType, spinY, x, y, z, vx, vy, vz, dmg, life, rad, mesh });
 }
 
 function spawnVoxelBurst(st, x, y, z, colHex, count = 14) {
   lyPlaySfx("devirt");
-  if (!st.scene || typeof window.THREE === "undefined") return;
+  const bank = ensureVfxBank(st);
+  if (!bank) return;
   const T = window.THREE;
-  const geo = new T.BoxGeometry(0.24, 0.24, 0.24);
-  const mat = new T.MeshBasicMaterial({ color: colHex });
+  // Season 4 digital vertical scan-line column around the devirtualizing entity
+  spawnFxPulse(st, "scan", x, y + 1.15, z, colHex, 0.65, 0);
+  if (!bank.voxelMats[colHex]) {
+    bank.voxelMats[colHex] = new T.MeshBasicMaterial({ color: colHex });
+    st.disposables.push(bank.voxelMats[colHex]);
+  }
+  const mat = bank.voxelMats[colHex];
   for (let i = 0; i < count; i++) {
-    const m = new T.Mesh(geo, mat);
+    const m = new T.Mesh(bank.geos.voxelGeo, mat);
     m.position.set(x, y + 0.8, z);
     st.scene.add(m);
     const a = Math.random() * Math.PI * 2;
@@ -2537,15 +3230,25 @@ function spawnMonstersForWave(st, wave) {
 
   list.forEach((mtype, idx) => {
     const def = LY_MON_DEFS[mtype];
-    const ang = (idx / list.length) * Math.PI * 2 + rng() * 0.4;
-    const dist = 20 + (idx % 2) * 5;
-    const mx = Math.cos(ang) * dist;
-    const mz = Math.sin(ang) * dist;
+    let mx, mz;
+    if (st.monSpawns && st.monSpawns.length && mtype !== 2) {
+      const pt = st.monSpawns[idx % st.monSpawns.length];
+      mx = pt[0] + (rng() - 0.5) * 1.8;
+      mz = pt[1] + (rng() - 0.5) * 1.8;
+    } else {
+      const ang = (idx / list.length) * Math.PI * 2 + rng() * 0.4;
+      const dist = 18 + (idx % 2) * 4;
+      mx = Math.cos(ang) * dist;
+      mz = Math.sin(ang) * dist;
+    }
+    const floor = groundHeightAt(st, mx, Infinity, mz, def.r, true);
+    if (floor === null && mtype !== 2) { mx = 0; mz = 8.5 * (idx % 2 ? 1 : -1); }
+    const startFloor = groundHeightAt(st, mx, Infinity, mz, def.r, true) ?? 0;
     const mon = {
       id: wave * 16 + idx,
       type: mtype,
       x: mx,
-      y: def.yOff + (groundHeightAt(st, mx, Infinity, mz, def.r, true) ?? 0),
+      y: def.yOff + startFloor,
       z: mz,
       yaw: Math.atan2(-mx, -mz),
       hp: def.hp,
@@ -2731,6 +3434,7 @@ function stepLocalPlayer(st, dt) {
         me.hp = Math.min(100, me.hp + 40);
       } else {
         me.vehicleT = 12.0;
+        me.vehicleKind = pk.kind;
       }
       lyPlaySfx("pickup");
       queueEv(st, { k: "pickup", a: pk.x, b: pk.y, c: pk.z, by: me.seat, tgt: 255, v1: pk.id, v2: pk.kind });
@@ -2814,9 +3518,13 @@ function stepProjectiles(st, dt) {
     p.x += p.vx * dt;
     p.y += p.vy * dt;
     p.z += p.vz * dt;
-    if (p.mesh) p.mesh.position.set(p.x, p.y, p.z);
+    if (p.mesh) {
+      p.mesh.position.set(p.x, p.y, p.z);
+      if (p.spinY) p.mesh.rotation.y += p.spinY * dt;
+    }
 
     let hit = p.life <= 0;
+    let impacted = false;
     // Check monster hits (when projectile belongs to a Warrior)
     if (!hit && !p.isMon && st.mode === 1) {
       for (const m of st.monsters) {
@@ -2826,6 +3534,7 @@ function stepProjectiles(st, dt) {
         const dist = Math.hypot(p.x - m.x, p.y - centerY, p.z - m.z);
         if (dist <= def.r + p.rad) {
           hit = true;
+          impacted = true;
           if (p.ownerSeat === st.meSeat) {
             const toHitX = p.x - m.x, toHitZ = p.z - m.z;
             const fwdX = Math.sin(m.yaw), fwdZ = Math.cos(m.yaw);
@@ -2844,12 +3553,17 @@ function stepProjectiles(st, dt) {
         const d = Math.hypot(p.x - me.x, p.y - (me.y + 0.9), p.z - me.z);
         if (d <= p.rad + 0.55) {
           hit = true;
+          impacted = true;
           hurtLocalWarrior(st, p.dmg, p.isMon ? 254 : p.ownerSeat);
         }
       }
     }
 
     if (hit) {
+      if (impacted) {
+        const ic = p.isMon ? 0xff1e42 : (LY_CHARS[p.kind]?.color || 0x00e5ff);
+        spawnFxPulse(st, "impact", p.x, p.y, p.z, ic, 0.28, 0);
+      }
       if (p.mesh && st.scene) st.scene.remove(p.mesh);
       st.projectiles.splice(i, 1);
     }
@@ -2874,12 +3588,29 @@ function stepCoopMonsters(st, dt) {
     }
     const dx = tx - m.x, dz = tz - m.z;
     const dist = Math.hypot(dx, dz);
-    m.yaw = Math.atan2(dx, dz);
+    const goalYaw = Math.atan2(dx, dz);
+    m.yaw = goalYaw;
     if (dist > (m.type === 1 ? 6.5 : 4.2)) {
-      m.x += (dx / dist) * def.spd * dt;
-      m.z += (dz / dist) * def.spd * dt;
+      const stepLen = def.spd * dt;
+      if (m.type === 2) {
+        m.x += (dx / dist) * stepLen;
+        m.z += (dz / dist) * stepLen;
+      } else {
+        // Keep ground monsters on valid islands/ramps; steer along connecting bridges if ahead is a chasm.
+        let moved = false;
+        const probes = [0, 0.55, -0.55, 1.05, -1.05, 1.48, -1.48];
+        for (const off of probes) {
+          const a = goalYaw + off;
+          const sx = m.x + Math.sin(a) * stepLen, sz = m.z + Math.cos(a) * stepLen;
+          const aheadX = m.x + Math.sin(a) * Math.max(0.85, stepLen), aheadZ = m.z + Math.cos(a) * Math.max(0.85, stepLen);
+          if (groundHeightAt(st, aheadX, m.y + 1.35, aheadZ, def.r * 0.5, true) !== null) {
+            m.x = sx; m.z = sz; m.yaw = a; moved = true; break;
+          }
+        }
+        if (!moved) { m.x += (dx / dist) * stepLen; m.z += (dz / dist) * stepLen; }
+      }
     }
-    const floor = groundHeightAt(st, m.x, Infinity, m.z, def.r, true);
+    const floor = groundHeightAt(st, m.x, m.type === 2 ? Infinity : (m.y + 1.35), m.z, def.r, true);
     if (m.type === 2) {
       m.y = (floor ?? 0) + def.yOff + Math.sin(st.elapsed * 3 + m.id) * 0.45;
     } else if (floor !== null) {
@@ -2902,7 +3633,7 @@ function stepCoopMonsters(st, dt) {
         const muzzleY = monsterFeetY(m) + def.h * 0.6;
         const vx = targetW.x - m.x, vy = (targetW.y + 0.9) - muzzleY, vz = targetW.z - m.z;
         const n = Math.max(0.1, Math.hypot(vx, vy, vz));
-        spawnProjectile(st, 254, 4, m.x, muzzleY, m.z, (vx / n) * 18, (vy / n) * 18, (vz / n) * 18, def.dmg, 1.5, 0.55, true);
+        spawnProjectile(st, 254, 4, m.x, muzzleY, m.z, (vx / n) * 18, (vy / n) * 18, (vz / n) * 18, def.dmg, 1.5, m.type === 3 ? 0.95 : 0.55, true, m.type);
       }
     }
   }
@@ -2925,8 +3656,9 @@ function stepModeRules(st, dt) {
   const me = !st.spec ? st.warriors[st.meSeat] : null;
   const aliveMons = st.monsters.filter((m) => m.alive).length;
 
+  const ty = st.towerY || 0;
   if (st.mode === 0) { // PvP + Tower Control
-    if (me && me.alive && Math.hypot(me.x, me.z) < 4.9 && Math.abs(me.y) < 3.0) {
+    if (me && me.alive && Math.hypot(me.x, me.z) < 4.9 && Math.abs(me.y - ty) < 3.2) {
       if (st.towerOwner !== me.seat) {
         st.towerOwner = me.seat;
         lyPlaySfx("tower");
@@ -2945,7 +3677,7 @@ function stepModeRules(st, dt) {
     }
   } else { // Co-op: Way Tower Deactivation ("Code: Lyoko") & X.A.N.A. failure
     const canDeactivate = !st.deactivated && (st.wave >= 5 && aliveMons === 0 || (st.wave >= 4 && aliveMons <= 1));
-    const inTower = me && me.alive && Math.hypot(me.x, me.z) < 4.8 && Math.abs(me.y) < 3.0;
+    const inTower = me && me.alive && Math.hypot(me.x, me.z) < 4.8 && Math.abs(me.y - ty) < 3.2;
     if (st.dom.ltCode) st.dom.ltCode.hidden = !(canDeactivate && inTower);
     const holdingCode = inTower && (LYOKO.keys.has("f") || st.touchBtns.code);
     if (canDeactivate && holdingCode) {
@@ -3050,8 +3782,20 @@ function stepVisuals(st, dt) {
     tw.auraMat.uniforms.uColor.value.setHex(col);
     tw.ringMat.uniforms.uColor.value.setHex(col);
     tw.beamMat.color.setHex(col);
-    tw.beamMat.opacity = 0.16 + 0.07 * Math.sin(st.elapsed * 3.0);
+    tw.beamMat.opacity = (tw.facade.visible ? 0.16 : 0.07) + 0.04 * Math.sin(st.elapsed * 3.0);
     tw.portalMat.color.setHex(col);
+    if (tw.codeRings) {
+      const ch = st.deactivated ? 1.0 : (st.towerHold > 0 ? clamp(st.towerHold / 3.0, 0.05, 1) : 0);
+      tw.codeRingMat.opacity = st.deactivated ? 0.85 : (ch > 0 ? 0.52 + 0.32 * ch : 0);
+      tw.codeRingMat.color.setHex(st.deactivated ? 0xffffff : 0x99f6ff);
+      tw.codeRings.forEach((cr, idx) => {
+        cr.visible = ch > 0;
+        if (!cr.visible) return;
+        const cyc = ((st.elapsed * 0.72 + idx / 3) % 1);
+        cr.position.y = 0.8 + cyc * (18.5 * Math.max(0.25, ch));
+        cr.scale.setScalar(1.0 + 0.24 * Math.sin(cyc * Math.PI));
+      });
+    }
   }
 
   // Warriors (embedded GLB animation playback + upgraded anime procedural rigs)
@@ -3063,6 +3807,8 @@ function stepVisuals(st, dt) {
     mod.root.position.set(w.x, w.y, w.z);
     mod.root.rotation.y = w.yaw + Math.PI;
     const spd = Math.hypot(w.vx, w.vz);
+    const vk = clamp(Number(w.vehicleKind ?? ([0, 2, 2, 1, 1][w.charId] ?? 0)), 0, 2);
+    const mounted = w.vehicleT > 0;
     if (mod.mixer && mod.actions) {
       const want = w.attackT > 0 ? "attack" : (!w.grounded ? "jump" : (spd > 0.6 ? "run" : "idle"));
       const nxt = mod.actions[want] || mod.actions.idle || null;
@@ -3074,19 +3820,53 @@ function stepVisuals(st, dt) {
       mod.mixer.update(dt);
     } else if (mod.rig) {
       const r = mod.rig;
-      const swing = spd > 0.6 && w.grounded ? Math.sin(st.elapsed * 12) * 0.55 : 0;
-      r.legL.rotation.x = swing;
-      r.legR.rotation.x = -swing;
-      r.armL.rotation.x = -swing * 0.7;
-      r.armR.rotation.x = w.attackT > 0 ? -1.4 : swing * 0.7;
+      const swing = !mounted && spd > 0.6 && w.grounded ? Math.sin(st.elapsed * 12) * 0.55 : 0;
+      r.legL.rotation.x = mounted ? (vk === 1 ? -0.45 : -0.22) : swing;
+      r.legR.rotation.x = mounted ? (vk === 1 ? -0.45 : 0.16) : -swing;
+      r.armL.rotation.x = mounted ? (vk === 1 ? -0.75 : -0.25) : -swing * 0.7;
+      r.armR.rotation.x = w.attackT > 0 ? -1.4 : (mounted ? (vk === 1 ? -0.75 : 0.15) : swing * 0.7);
       r.shield.visible = w.shieldT > 0;
-      r.hover.visible = w.vehicleT > 0;
-      r.body.position.y = w.vehicleT > 0 ? 0.32 : 0;
+      if (r.shield.visible && w.charId === 4) r.shield.rotation.y += dt * 4.2;
+      r.hover.visible = mounted;
+      if (r.hover.userData?.vehicles) {
+        r.hover.userData.vehicles.forEach((vm, idx) => { vm.visible = idx === vk; });
+      }
+      r.body.position.y = mounted ? (vk === 1 ? 0.46 : vk === 2 ? 0.27 : 0.24) : 0;
+      r.body.rotation.y = mounted && vk === 0 ? 0.42 : 0;
+      r.body.rotation.x = mounted ? (vk === 2 ? 0.24 : vk === 1 ? 0.14 : 0) : 0;
     }
-    if (mod.shield) mod.shield.visible = w.shieldT > 0;
+    if (mod.equipment && mod.equipment.length && w.charId === 2) {
+      const hideR = w.attackT > 0.09;
+      for (const eq of mod.equipment) {
+        if (eq.name === "TessenR") eq.visible = !hideR;
+      }
+    }
+    if (mod.shield) {
+      mod.shield.visible = w.shieldT > 0;
+      if (mod.shield.visible && w.charId === 4) mod.shield.rotation.y += dt * 4.2;
+    }
     if (mod.hover) {
-      mod.hover.visible = w.vehicleT > 0;
-      mod.rider.position.y = mod.hover.visible ? 0.32 : 0;
+      mod.hover.visible = mounted;
+      if (mod.hover.userData?.vehicles) {
+        mod.hover.userData.vehicles.forEach((vm, idx) => { vm.visible = idx === vk; });
+      }
+      if (mod.rider) {
+        mod.rider.position.y = mounted ? (vk === 1 ? 0.46 : vk === 2 ? 0.27 : 0.24) : 0;
+        mod.rider.rotation.y = mounted && vk === 0 ? 0.42 : 0;
+        mod.rider.rotation.x = mounted ? (vk === 2 ? 0.24 : vk === 1 ? 0.14 : 0) : 0;
+      }
+    }
+    if (w.abilityT > 0) {
+      w._trailCd = (w._trailCd || 0) - dt;
+      if (w._trailCd <= 0) {
+        if (w.charId === 3 && spd > 1.2) {
+          spawnFxPulse(st, "echo", w.x, w.y + 0.95, w.z, 0x06b6d4, 0.34, w.yaw);
+          w._trailCd = 0.085;
+        } else if (w.charId === 4) {
+          spawnFxPulse(st, "smoke", w.x + (Math.random() - 0.5) * 0.45, w.y + 0.85, w.z + (Math.random() - 0.5) * 0.45, 0x2a183b, 0.42, w.yaw);
+          w._trailCd = 0.095;
+        }
+      }
     }
     const wings = mod.wings || mod.rig?.wings;
     if (w.charId === 1 && wings) {
@@ -3131,6 +3911,38 @@ function stepVisuals(st, dt) {
       st.voxels.splice(i, 1);
     }
   }
+
+  // Expanding FX pulses (impacts, Telekinesis rings, Super Sprint echoes, Super Smoke, Devirt scan column)
+  for (let i = st.fxPulses.length - 1; i >= 0; i--) {
+    const fx = st.fxPulses[i];
+    fx.life -= dt;
+    const p = 1 - clamp(fx.life / fx.maxLife, 0, 1);
+    if (fx.kind === "tele") {
+      const sc = fx.baseScale + p * 8.8;
+      fx.mesh.scale.set(sc, 1, sc);
+      fx.mat.opacity = 0.64 * (1 - p);
+    } else if (fx.kind === "scan") {
+      const rxz = 1.0 - p * 0.42;
+      fx.mesh.scale.set(rxz, 1.0 + p * 0.48, rxz);
+      if (fx.mat.uniforms?.uProg) fx.mat.uniforms.uProg.value = p;
+      else fx.mat.opacity = 0.82 * (1 - p * p);
+    } else if (fx.kind === "echo") {
+      fx.mesh.scale.setScalar(1.0 + p * 0.14);
+      fx.mat.opacity = 0.36 * (1 - p);
+    } else if (fx.kind === "smoke") {
+      fx.mesh.scale.setScalar(1.0 + p * 0.95);
+      fx.mesh.position.y += dt * 0.6;
+      fx.mat.opacity = 0.65 * (1 - p);
+    } else {
+      fx.mesh.scale.setScalar(1.0 + p * 2.2);
+      fx.mat.opacity = 0.85 * (1 - p);
+    }
+    if (fx.life <= 0) {
+      fx.mesh.removeFromParent();
+      fx.mat.dispose();
+      st.fxPulses.splice(i, 1);
+    }
+  }
 }
 
 function updateCamera(st) {
@@ -3159,19 +3971,27 @@ function updateCamera(st) {
   }
   const me = st.warriors[st.meSeat];
   if (!me) return;
-  const pivot = { x: me.x, y: me.y + 1.45, z: me.z };
-  const fx = -Math.sin(me.yaw), fz = -Math.cos(me.yaw);
+  const wantFov = (!st.spec && (me.vehicleT > 0 || (me.charId === 3 && me.abilityT > 0))) ? 62 : 56;
+  if (Math.abs(st.cam.fov - wantFov) > 0.1) {
+    st.cam.fov = lerp(st.cam.fov, wantFov, 0.18);
+    st.cam.updateProjectionMatrix();
+  }
+  const pivot = { x: me.x, y: me.y + 1.46, z: me.z };
+  const cosP = Math.cos(me.pitch), sinP = Math.sin(me.pitch);
+  const aimX = -Math.sin(me.yaw) * cosP;
+  const aimY = sinP;
+  const aimZ = -Math.cos(me.yaw) * cosP;
   const rx = Math.cos(me.yaw), rz = -Math.sin(me.yaw);
-  const dist = 4.6;
-  const side = 0.65 * st.shoulder;
+  const dist = 5.35;
+  const side = 0.72 * st.shoulder;
   const desired = {
-    x: pivot.x - fx * dist * Math.cos(me.pitch * 0.6) + rx * side,
-    y: pivot.y - Math.sin(me.pitch) * dist * 0.6 + 0.55,
-    z: pivot.z - fz * dist * Math.cos(me.pitch * 0.6) + rz * side,
+    x: pivot.x - aimX * dist + rx * side,
+    y: pivot.y - aimY * dist * 0.55 + 0.44,
+    z: pivot.z - aimZ * dist + rz * side,
   };
   const safe = clampCamRay(st, pivot, desired);
   st.cam.position.set(safe.x, safe.y, safe.z);
-  st.cam.lookAt(pivot.x + fx * 10, pivot.y + Math.sin(me.pitch) * 10, pivot.z + fz * 10);
+  st.cam.lookAt(me.x + aimX * 26, (me.y + 1.32) + aimY * 26, me.z + aimZ * 26);
   finishSky();
 }
 
@@ -3186,7 +4006,8 @@ function updateHud(st) {
     st.dom.lpBar.style.width = `${clamp(focusW.hp, 0, 100)}%`;
     st.dom.lpVal.textContent = Math.round(focusW.hp);
     st.dom.lpWrap.classList.toggle("low", focusW.hp <= 25);
-    st.dom.veh.textContent = focusW.vehicleT > 0 ? "OVERBOARD ACTIVE" : (!focusW.alive ? "DEVIRTUALIZED" : focusW.grounded ? "GROUNDED" : "AIRBORNE");
+    const vehLabel = ["OVERBOARD ACTIVE", "OVERBIKE ACTIVE", "OVERWING ACTIVE"][focusW.vehicleKind] || "OVERBOARD ACTIVE";
+    st.dom.veh.textContent = focusW.vehicleT > 0 ? vehLabel : (!focusW.alive ? "DEVIRTUALIZED" : focusW.grounded ? "GROUNDED" : "AIRBORNE");
     st.dom.skillNm.textContent = cd.skill;
     if (focusW.cooldown > 0) {
       st.dom.skillCd.textContent = `${focusW.cooldown.toFixed(1)}s`;
@@ -3202,7 +4023,7 @@ function updateHud(st) {
     st.dom.topPill.innerHTML = `<span class="t-red">WAVE ${st.wave}/5</span> · ${aliveM} Monsters · Tower ${Math.round(st.towerPct)}%`;
     st.dom.twrFill.style.width = `${clamp(st.towerPct, 0, 100)}%`;
     const canDeact = st.wave >= 5 && aliveM === 0 || (st.wave >= 4 && aliveM <= 1);
-    const showCode = !st.spec && focusW?.alive && Math.hypot(focusW.x, focusW.z) < 5.0 && canDeact;
+    const showCode = !st.spec && focusW?.alive && Math.hypot(focusW.x, focusW.z) < 5.0 && Math.abs(focusW.y - (st.towerY || 0)) < 3.2 && canDeact;
     st.dom.codeBar.hidden = !showCode && st.towerHold <= 0;
     const pct = Math.round((st.towerHold / 3.0) * 100);
     st.dom.codePct.textContent = `${pct}%`;
@@ -3247,10 +4068,26 @@ function drawRadar(st) {
   c.lineWidth = 1;
   c.beginPath(); c.arc(cx, cy, r * 0.5, 0, Math.PI * 2); c.stroke();
   c.beginPath(); c.arc(cx, cy, r, 0, Math.PI * 2); c.stroke();
+  const scale = r / 38;
+  // Faint sector geography footprint on radar
+  c.strokeStyle = "rgba(0, 229, 255, 0.22)";
+  c.lineWidth = 1;
+  if (st.sector === 1) {
+    c.beginPath();
+    DESERT_RIM.forEach(([x, z], idx) => (idx ? c.lineTo(cx + x * scale, cy + z * scale) : c.moveTo(cx + x * scale, cy + z * scale)));
+    c.closePath();
+    c.stroke();
+  } else if (st.terrainPolys && st.terrainPolys.length) {
+    for (const tp of st.terrainPolys) {
+      c.beginPath();
+      tp.poly.forEach(([x, z], idx) => (idx ? c.lineTo(cx + x * scale, cy + z * scale) : c.moveTo(cx + x * scale, cy + z * scale)));
+      c.closePath();
+      c.stroke();
+    }
+  }
   // Way Tower dot
   c.fillStyle = st.mode === 1 ? "#ff2a4b" : "#00e5ff";
   c.beginPath(); c.arc(cx, cy, 4, 0, Math.PI * 2); c.fill();
-  const scale = r / 38;
   for (const m of st.monsters) {
     if (!m.alive) continue;
     c.fillStyle = "#ff4769";
@@ -3272,14 +4109,23 @@ function draw2DFallback(st) {
   c.fillStyle = "#040a18";
   c.fillRect(0, 0, w, h);
   c.strokeStyle = "#00e5ff";
-  c.beginPath();
   if (st.sector === 1) {
+    c.beginPath();
     for (const [x, z] of DESERT_RIM) c.lineTo(cx + x * sc, cy + z * sc);
     c.closePath();
+    c.stroke();
+  } else if (st.terrainPolys && st.terrainPolys.length) {
+    for (const tp of st.terrainPolys) {
+      c.beginPath();
+      tp.poly.forEach(([x, z], idx) => (idx ? c.lineTo(cx + x * sc, cy + z * sc) : c.moveTo(cx + x * sc, cy + z * sc)));
+      c.closePath();
+      c.stroke();
+    }
   } else {
+    c.beginPath();
     c.arc(cx, cy, 13 * sc, 0, Math.PI * 2);
+    c.stroke();
   }
-  c.stroke();
   for (const wr of st.warriors) {
     if (!wr.alive) continue;
     c.fillStyle = LY_CHARS[wr.charId]?.hex || "#fff";
@@ -3335,6 +4181,12 @@ LYOKO.onEvent = function (ev, data) {
       w.remote = data.state;
       w.charId = data.state.char_id ?? w.charId;
     }
+    if (data.vkind) {
+      st.warriors.forEach((wr) => {
+        const vk = data.vkind[wr.seat] ?? data.vkind[String(wr.seat)];
+        if (vk !== undefined) wr.vehicleKind = clamp(Number(vk) || 0, 0, 2);
+      });
+    }
     for (const e of (data.ev || [])) {
       if (e.k === "fire" && w && (st.spec || w.seat !== st.meSeat)) {
         const yaw = e.a, pitch = e.b, ch = e.v1;
@@ -3342,6 +4194,14 @@ LYOKO.onEvent = function (ev, data) {
         const dy = Math.sin(pitch);
         const dz = -Math.cos(yaw) * Math.cos(pitch);
         spawnProjectile(st, w.seat, ch, w.x + dx * 0.7, w.y + 1.25, w.z + dz * 0.7, dx * 28, dy * 28, dz * 28, LY_CHARS[ch]?.dmg || 16, 1.3, 0.5);
+      } else if (e.k === "ability" && e.by !== st.meSeat) {
+        const aw = st.warriors[e.by];
+        spawnAbilityVfx(st, e.v1, e.a, e.b, e.c, aw?.yaw || 0);
+      } else if (e.k === "pickup") {
+        const pw = st.warriors[e.by];
+        if (pw && e.v2 !== 3) pw.vehicleKind = clamp(Number(e.v2) || 0, 0, 2);
+        const pk = st.pickups.find((p) => p.id === e.v1);
+        if (pk && e.by !== st.meSeat) pk.cd = 14.0;
       } else if (e.k === "hit") {
         const att = st.warriors[e.by];
         if (att && e.by !== st.meSeat) att.score += 10;
