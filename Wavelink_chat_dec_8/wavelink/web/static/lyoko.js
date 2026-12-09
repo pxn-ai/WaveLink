@@ -95,10 +95,33 @@ const PVP_MAX_TIME_S = 180;
 const LYOKO = {
   state: null,
   keys: new Set(),
+  debugSkeletons: false,
   _absCache: new Map(),
   _glbBufCache: new Map(),
   _glbTemplateCache: new Map(),
+  _riggedCache: new Map(),
   _inflightLoads: new Map(),
+};
+
+LYOKO.toggleSkeletons = function (on) {
+  LYOKO.debugSkeletons = typeof on === "boolean" ? on : !LYOKO.debugSkeletons;
+  const st = LYOKO.state;
+  if (!st || !st.scene || typeof window.THREE === "undefined") return LYOKO.debugSkeletons;
+  const T = window.THREE;
+  const ents = [...(st.warriors || []), ...(st.monsters || [])];
+  for (const ent of ents) {
+    const mod = ent.model;
+    if (!mod || !mod.root) continue;
+    if (LYOKO.debugSkeletons && mod.hasBones && !mod.skelHelper) {
+      mod.skelHelper = new T.SkeletonHelper(mod.root);
+      st.scene.add(mod.skelHelper);
+    } else if (!LYOKO.debugSkeletons && mod.skelHelper) {
+      st.scene.remove(mod.skelHelper);
+      if (mod.skelHelper.dispose) mod.skelHelper.dispose();
+      mod.skelHelper = null;
+    }
+  }
+  return LYOKO.debugSkeletons;
 };
 
 function mulberry32(seed) {
@@ -120,16 +143,35 @@ function lerpAngle(a, b, t) {
   if (d < -Math.PI) d += Math.PI * 2;
   return a + d * t;
 }
+function dampAngle(a, b, lambda, dt) {
+  return lerpAngle(a, b, 1 - Math.exp(-lambda * dt));
+}
 
-function lyPlaySfx(kind) {
+const LY_FIRE_SFX = ["ly_arrow", "ly_orb", "ly_fan", "ly_sabre", "ly_zwei"];
+const LY_SKILL_SFX = ["ly_shield", "ly_wings", "ly_telek", "ly_sprint", "ly_smoke"];
+
+function lyPlaySfx(kind, sub = 0) {
   if (typeof SFX === "undefined" || !SFX.play) return;
   try {
-    if (kind === "fire") SFX.play("shoot");
-    else if (kind === "hit") SFX.play("bump");
-    else if (kind === "devirt") SFX.play("mine");
-    else if (kind === "pickup") SFX.play("pickup");
-    else if (kind === "ability") SFX.play("turbo");
-    else if (kind === "tower") SFX.play("lap");
+    if (kind === "fire") SFX.play(LY_FIRE_SFX[sub] || "shoot", { gap: 0.06 });
+    else if (kind === "ability") SFX.play(LY_SKILL_SFX[sub] || "turbo", { gap: 0.08 });
+    else if (kind === "jump") SFX.play("ly_jump", { gap: 0.08 });
+    else if (kind === "pad") SFX.play("ly_pad", { gap: 0.12 });
+    else if (kind === "step") SFX.play("ly_step", { gap: 0.16 });
+    else if (kind === "land") SFX.play("ly_land", { gap: 0.12 });
+    else if (kind === "hit") SFX.play("ly_hit", { gap: 0.06 });
+    else if (kind === "deflect") SFX.play("ly_deflect", { gap: 0.07 });
+    else if (kind === "mon_hit") SFX.play("ly_mon_hit", { gap: 0.05 });
+    else if (kind === "crit") SFX.play("ly_crit", { gap: 0.06 });
+    else if (kind === "mon_fire") SFX.play("ly_mon_fire", { gap: 0.11 });
+    else if (kind === "mon_die") SFX.play("ly_mon_die", { gap: 0.08 });
+    else if (kind === "virt") SFX.play("ly_virt", { gap: 0.18 });
+    else if (kind === "devirt") SFX.play("ly_devirt", { gap: 0.10 });
+    else if (kind === "wave") SFX.play("ly_wave", { gap: 0.3 });
+    else if (kind === "pickup") SFX.play("pickup", { gap: 0.08 });
+    else if (kind === "tower") SFX.play("ly_tower", { gap: 0.15 });
+    else if (kind === "code_tick") SFX.play("ly_code_tick", { gap: 0.22 });
+    else if (kind === "code_lyoko") SFX.play("ly_code_lyoko", { gap: 0.4 });
     else if (kind === "win") SFX.play("win");
   } catch (e) { /* audio not unlocked yet */ }
 }
@@ -363,6 +405,7 @@ function buildSkyDome(sec) {
     uHor: { value: new T.Color(sec.skyHor) },
     uBot: { value: new T.Color(sec.skyBot) },
     uAccent: { value: new T.Color(sec.edge) },
+    uAccent2: { value: new T.Color(sec.accent || sec.edge) },
   };
   const mat = new T.ShaderMaterial({
     side: T.BackSide,
@@ -382,39 +425,63 @@ function buildSkyDome(sec) {
       uniform vec3 uHor;
       uniform vec3 uBot;
       uniform vec3 uAccent;
+      uniform vec3 uAccent2;
       varying vec3 vDir;
       float hash(vec2 p) {
         return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453);
       }
+      float vnoise(vec2 p) {
+        vec2 i = floor(p);
+        vec2 f = fract(p);
+        vec2 u = f * f * (3.0 - 2.0 * f);
+        return mix(
+          mix(hash(i), hash(i + vec2(1.0, 0.0)), u.x),
+          mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x),
+          u.y
+        );
+      }
       void main() {
         float y = vDir.y;
         vec3 col = y >= 0.0
-          ? mix(uHor, uTop, pow(clamp(y, 0.0, 1.0), 0.55))
+          ? mix(uHor, uTop, pow(clamp(y, 0.0, 1.0), 0.52))
           : mix(uHor, uBot, pow(clamp(-y * 2.2, 0.0, 1.0), 0.7));
 
-        // Glowing horizon energy band
-        float hBand = exp(-abs(y + 0.02) * 18.0);
-        col += uAccent * hBand * 0.28;
+        float ang = atan(vDir.z, vDir.x);
+
+        // Volumetric cyber-nebula clouds drifting across upper hemisphere
+        if (y > -0.08) {
+          vec2 cuv = vec2(ang * 2.4 + uTime * 0.018, y * 4.2 - uTime * 0.012);
+          float n1 = vnoise(cuv * 1.8);
+          float n2 = vnoise(cuv * 3.9 + vec2(4.2, -uTime * 0.03));
+          float neb = smoothstep(0.36, 0.86, n1 * 0.65 + n2 * 0.35);
+          float nebMask = smoothstep(-0.04, 0.25, y) * smoothstep(0.95, 0.38, y);
+          col += mix(uAccent, uAccent2, n2) * neb * nebMask * 0.22;
+        }
+
+        // Radiant horizon halo + subtle cyber latitude rings
+        float hBand = exp(-abs(y + 0.015) * 16.0);
+        col += uAccent * hBand * 0.36;
+        float latRing = exp(-abs(y - 0.28) * 90.0) + exp(-abs(y - 0.56) * 110.0) * 0.6;
+        col += uAccent2 * latRing * (0.10 + 0.06 * sin(ang * 8.0 + uTime * 1.2));
 
         // Vertical Supercomputer data aurora curtains
-        float ang = atan(vDir.z, vDir.x);
-        float colIdx = floor((ang + 3.14159265) * 18.0);
-        float speed = 0.35 + hash(vec2(colIdx, 1.0)) * 0.65;
-        float stream = sin(y * 26.0 - uTime * speed * 3.0 + colIdx * 2.1);
-        float mask = smoothstep(0.04, 0.45, y) * smoothstep(0.92, 0.35, y);
-        float isLit = step(0.62, hash(vec2(colIdx, floor(uTime * 0.25 + hash(vec2(colIdx, 3.0)) * 6.0))));
-        col += uAccent * max(0.0, stream) * mask * (0.08 + isLit * 0.16);
+        float colIdx = floor((ang + 3.14159265) * 22.0);
+        float speed = 0.35 + hash(vec2(colIdx, 1.0)) * 0.75;
+        float stream = sin(y * 30.0 - uTime * speed * 3.2 + colIdx * 2.1);
+        float mask = smoothstep(0.02, 0.42, y) * smoothstep(0.94, 0.32, y);
+        float isLit = step(0.56, hash(vec2(colIdx, floor(uTime * 0.28 + hash(vec2(colIdx, 3.0)) * 6.0))));
+        col += mix(uAccent, uAccent2, 0.4) * max(0.0, stream) * mask * (0.09 + isLit * 0.19);
 
-        // Subtle distant cyber-stars
-        vec2 starUv = vec2(floor(ang * 90.0), floor(y * 90.0));
-        float st = step(0.992, hash(starUv)) * smoothstep(0.08, 0.5, y);
-        col += mix(vec3(1.0), uAccent, 0.5) * st * (0.5 + 0.5 * sin(uTime * 2.5 + starUv.x));
+        // Twinkling distant cyber-stars & floating data motes
+        vec2 starUv = vec2(floor(ang * 110.0), floor(y * 110.0));
+        float st = step(0.990, hash(starUv)) * smoothstep(0.06, 0.48, y);
+        col += mix(vec3(1.0), uAccent2, 0.5) * st * (0.5 + 0.5 * sin(uTime * 2.8 + starUv.x));
 
         gl_FragColor = vec4(col, 1.0);
       }
     `,
   });
-  const mesh = new T.Mesh(new T.SphereGeometry(520, 32, 20), mat);
+  const mesh = new T.Mesh(new T.SphereGeometry(520, 36, 24), mat);
   mesh.renderOrder = -10;
   return { mesh, uniforms };
 }
@@ -440,11 +507,12 @@ function buildDigitalSea(sec, isCoop) {
       void main() {
         vec3 p = position;
         float d = length(p.xy);
-        float w1 = sin(p.x * 0.11 + uTime * 1.45) * cos(p.y * 0.09 - uTime * 1.15);
-        float w2 = sin((p.x + p.y) * 0.22 - uTime * 2.1) * 0.45;
-        float amp = smoothstep(380.0, 40.0, d) * 0.72;
-        p.z += (w1 + w2) * amp;
-        vWave = w1 + w2;
+        float w1 = sin(p.x * 0.11 + uTime * 1.55) * cos(p.y * 0.09 - uTime * 1.25);
+        float w2 = sin((p.x + p.y) * 0.23 - uTime * 2.3) * 0.48;
+        float w3 = cos((p.x - p.y * 1.3) * 0.36 + uTime * 3.1) * 0.22;
+        float amp = smoothstep(380.0, 34.0, d) * 0.82;
+        p.z += (w1 + w2 + w3) * amp;
+        vWave = w1 + w2 + w3;
         vec4 wp = modelMatrix * vec4(p, 1.0);
         vWorld = wp.xyz;
         gl_Position = projectionMatrix * viewMatrix * wp;
@@ -460,35 +528,78 @@ function buildDigitalSea(sec, isCoop) {
       varying vec3 vWorld;
       varying float vWave;
       void main() {
+        float dist = length(vWorld.xz);
         vec2 uv = vWorld.xz * 0.16;
-        vec2 gv = abs(fract(uv + vec2(uTime * 0.06, uTime * 0.09)) - 0.5);
-        float line1 = 1.0 - smoothstep(0.0, 0.045, min(gv.x, gv.y));
+        vec2 gv = abs(fract(uv + vec2(uTime * 0.07, uTime * 0.10)) - 0.5);
+        float line1 = 1.0 - smoothstep(0.0, 0.048, min(gv.x, gv.y));
 
-        vec2 uv2 = vWorld.xz * 0.04;
-        vec2 gv2 = abs(fract(uv2 - vec2(0.0, uTime * 0.04)) - 0.5);
-        float line2 = 1.0 - smoothstep(0.0, 0.03, min(gv2.x, gv2.y));
+        vec2 uv2 = vWorld.xz * 0.042;
+        vec2 gv2 = abs(fract(uv2 - vec2(0.0, uTime * 0.045)) - 0.5);
+        float line2 = 1.0 - smoothstep(0.0, 0.032, min(gv2.x, gv2.y));
 
-        float pulse = 0.5 + 0.5 * sin(length(vWorld.xz) * 0.14 - uTime * 2.4);
-        vec3 gridCol = mix(uAccent, uGrid, 0.45 + 0.35 * pulse);
+        // Outward Supercomputer / X.A.N.A. sonar wave rings from Way Tower core
+        float sonar = pow(max(0.0, sin(dist * 0.18 - uTime * 2.8)), 10.0) * smoothstep(220.0, 18.0, dist);
+        float pulse = 0.5 + 0.5 * sin(dist * 0.13 - uTime * 2.4);
+        vec3 gridCol = mix(uAccent, uGrid, 0.45 + 0.42 * pulse);
 
         vec3 col = uDeep;
-        col += gridCol * line1 * 0.52;
-        col += uCrest * line2 * 0.42;
-        col += uCrest * smoothstep(0.45, 1.25, vWave) * 0.26;
+        col += gridCol * line1 * 0.58;
+        col += uCrest * line2 * 0.46;
+        col += mix(uGrid, uCrest, 0.5) * sonar * 0.38;
+        col += uCrest * smoothstep(0.38, 1.32, vWave) * 0.34;
 
-        float dist = length(vWorld.xz);
         float fogF = smoothstep(55.0, 340.0, dist);
-        col = mix(col, uFog, fogF * 0.85);
-        float alpha = mix(0.92, 0.0, smoothstep(220.0, 375.0, dist));
+        col = mix(col, uFog, fogF * 0.84);
+        float alpha = mix(0.94, 0.0, smoothstep(225.0, 375.0, dist));
         gl_FragColor = vec4(col, alpha);
       }
     `,
   });
-  const geo = new T.PlaneGeometry(760, 760, 88, 88);
+  const geo = new T.PlaneGeometry(760, 760, 96, 96);
   const mesh = new T.Mesh(geo, mat);
   mesh.rotation.x = -Math.PI / 2;
   mesh.position.y = -8.5;
   return { mesh, uniforms };
+}
+
+function buildEnergyBridgeMaterial(sec) {
+  const T = window.THREE;
+  const uniforms = {
+    uTime: { value: 0 },
+    uCol: { value: new T.Color(sec.edge) },
+    uGlow: { value: new T.Color(sec.accent || 0xffffff) },
+  };
+  const mat = new T.ShaderMaterial({
+    transparent: true,
+    side: T.DoubleSide,
+    depthWrite: false,
+    blending: T.AdditiveBlending,
+    uniforms,
+    vertexShader: `
+      varying vec2 vUv;
+      void main() {
+        vUv = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime;
+      uniform vec3 uCol;
+      uniform vec3 uGlow;
+      varying vec2 vUv;
+      void main() {
+        float x = abs(vUv.x - 0.5) * 2.0;
+        float rail = smoothstep(0.72, 0.96, x);
+        float chev = sin((vUv.y * 16.0 - x * 2.4) - uTime * 5.2);
+        float chevBand = smoothstep(0.55, 0.96, chev) * (1.0 - rail * 0.5);
+        float grid = 1.0 - smoothstep(0.0, 0.06, abs(fract(vUv.y * 12.0 - uTime * 0.8) - 0.5));
+        vec3 col = mix(uCol, uGlow, rail * 0.6 + chevBand * 0.5);
+        float alpha = 0.16 + rail * 0.56 + chevBand * 0.28 + grid * 0.10;
+        gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.92));
+      }
+    `,
+  });
+  return { mat, uniforms };
 }
 
 // ------------------------------------------------------------------ GLTFLoader KHR_materials_pbrSpecularGlossiness & Caching
@@ -553,7 +664,41 @@ function markCachedTree(root) {
 }
 
 function cloneCachedScene(srcScene, cloneMats = true) {
+  const T = window.THREE;
   const clone = srcScene.clone(true);
+  const srcToDst = new Map();
+  const srcSkinned = [];
+  const dstSkinned = [];
+  const walkPair = (a, b) => {
+    srcToDst.set(a, b);
+    if (a.isSkinnedMesh && b.isSkinnedMesh) {
+      srcSkinned.push(a);
+      dstSkinned.push(b);
+    }
+    const len = Math.min(a.children.length, b.children.length);
+    for (let i = 0; i < len; i++) walkPair(a.children[i], b.children[i]);
+  };
+  walkPair(srcScene, clone);
+
+  if (srcSkinned.length > 0) {
+    const skelMap = new Map();
+    for (let i = 0; i < srcSkinned.length; i++) {
+      const sMesh = srcSkinned[i];
+      const dMesh = dstSkinned[i];
+      const sSkel = sMesh.skeleton;
+      if (!sSkel) continue;
+      let dSkel = skelMap.get(sSkel);
+      if (!dSkel) {
+        const dBones = sSkel.bones.map((b) => srcToDst.get(b) || b);
+        const dInvs = sSkel.boneInverses.map((m) => m.clone());
+        dSkel = new T.Skeleton(dBones, dInvs);
+        skelMap.set(sSkel, dSkel);
+      }
+      dMesh.bind(dSkel, sMesh.bindMatrix.clone());
+      dMesh.frustumCulled = false;
+    }
+  }
+
   if (cloneMats) {
     clone.traverse((n) => {
       if (n.isMesh && n.material) {
@@ -602,96 +747,801 @@ function smoothstepJS(e0, e1, x) {
   return t * t * (3 - 2 * t);
 }
 
-function relaxHumanoidTPose(scene) {
+// ------------------------------------------------------------------ Procedural Skeletal Auto-Rigger (THREE.Bone + SkinnedMesh + AnimationClip)
+const _SKIN_PIDX = new Int32Array(16);
+const _SKIN_PWGT = new Float32Array(16);
+
+function assignTop4SkinWeightsBuf(skinIdx, skinWgt, vi, pLen) {
+  let n = 0;
+  let b0 = 0, b1 = 0, b2 = 0, b3 = 0;
+  let w0 = 0, w1 = 0, w2 = 0, w3 = 0;
+  for (let i = 0; i < pLen; i++) {
+    const bi = _SKIN_PIDX[i];
+    const wi = _SKIN_PWGT[i];
+    if (wi <= 1e-5) continue;
+    if (wi > w0) {
+      b3 = b2; w3 = w2; b2 = b1; w2 = w1; b1 = b0; w1 = w0; b0 = bi; w0 = wi; n++;
+    } else if (wi > w1) {
+      b3 = b2; w3 = w2; b2 = b1; w2 = w1; b1 = bi; w1 = wi; n++;
+    } else if (wi > w2) {
+      b3 = b2; w3 = w2; b2 = bi; w2 = wi; n++;
+    } else if (wi > w3) {
+      b3 = bi; w3 = wi; n++;
+    }
+  }
+  const sum = w0 + w1 + w2 + w3;
+  const o = vi * 4;
+  if (n === 0 || sum <= 1e-6) {
+    skinIdx[o] = 0; skinIdx[o + 1] = 0; skinIdx[o + 2] = 0; skinIdx[o + 3] = 0;
+    skinWgt[o] = 1; skinWgt[o + 1] = 0; skinWgt[o + 2] = 0; skinWgt[o + 3] = 0;
+  } else {
+    const inv = 1.0 / sum;
+    skinIdx[o] = b0; skinIdx[o + 1] = b1; skinIdx[o + 2] = b2; skinIdx[o + 3] = b3;
+    skinWgt[o] = w0 * inv; skinWgt[o + 1] = w1 * inv; skinWgt[o + 2] = w2 * inv; skinWgt[o + 3] = w3 * inv;
+  }
+}
+
+function batchNormalizedMeshes(items) {
   const T = window.THREE;
-  scene.updateMatrixWorld(true);
-  const box = new T.Box3().setFromObject(scene);
-  const sz = new T.Vector3();
-  const ctr = new T.Vector3();
-  box.getSize(sz);
-  box.getCenter(ctr);
-  if (sz.y < 0.2 || (sz.x / sz.y) < 0.68) return;
+  if (items.length <= 14) return items;
+  const buckets = new Map();
+  const passthrough = [];
+  for (const it of items) {
+    const g = it.geo;
+    if (Array.isArray(it.mat) || (g.groups && g.groups.length > 0) || !g.attributes?.position) {
+      passthrough.push(it);
+      continue;
+    }
+    const uvSize = g.attributes.uv ? g.attributes.uv.itemSize : 0;
+    const key = `${it.mat?.uuid || "m"}|${g.index ? "I" : "N"}|${uvSize}`;
+    if (!buckets.has(key)) buckets.set(key, []);
+    buckets.get(key).push(it);
+  }
+  const out = [...passthrough];
+  for (const list of buckets.values()) {
+    if (list.length === 1) { out.push(list[0]); continue; }
+    let totalV = 0, totalI = 0;
+    const hasIdx = !!list[0].geo.index;
+    const uvSize = list[0].geo.attributes.uv ? list[0].geo.attributes.uv.itemSize : 0;
+    for (const it of list) {
+      totalV += it.geo.attributes.position.count;
+      if (hasIdx) totalI += it.geo.index.count;
+    }
+    const posArr = new Float32Array(totalV * 3);
+    const norArr = new Float32Array(totalV * 3);
+    const uvArr = uvSize > 0 ? new Float32Array(totalV * uvSize) : null;
+    const idxArr = hasIdx ? (totalV > 65535 ? new Uint32Array(totalI) : new Uint16Array(totalI)) : null;
 
-  const H = sz.y;
-  const minY = box.min.y;
-  const cx = ctr.x;
-  const v = new T.Vector3();
-  let shSum = 0, shCnt = 0;
+    let vOff = 0, iOff = 0;
+    for (const it of list) {
+      const g = it.geo;
+      const p = g.attributes.position;
+      const n = g.attributes.normal;
+      const u = g.attributes.uv;
+      if (!p.isInterleavedBufferAttribute && p.itemSize === 3) {
+        posArr.set(p.array.subarray(0, p.count * 3), vOff * 3);
+      } else {
+        for (let i = 0; i < p.count; i++) {
+          const b3 = (vOff + i) * 3;
+          posArr[b3] = p.getX(i); posArr[b3 + 1] = p.getY(i); posArr[b3 + 2] = p.getZ(i);
+        }
+      }
+      if (n && !n.isInterleavedBufferAttribute && n.itemSize === 3) {
+        norArr.set(n.array.subarray(0, p.count * 3), vOff * 3);
+      } else {
+        for (let i = 0; i < p.count; i++) {
+          const b3 = (vOff + i) * 3;
+          if (n) { norArr[b3] = n.getX(i); norArr[b3 + 1] = n.getY(i); norArr[b3 + 2] = n.getZ(i); }
+          else { norArr[b3 + 1] = 1; }
+        }
+      }
+      if (uvArr && u) {
+        if (!u.isInterleavedBufferAttribute && u.itemSize === uvSize) {
+          uvArr.set(u.array.subarray(0, p.count * uvSize), vOff * uvSize);
+        } else {
+          for (let i = 0; i < p.count; i++) {
+            const bu = (vOff + i) * uvSize;
+            uvArr[bu] = u.getX(i);
+            if (uvSize > 1) uvArr[bu + 1] = u.getY(i);
+          }
+        }
+      }
+      if (hasIdx && g.index) {
+        const idx = g.index;
+        const ia = idx.array;
+        for (let k = 0; k < idx.count; k++) idxArr[iOff + k] = ia[k] + vOff;
+        iOff += idx.count;
+      }
+      vOff += p.count;
+      g.dispose();
+    }
+    const merged = new T.BufferGeometry();
+    merged.setAttribute("position", new T.BufferAttribute(posArr, 3));
+    merged.setAttribute("normal", new T.BufferAttribute(norArr, 3));
+    if (uvArr) merged.setAttribute("uv", new T.BufferAttribute(uvArr, uvSize));
+    if (idxArr) merged.setIndex(new T.BufferAttribute(idxArr, 1));
+    merged.computeBoundingBox();
+    merged.computeBoundingSphere();
+    out.push({ geo: merged, mat: list[0].mat });
+  }
+  return out;
+}
 
-  // Measure exact shoulder Y centerline from outstretched T-pose arm vertices
-  scene.traverse((n) => {
+function extractNormalizedMeshes(srcScene, targetH) {
+  const T = window.THREE;
+  srcScene.updateMatrixWorld(true);
+  const box = new T.Box3().setFromObject(srcScene);
+  const size = new T.Vector3();
+  const center = new T.Vector3();
+  box.getSize(size);
+  box.getCenter(center);
+  const H0 = Math.max(0.05, size.y || size.x || size.z || 1.0);
+  const sc = targetH / H0;
+  const normMat = new T.Matrix4().makeScale(sc, sc, sc).setPosition(-center.x * sc, -box.min.y * sc, -center.z * sc);
+
+  const rawItems = [];
+  const mMat = new T.Matrix4();
+  srcScene.traverse((n) => {
     if (!n.isMesh || !n.geometry?.attributes?.position) return;
-    const pos = n.geometry.attributes.position;
-    for (let i = 0; i < pos.count; i += 2) {
-      v.fromBufferAttribute(pos, i).applyMatrix4(n.matrixWorld);
-      const nx = Math.abs(v.x - cx) / H;
-      const ny = (v.y - minY) / H;
-      if (nx > 0.16 && ny > 0.55 && ny < 0.84) {
-        shSum += v.y;
-        shCnt++;
+    const g = n.geometry.clone();
+    mMat.multiplyMatrices(normMat, n.matrixWorld);
+    g.applyMatrix4(mMat);
+    if (!g.attributes.normal) g.computeVertexNormals();
+    const srcMat = n.material || new T.MeshStandardMaterial();
+    rawItems.push({ geo: g, mat: srcMat });
+  });
+  const batched = batchNormalizedMeshes(rawItems).map((it) => ({
+    geo: it.geo,
+    mat: Array.isArray(it.mat) ? it.mat.map((m) => m.clone()) : it.mat.clone(),
+  }));
+  return {
+    items: batched,
+    aspect: (size.x || 0) / H0,
+    depthAspect: (size.z || 0) / H0,
+    H: targetH,
+  };
+}
+
+function makeQuatTrack(boneName, times, eulerFrames) {
+  const T = window.THREE;
+  const vals = new Float32Array(times.length * 4);
+  const e = new T.Euler(0, 0, 0, "XYZ");
+  const q = new T.Quaternion();
+  let px = 0, py = 0, pz = 0, pw = 1;
+  for (let i = 0; i < times.length; i++) {
+    const f = eulerFrames[i];
+    e.set(f[0] || 0, f[1] || 0, f[2] || 0, f[3] || "XYZ");
+    q.setFromEuler(e);
+    if (i > 0 && (px * q.x + py * q.y + pz * q.z + pw * q.w) < 0) {
+      q.set(-q.x, -q.y, -q.z, -q.w);
+    }
+    px = q.x; py = q.y; pz = q.z; pw = q.w;
+    vals[i * 4] = q.x; vals[i * 4 + 1] = q.y; vals[i * 4 + 2] = q.z; vals[i * 4 + 3] = q.w;
+  }
+  return new T.QuaternionKeyframeTrack(`${boneName}.quaternion`, times, vals);
+}
+
+function makePosTrack(boneName, times, posFrames) {
+  const T = window.THREE;
+  const vals = new Float32Array(times.length * 3);
+  for (let i = 0; i < times.length; i++) {
+    vals[i * 3] = posFrames[i][0];
+    vals[i * 3 + 1] = posFrames[i][1];
+    vals[i * 3 + 2] = posFrames[i][2];
+  }
+  return new T.VectorKeyframeTrack(`${boneName}.position`, times, vals);
+}
+
+function buildHumanoidAnimationClips(H, isTPose, slug) {
+  const T = window.THREE;
+  const hipY = 0.50 * H;
+  // T-pose arms drop ~1.14 rad around Z so arms rest naturally at the warrior's sides
+  const dropL = isTPose ? -1.14 : -0.06;
+  const dropR = isTPose ? 1.14 : 0.06;
+  const curlAxis = isTPose ? "Y" : "X";
+  const fCurl = (amt, sideSign) => (curlAxis === "Y" ? [0, -sideSign * amt, 0] : [-amt, 0, 0]);
+
+  // 1. IDLE (2.4s smooth breathing, combat-ready stance & subtle look)
+  const stBias = slug === "ulrich" ? 0.12 : (slug === "odd" ? 0.08 : (slug === "william" ? -0.10 : 0.04));
+  const tIdle = [0, 0.6, 1.2, 1.8, 2.4];
+  const idleClip = new T.AnimationClip("idle", 2.4, [
+    makePosTrack("Hips", tIdle, [
+      [0, hipY, 0], [0.006 * H, hipY + 0.008 * H, 0], [0, hipY - 0.004 * H, 0], [-0.006 * H, hipY + 0.008 * H, 0], [0, hipY, 0],
+    ]),
+    makeQuatTrack("Hips", tIdle, [[0, stBias, 0], [0, stBias + 0.02, 0.018], [0, stBias, 0], [0, stBias - 0.02, -0.018], [0, stBias, 0]]),
+    makeQuatTrack("Spine", tIdle, [[0.02, 0, 0], [0.035, -0.015, -0.01], [0.02, 0, 0], [0.035, 0.015, 0.01], [0.02, 0, 0]]),
+    makeQuatTrack("Chest", tIdle, [[0.02, -stBias * 0.4, 0], [-0.015, -stBias * 0.4, 0], [0.025, -stBias * 0.4, 0], [-0.015, -stBias * 0.4, 0], [0.02, -stBias * 0.4, 0]]),
+    makeQuatTrack("Head", tIdle, [[0, -stBias * 0.5, 0], [-0.02, -stBias * 0.5 + 0.05, 0], [0.01, -stBias * 0.5, 0], [-0.02, -stBias * 0.5 - 0.05, 0], [0, -stBias * 0.5, 0]]),
+    makeQuatTrack("UpperArm_L", tIdle, [[-0.08, 0, dropL], [-0.12, 0, dropL - 0.03], [-0.08, 0, dropL], [-0.11, 0, dropL - 0.02], [-0.08, 0, dropL]]),
+    makeQuatTrack("UpperArm_R", tIdle, [[-0.12, 0, dropR], [-0.08, 0, dropR + 0.03], [-0.12, 0, dropR], [-0.09, 0, dropR + 0.02], [-0.12, 0, dropR]]),
+    makeQuatTrack("Forearm_L", tIdle, [fCurl(0.24, 1), fCurl(0.28, 1), fCurl(0.24, 1), fCurl(0.27, 1), fCurl(0.24, 1)]),
+    makeQuatTrack("Forearm_R", tIdle, [fCurl(0.30, -1), fCurl(0.26, -1), fCurl(0.30, -1), fCurl(0.28, -1), fCurl(0.30, -1)]),
+    makeQuatTrack("Thigh_L", tIdle, [[-0.05, 0, 0.02], [-0.07, 0, 0.02], [-0.05, 0, 0.02], [-0.06, 0, 0.02], [-0.05, 0, 0.02]]),
+    makeQuatTrack("Thigh_R", tIdle, [[0.03, 0, -0.02], [0.04, 0, -0.02], [0.03, 0, -0.02], [0.04, 0, -0.02], [0.03, 0, -0.02]]),
+    makeQuatTrack("Shin_L", tIdle, [[0.08, 0, 0], [0.11, 0, 0], [0.08, 0, 0], [0.10, 0, 0], [0.08, 0, 0]]),
+    makeQuatTrack("Shin_R", tIdle, [[0.05, 0, 0], [0.07, 0, 0], [0.05, 0, 0], [0.06, 0, 0], [0.05, 0, 0]]),
+  ]);
+
+  // 2. RUN & 3. SPRINT (8-phase athletic gait cycle with full knee/elbow/ankle flexion & hip bounce)
+  function makeGaitClip(clipName, dur, strideAmp, kneeMax, armAmp, lean, bounceH) {
+    const N = 8;
+    const times = [];
+    const hipPos = [], hipQ = [], spineQ = [], chestQ = [], headQ = [];
+    const uArmL = [], uArmR = [], fArmL = [], fArmR = [];
+    const thL = [], thR = [], shL = [], shR = [], ftL = [], ftR = [];
+    const armDropL = isTPose ? -1.06 : -0.05;
+    const armDropR = isTPose ? 1.06 : 0.05;
+
+    for (let i = 0; i <= N; i++) {
+      const ph = (i / N) * Math.PI * 2;
+      times.push((i / N) * dur);
+      const sL = Math.sin(ph);        // +1: Left leg forward (+Z), Right arm forward
+      const cL = Math.cos(ph);
+      const bounce = Math.abs(Math.sin(ph)) * bounceH * H - bounceH * 0.35 * H;
+
+      hipPos.push([Math.sin(ph) * 0.012 * H, hipY + bounce, 0]);
+      hipQ.push([lean * 0.35, -sL * 0.11, cL * 0.045]);
+      spineQ.push([lean * 0.55, sL * 0.12, -cL * 0.03]);
+      chestQ.push([lean * 0.50, sL * 0.14, 0]);
+      headQ.push([-lean * 0.75, -sL * 0.08, 0]);
+
+      // Thighs: negative rx swings leg FORWARD (+Z), positive rx swings leg BACKWARD (-Z)
+      const thLx = -sL * strideAmp;
+      const thRx = sL * strideAmp;
+      thL.push([thLx, 0, 0.02]);
+      thR.push([thRx, 0, -0.02]);
+
+      // Knees (Shins): bend backward (+rx) strongly during forward recovery swing & push-off
+      const kneeL = clamp(0.14 + Math.max(0, -cL) * kneeMax + Math.max(0, -sL) * 0.25, 0.06, 1.45);
+      const kneeR = clamp(0.14 + Math.max(0, cL) * kneeMax + Math.max(0, sL) * 0.25, 0.06, 1.45);
+      shL.push([kneeL, 0, 0]);
+      shR.push([kneeR, 0, 0]);
+
+      // Ankles: dorsiflex on forward reach, plantarflex on push-off
+      ftL.push([sL * -0.22 + Math.max(0, -sL) * 0.28, 0, 0]);
+      ftR.push([-sL * -0.22 + Math.max(0, sL) * 0.28, 0, 0]);
+
+      // Opposite arms swing counter to legs with athletic elbow curl
+      const armLx = sL * armAmp;   // when Left leg is forward (sL>0), Left arm swings back (+rx)
+      const armRx = -sL * armAmp;  // and Right arm swings forward (-rx)
+      uArmL.push([armLx, 0, armDropL]);
+      uArmR.push([armRx, 0, armDropR]);
+      fArmL.push(fCurl(0.52 + Math.max(0, -armLx) * 0.48, 1));
+      fArmR.push(fCurl(0.52 + Math.max(0, -armRx) * 0.48, -1));
+    }
+    return new T.AnimationClip(clipName, dur, [
+      makePosTrack("Hips", times, hipPos),
+      makeQuatTrack("Hips", times, hipQ),
+      makeQuatTrack("Spine", times, spineQ),
+      makeQuatTrack("Chest", times, chestQ),
+      makeQuatTrack("Head", times, headQ),
+      makeQuatTrack("UpperArm_L", times, uArmL),
+      makeQuatTrack("UpperArm_R", times, uArmR),
+      makeQuatTrack("Forearm_L", times, fArmL),
+      makeQuatTrack("Forearm_R", times, fArmR),
+      makeQuatTrack("Thigh_L", times, thL),
+      makeQuatTrack("Thigh_R", times, thR),
+      makeQuatTrack("Shin_L", times, shL),
+      makeQuatTrack("Shin_R", times, shR),
+      makeQuatTrack("Foot_L", times, ftL),
+      makeQuatTrack("Foot_R", times, ftR),
+    ]);
+  }
+  const runClip = makeGaitClip("run", 0.66, 0.68, 0.88, 0.62, 0.16, 0.036);
+  const sprintClip = makeGaitClip("sprint", 0.46, 0.92, 1.16, 0.86, 0.32, 0.048);
+
+  // 4. JUMP / AIRBORNE (dynamic knee-tuck & aerial arm balance)
+  const tJmp = [0, 0.45, 0.9];
+  const jumpDropL = isTPose ? -0.72 : 0.35;
+  const jumpDropR = isTPose ? 0.72 : -0.35;
+  const jumpClip = new T.AnimationClip("jump", 0.9, [
+    makePosTrack("Hips", tJmp, [[0, hipY + 0.04 * H, 0], [0, hipY + 0.06 * H, 0], [0, hipY + 0.04 * H, 0]]),
+    makeQuatTrack("Spine", tJmp, [[0.10, 0, 0], [0.06, 0, 0], [0.10, 0, 0]]),
+    makeQuatTrack("Chest", tJmp, [[0.08, 0, 0], [0.04, 0, 0], [0.08, 0, 0]]),
+    makeQuatTrack("Head", tJmp, [[-0.12, 0, 0], [-0.08, 0, 0], [-0.12, 0, 0]]),
+    makeQuatTrack("UpperArm_L", tJmp, [[-0.32, 0, jumpDropL], [-0.42, 0, jumpDropL + 0.06], [-0.32, 0, jumpDropL]]),
+    makeQuatTrack("UpperArm_R", tJmp, [[-0.24, 0, jumpDropR], [-0.34, 0, jumpDropR - 0.06], [-0.24, 0, jumpDropR]]),
+    makeQuatTrack("Forearm_L", tJmp, [fCurl(0.55, 1), fCurl(0.62, 1), fCurl(0.55, 1)]),
+    makeQuatTrack("Forearm_R", tJmp, [fCurl(0.48, -1), fCurl(0.56, -1), fCurl(0.48, -1)]),
+    makeQuatTrack("Thigh_L", tJmp, [[-0.78, 0, 0.04], [-0.86, 0, 0.04], [-0.78, 0, 0.04]]),
+    makeQuatTrack("Shin_L", tJmp, [[1.12, 0, 0], [1.20, 0, 0], [1.12, 0, 0]]),
+    makeQuatTrack("Thigh_R", tJmp, [[0.18, 0, -0.04], [0.12, 0, -0.04], [0.18, 0, -0.04]]),
+    makeQuatTrack("Shin_R", tJmp, [[0.56, 0, 0], [0.64, 0, 0], [0.56, 0, 0]]),
+    makeQuatTrack("Foot_L", tJmp, [[0.24, 0, 0], [0.28, 0, 0], [0.24, 0, 0]]),
+    makeQuatTrack("Foot_R", tJmp, [[0.32, 0, 0], [0.35, 0, 0], [0.32, 0, 0]]),
+  ]);
+
+  // 5. HOVERBOARD / VEHICLE SURF STANCE (crouched sideways snowboarder balance!)
+  const tHov = [0, 0.7, 1.4];
+  const surfArmL = isTPose ? -0.58 : 0.48;
+  const surfArmR = isTPose ? 0.62 : -0.44;
+  const hoverClip = new T.AnimationClip("hoverboard", 1.4, [
+    makePosTrack("Hips", tHov, [[0, hipY - 0.08 * H, 0], [0, hipY - 0.095 * H, 0], [0, hipY - 0.08 * H, 0]]),
+    makeQuatTrack("Hips", tHov, [[0.06, 0.52, -0.05], [0.08, 0.54, -0.03], [0.06, 0.52, -0.05]]),
+    makeQuatTrack("Spine", tHov, [[0.12, -0.18, 0], [0.14, -0.20, 0], [0.12, -0.18, 0]]),
+    makeQuatTrack("Chest", tHov, [[0.10, -0.22, 0], [0.12, -0.22, 0], [0.10, -0.22, 0]]),
+    makeQuatTrack("Head", tHov, [[-0.14, -0.12, 0.04], [-0.16, -0.12, 0.04], [-0.14, -0.12, 0.04]]),
+    makeQuatTrack("UpperArm_L", tHov, [[-0.45, 0.18, surfArmL], [-0.50, 0.20, surfArmL], [-0.45, 0.18, surfArmL]]),
+    makeQuatTrack("UpperArm_R", tHov, [[0.35, -0.18, surfArmR], [0.40, -0.20, surfArmR], [0.35, -0.18, surfArmR]]),
+    makeQuatTrack("Forearm_L", tHov, [fCurl(0.42, 1), fCurl(0.48, 1), fCurl(0.42, 1)]),
+    makeQuatTrack("Forearm_R", tHov, [fCurl(0.38, -1), fCurl(0.44, -1), fCurl(0.38, -1)]),
+    makeQuatTrack("Thigh_L", tHov, [[-0.52, 0.08, 0.14], [-0.58, 0.08, 0.14], [-0.52, 0.08, 0.14]]),
+    makeQuatTrack("Shin_L", tHov, [[0.64, 0, 0], [0.72, 0, 0], [0.64, 0, 0]]),
+    makeQuatTrack("Thigh_R", tHov, [[-0.44, -0.08, -0.14], [-0.50, -0.08, -0.14], [-0.44, -0.08, -0.14]]),
+    makeQuatTrack("Shin_R", tHov, [[0.58, 0, 0], [0.66, 0, 0], [0.58, 0, 0]]),
+  ]);
+
+  // 6. CHARACTER-SPECIFIC ATTACK CLIP (0.32s crisp combat action)
+  const tAtk = [0, 0.09, 0.19, 0.32];
+  let atkTracks;
+  if (slug === "ulrich" || slug === "william") {
+    const hvy = slug === "william" ? 1.25 : 1.0;
+    atkTracks = [
+      makeQuatTrack("Spine", tAtk, [[0.05, 0, 0], [-0.08, -0.35 * hvy, 0], [0.22 * hvy, 0.48 * hvy, 0], [0.05, 0, 0]]),
+      makeQuatTrack("Chest", tAtk, [[0.05, 0, 0], [-0.10, -0.38 * hvy, 0], [0.24 * hvy, 0.52 * hvy, 0], [0.05, 0, 0]]),
+      makeQuatTrack("UpperArm_R", tAtk, [
+        [-0.2, 0, dropR],
+        [-1.65, -0.35, isTPose ? 0.35 : -0.75],
+        [-0.85, 0.65, isTPose ? 0.75 : -0.25],
+        [-0.2, 0, dropR],
+      ]),
+      makeQuatTrack("Forearm_R", tAtk, [fCurl(0.35, -1), fCurl(0.75, -1), fCurl(0.18, -1), fCurl(0.35, -1)]),
+      makeQuatTrack("UpperArm_L", tAtk, [[-0.15, 0, dropL], [0.28, 0, dropL + 0.15], [-0.45, 0, dropL], [-0.15, 0, dropL]]),
+    ];
+  } else if (slug === "aelita") {
+    // Dual-palm Energy Field thrust
+    atkTracks = [
+      makeQuatTrack("Chest", tAtk, [[0.02, 0, 0], [-0.08, 0, 0], [0.16, 0, 0], [0.02, 0, 0]]),
+      makeQuatTrack("UpperArm_L", tAtk, [[-0.1, 0, dropL], [-0.95, 0.25, isTPose ? -0.45 : 0.35], [-1.38, -0.15, isTPose ? -0.85 : 0.05], [-0.1, 0, dropL]]),
+      makeQuatTrack("UpperArm_R", tAtk, [[-0.1, 0, dropR], [-0.95, -0.25, isTPose ? 0.45 : -0.35], [-1.38, 0.15, isTPose ? 0.85 : -0.05], [-0.1, 0, dropR]]),
+      makeQuatTrack("Forearm_L", tAtk, [fCurl(0.28, 1), fCurl(0.82, 1), fCurl(0.12, 1), fCurl(0.28, 1)]),
+      makeQuatTrack("Forearm_R", tAtk, [fCurl(0.28, -1), fCurl(0.82, -1), fCurl(0.12, -1), fCurl(0.28, -1)]),
+    ];
+  } else if (slug === "yumi") {
+    // Crossing Twin Tessen Fan throw
+    atkTracks = [
+      makeQuatTrack("Chest", tAtk, [[0.04, 0, 0], [-0.05, -0.28, 0], [0.18, 0.34, 0], [0.04, 0, 0]]),
+      makeQuatTrack("UpperArm_L", tAtk, [[-0.1, 0, dropL], [-1.15, -0.4, isTPose ? -0.55 : 0.3], [-1.25, 0.55, isTPose ? -0.35 : 0.5], [-0.1, 0, dropL]]),
+      makeQuatTrack("UpperArm_R", tAtk, [[-0.1, 0, dropR], [-1.15, 0.4, isTPose ? 0.55 : -0.3], [-1.25, -0.55, isTPose ? 0.35 : -0.5], [-0.1, 0, dropR]]),
+      makeQuatTrack("Forearm_L", tAtk, [fCurl(0.3, 1), fCurl(0.85, 1), fCurl(0.10, 1), fCurl(0.3, 1)]),
+      makeQuatTrack("Forearm_R", tAtk, [fCurl(0.3, -1), fCurl(0.85, -1), fCurl(0.10, -1), fCurl(0.3, -1)]),
+    ];
+  } else {
+    // Odd Laser Arrow gauntlet aim + snappy wrist recoil
+    atkTracks = [
+      makeQuatTrack("Chest", tAtk, [[0.04, 0, 0], [0.10, 0.24, 0], [0.04, 0.16, 0], [0.04, 0, 0]]),
+      makeQuatTrack("UpperArm_R", tAtk, [[-0.12, 0, dropR], [-1.42, 0.12, isTPose ? 0.92 : -0.1], [-1.62, 0.12, isTPose ? 0.92 : -0.1], [-0.12, 0, dropR]]),
+      makeQuatTrack("Forearm_R", tAtk, [fCurl(0.30, -1), fCurl(0.12, -1), fCurl(0.46, -1), fCurl(0.30, -1)]),
+    ];
+  }
+  const attackClip = new T.AnimationClip("attack", 0.32, atkTracks);
+
+  // 7. SIGNATURE ABILITY CLIP
+  const tAb = [0, 0.45, 0.9];
+  const abArmL = slug === "aelita" ? (isTPose ? -0.42 : 0.62) : (isTPose ? -0.78 : 0.22);
+  const abArmR = slug === "aelita" ? (isTPose ? 0.42 : -0.62) : (isTPose ? 0.78 : -0.22);
+  const abilityClip = new T.AnimationClip("ability", 0.9, [
+    makeQuatTrack("Chest", tAb, [[-0.08, 0, 0], [-0.14, 0, 0], [-0.08, 0, 0]]),
+    makeQuatTrack("Head", tAb, [[-0.10, 0, 0], [-0.16, 0, 0], [-0.10, 0, 0]]),
+    makeQuatTrack("UpperArm_L", tAb, [[-0.55, 0, abArmL], [-0.72, 0, abArmL + 0.08], [-0.55, 0, abArmL]]),
+    makeQuatTrack("UpperArm_R", tAb, [[-0.55, 0, abArmR], [-0.72, 0, abArmR - 0.08], [-0.55, 0, abArmR]]),
+    makeQuatTrack("Forearm_L", tAb, [fCurl(0.45, 1), fCurl(0.65, 1), fCurl(0.45, 1)]),
+    makeQuatTrack("Forearm_R", tAb, [fCurl(0.45, -1), fCurl(0.65, -1), fCurl(0.45, -1)]),
+  ]);
+
+  return [idleClip, runClip, sprintClip, jumpClip, hoverClip, attackClip, abilityClip];
+}
+
+function autoRigHumanoidTemplate(srcScene, targetH, slug) {
+  const T = window.THREE;
+  const { items, aspect, H } = extractNormalizedMeshes(srcScene, targetH);
+  if (!items.length) return null;
+  const isTPose = aspect >= 0.65;
+
+  // Measure shoulder Y centerline from outstretched arm vertices when in T-pose
+  let ySh = 0.725 * H;
+  if (isTPose) {
+    let shSum = 0, shCnt = 0;
+    for (const it of items) {
+      const pos = it.geo.attributes.position;
+      const step = Math.max(1, Math.floor(pos.count / 1200));
+      for (let i = 0; i < pos.count; i += step) {
+        const ax = Math.abs(pos.getX(i)) / H;
+        const ny = pos.getY(i) / H;
+        if (ax > 0.16 && ny > 0.54 && ny < 0.84) {
+          shSum += pos.getY(i);
+          shCnt++;
+        }
       }
     }
-  });
-  if (shCnt < 20) return;
-  const ySh = shSum / shCnt;
+    if (shCnt >= 10) ySh = shSum / shCnt;
+  }
 
-  const invMat = new T.Matrix4();
-  const normMat = new T.Matrix3();
-  const invNormMat = new T.Matrix3();
-  const nrm = new T.Vector3();
+  // Build 17-bone anatomical hierarchy
+  const rigRoot = new T.Group();
+  const mkBone = (nm, parent, x, y, z) => {
+    const b = new T.Bone();
+    b.name = nm;
+    b.position.set(x, y, z);
+    parent.add(b);
+    return b;
+  };
+  const bHips = mkBone("Hips", rigRoot, 0, 0.50 * H, 0);
+  const bSpine = mkBone("Spine", bHips, 0, 0.09 * H, 0);
+  const bChest = mkBone("Chest", bSpine, 0, 0.11 * H, 0);
+  const bNeck = mkBone("Neck", bChest, 0, 0.08 * H, 0);
+  const bHead = mkBone("Head", bNeck, 0, 0.05 * H, 0);
 
-  scene.traverse((n) => {
-    if (!n.isMesh || !n.geometry?.attributes?.position) return;
-    n.geometry = n.geometry.clone();
-    const pos = n.geometry.attributes.position;
-    const nor = n.geometry.attributes.normal;
-    invMat.copy(n.matrixWorld).invert();
-    normMat.getNormalMatrix(n.matrixWorld);
-    invNormMat.copy(normMat).invert();
-    let touched = false;
+  const shOffY = ySh - 0.70 * H;
+  const bUArmL = mkBone("UpperArm_L", bChest, 0.105 * H, shOffY, 0);
+  const bFArmL = isTPose
+    ? mkBone("Forearm_L", bUArmL, 0.14 * H, 0, 0)
+    : mkBone("Forearm_L", bUArmL, 0.045 * H, -0.18 * H, 0);
+  const bHandL = isTPose
+    ? mkBone("Hand_L", bFArmL, 0.12 * H, 0, 0)
+    : mkBone("Hand_L", bFArmL, 0.035 * H, -0.15 * H, 0);
 
-    for (let i = 0; i < pos.count; i++) {
-      v.fromBufferAttribute(pos, i).applyMatrix4(n.matrixWorld);
-      const rx = v.x - cx;
-      const ax = Math.abs(rx);
-      const ny = (v.y - minY) / H;
-      if (ax <= 0.095 * H || ny <= 0.54 || ny >= 0.83) continue;
+  const bUArmR = mkBone("UpperArm_R", bChest, -0.105 * H, shOffY, 0);
+  const bFArmR = isTPose
+    ? mkBone("Forearm_R", bUArmR, -0.14 * H, 0, 0)
+    : mkBone("Forearm_R", bUArmR, -0.045 * H, -0.18 * H, 0);
+  const bHandR = isTPose
+    ? mkBone("Hand_R", bFArmR, -0.12 * H, 0, 0)
+    : mkBone("Hand_R", bFArmR, -0.035 * H, -0.15 * H, 0);
 
-      const sx = rx < 0 ? -1 : 1;
-      const tSh = smoothstepJS(0.095 * H, 0.168 * H, ax);
-      const tElb = smoothstepJS(0.24 * H, 0.33 * H, ax);
-      const theta = -sx * (0.94 * tSh);
-      const c = Math.cos(theta), s = Math.sin(theta);
+  const bThighL = mkBone("Thigh_L", bHips, 0.055 * H, -0.01 * H, 0);
+  const bShinL = mkBone("Shin_L", bThighL, 0, -0.22 * H, 0);
+  const bFootL = mkBone("Foot_L", bShinL, 0, -0.19 * H, 0);
 
-      const px = cx + sx * 0.105 * H;
-      const dx = v.x - px;
-      const dy = v.y - ySh;
-      const dx2 = dx * c - dy * s;
-      const dy2 = dx * s + dy * c;
+  const bThighR = mkBone("Thigh_R", bHips, -0.055 * H, -0.01 * H, 0);
+  const bShinR = mkBone("Shin_R", bThighR, 0, -0.22 * H, 0);
+  const bFootR = mkBone("Foot_R", bShinR, 0, -0.19 * H, 0);
 
-      v.x = px + dx2;
-      v.y = ySh + dy2;
-      // Subtle heroic forward forearm angle
-      v.z += Math.max(0, Math.abs(dx2) - 0.08 * H) * tElb * 0.34;
-      v.applyMatrix4(invMat);
-      pos.setXYZ(i, v.x, v.y, v.z);
+  const bones = [
+    bHips, bSpine, bChest, bNeck, bHead,
+    bUArmL, bFArmL, bHandL,
+    bUArmR, bFArmR, bHandR,
+    bThighL, bShinL, bFootL,
+    bThighR, bShinR, bFootR,
+  ];
+  rigRoot.updateMatrixWorld(true);
+  const skeleton = new T.Skeleton(bones);
 
-      if (nor) {
-        nrm.fromBufferAttribute(nor, i).applyMatrix3(normMat).normalize();
-        const nx2 = nrm.x * c - nrm.y * s;
-        const ny2 = nrm.x * s + nrm.y * c;
-        nrm.set(nx2, ny2, nrm.z).applyMatrix3(invNormMat).normalize();
-        nor.setXYZ(i, nrm.x, nrm.y, nrm.z);
+  // Compute smooth multi-bone skin weights across every normalized mesh (zero heap allocations in tight loop)
+  const invH = 1.0 / H;
+  items.forEach((it, idx) => {
+    const g = it.geo;
+    const pos = g.attributes.position;
+    const count = pos.count;
+    const skinIdx = new Uint16Array(count * 4);
+    const skinWgt = new Float32Array(count * 4);
+
+    for (let i = 0; i < count; i++) {
+      const nx = pos.getX(i) * invH;
+      const ny = pos.getY(i) * invH;
+      const ax = nx < 0 ? -nx : nx;
+      let pLen = 0;
+
+      let wArm = 0, tElb = 0, tWri = 0;
+      if (isTPose) {
+        wArm = smoothstepJS(0.092, 0.145, ax)
+          * smoothstepJS(0.51, 0.57, ny)
+          * (1.0 - smoothstepJS(0.785, 0.835, ny));
+        tElb = smoothstepJS(0.215, 0.275, ax);
+        tWri = smoothstepJS(0.335, 0.385, ax);
+      } else {
+        const innerX = lerp(0.096, 0.112, smoothstepJS(0.30, 0.72, ny));
+        wArm = smoothstepJS(innerX - 0.012, innerX + 0.028, ax)
+          * smoothstepJS(0.26, 0.31, ny)
+          * (1.0 - smoothstepJS(0.74, 0.79, ny));
+        tElb = 1.0 - smoothstepJS(0.50, 0.58, ny);
+        tWri = 1.0 - smoothstepJS(0.36, 0.42, ny);
       }
-      touched = true;
+
+      if (wArm > 1e-4) {
+        const baseArm = nx >= 0 ? 5 : 8;
+        _SKIN_PIDX[pLen] = baseArm; _SKIN_PWGT[pLen++] = wArm * (1.0 - tElb);
+        _SKIN_PIDX[pLen] = baseArm + 1; _SKIN_PWGT[pLen++] = wArm * tElb * (1.0 - tWri);
+        _SKIN_PIDX[pLen] = baseArm + 2; _SKIN_PWGT[pLen++] = wArm * tElb * tWri;
+      }
+
+      const wBody = 1.0 - wArm;
+      if (wBody > 1e-4) {
+        const wLegTot = 1.0 - smoothstepJS(0.45, 0.53, ny);
+        if (wLegTot > 1e-4) {
+          const wLeft = smoothstepJS(-0.018, 0.018, nx);
+          const tKnee = 1.0 - smoothstepJS(0.23, 0.31, ny);
+          const tAnk = 1.0 - smoothstepJS(0.06, 0.11, ny);
+          const lwL = wBody * wLegTot * wLeft;
+          if (lwL > 1e-4) {
+            _SKIN_PIDX[pLen] = 11; _SKIN_PWGT[pLen++] = lwL * (1.0 - tKnee);
+            _SKIN_PIDX[pLen] = 12; _SKIN_PWGT[pLen++] = lwL * tKnee * (1.0 - tAnk);
+            _SKIN_PIDX[pLen] = 13; _SKIN_PWGT[pLen++] = lwL * tKnee * tAnk;
+          }
+          const lwR = wBody * wLegTot * (1.0 - wLeft);
+          if (lwR > 1e-4) {
+            _SKIN_PIDX[pLen] = 14; _SKIN_PWGT[pLen++] = lwR * (1.0 - tKnee);
+            _SKIN_PIDX[pLen] = 15; _SKIN_PWGT[pLen++] = lwR * tKnee * (1.0 - tAnk);
+            _SKIN_PIDX[pLen] = 16; _SKIN_PWGT[pLen++] = lwR * tKnee * tAnk;
+          }
+        }
+        const wTorso = wBody * (1.0 - wLegTot);
+        if (wTorso > 1e-4) {
+          const tSp = smoothstepJS(0.51, 0.59, ny);
+          const tCh = smoothstepJS(0.61, 0.69, ny);
+          const tNk = smoothstepJS(0.75, 0.80, ny);
+          const tHd = smoothstepJS(0.80, 0.85, ny);
+          _SKIN_PIDX[pLen] = 0; _SKIN_PWGT[pLen++] = wTorso * (1.0 - tSp);
+          _SKIN_PIDX[pLen] = 1; _SKIN_PWGT[pLen++] = wTorso * tSp * (1.0 - tCh);
+          _SKIN_PIDX[pLen] = 2; _SKIN_PWGT[pLen++] = wTorso * tSp * tCh * (1.0 - tNk);
+          _SKIN_PIDX[pLen] = 3; _SKIN_PWGT[pLen++] = wTorso * tSp * tCh * tNk * (1.0 - tHd);
+          _SKIN_PIDX[pLen] = 4; _SKIN_PWGT[pLen++] = wTorso * tSp * tCh * tNk * tHd;
+        }
+      }
+      assignTop4SkinWeightsBuf(skinIdx, skinWgt, i, pLen);
     }
-    if (touched) {
-      pos.needsUpdate = true;
-      if (nor) nor.needsUpdate = true;
-      n.geometry.computeBoundingBox();
-      n.geometry.computeBoundingSphere();
+
+    g.setAttribute("skinIndex", new T.Uint16BufferAttribute(skinIdx, 4));
+    g.setAttribute("skinWeight", new T.Float32BufferAttribute(skinWgt, 4));
+    const sm = new T.SkinnedMesh(g, it.mat);
+    sm.name = `_lySkin_${idx}`;
+    sm.castShadow = true;
+    sm.receiveShadow = true;
+    sm.frustumCulled = false;
+    rigRoot.add(sm);
+    sm.bind(skeleton, new T.Matrix4());
+  });
+
+  markCachedTree(rigRoot);
+  const animations = buildHumanoidAnimationClips(H, isTPose, slug);
+  return { scene: rigRoot, animations };
+}
+
+function autoRigMonsterTemplate(srcScene, targetH, slug) {
+  const T = window.THREE;
+  const { items, H } = extractNormalizedMeshes(srcScene, targetH);
+  if (!items.length) return null;
+
+  const rigRoot = new T.Group();
+  const mkBone = (nm, parent, x, y, z) => {
+    const b = new T.Bone();
+    b.name = nm;
+    b.position.set(x, y, z);
+    parent.add(b);
+    return b;
+  };
+  let bones = [];
+  let animations = [];
+  let weightFn;
+
+  if (slug === "krab") {
+    // 9-bone 4-legged spider skeleton for Quest for Infinity Krab
+    const bBody = mkBone("Body", rigRoot, 0, 0.72 * H, 0);
+    const bHipFL = mkBone("Hip_FL", bBody, 0.20 * H, -0.10 * H, 0.20 * H);
+    const bKneeFL = mkBone("Knee_FL", bHipFL, 0.24 * H, -0.26 * H, 0.18 * H);
+    const bHipFR = mkBone("Hip_FR", bBody, -0.20 * H, -0.10 * H, 0.20 * H);
+    const bKneeFR = mkBone("Knee_FR", bHipFR, -0.24 * H, -0.26 * H, 0.18 * H);
+    const bHipBL = mkBone("Hip_BL", bBody, 0.20 * H, -0.10 * H, -0.18 * H);
+    const bKneeBL = mkBone("Knee_BL", bHipBL, 0.24 * H, -0.26 * H, -0.18 * H);
+    const bHipBR = mkBone("Hip_BR", bBody, -0.20 * H, -0.10 * H, -0.18 * H);
+    const bKneeBR = mkBone("Knee_BR", bHipBR, -0.24 * H, -0.26 * H, -0.18 * H);
+    bones = [bBody, bHipFL, bKneeFL, bHipFR, bKneeFR, bHipBL, bKneeBL, bHipBR, bKneeBR];
+    weightFn = (nx, ny, nz, pairs) => {
+      const wDome = smoothstepJS(0.60, 0.72, ny);
+      if (wDome > 1e-4) pairs.push([0, wDome]);
+      const wLegs = 1.0 - wDome;
+      if (wLegs > 1e-4) {
+        const wL = smoothstepJS(-0.04, 0.04, nx);
+        const wF = smoothstepJS(-0.04, 0.04, nz);
+        const tLower = 1.0 - smoothstepJS(0.28, 0.42, ny);
+        const quads = [[wL * wF, 1], [(1 - wL) * wF, 3], [wL * (1 - wF), 5], [(1 - wL) * (1 - wF), 7]];
+        for (const [qw, bi] of quads) {
+          if (qw > 1e-4) {
+            pairs.push([bi, wLegs * qw * (1 - tLower)]);
+            pairs.push([bi + 1, wLegs * qw * tLower]);
+          }
+        }
+      }
+    };
+    const tRun = [0, 0.14, 0.28, 0.42, 0.56];
+    const tIdl = [0, 0.7, 1.4];
+    const tAtk = [0, 0.10, 0.24, 0.40];
+    animations = [
+      new T.AnimationClip("idle", 1.4, [
+        makePosTrack("Body", tIdl, [[0, 0.72 * H, 0], [0, 0.69 * H, 0], [0, 0.72 * H, 0]]),
+        makeQuatTrack("Body", tIdl, [[0, 0, 0], [0.03, 0.02, 0], [0, 0, 0]]),
+        makeQuatTrack("Knee_FL", tIdl, [[0, 0, -0.06], [0, 0, 0.05], [0, 0, -0.06]]),
+        makeQuatTrack("Knee_FR", tIdl, [[0, 0, 0.06], [0, 0, -0.05], [0, 0, 0.06]]),
+      ]),
+      new T.AnimationClip("run", 0.56, [
+        makePosTrack("Body", tRun, [[0, 0.72 * H, 0], [0, 0.76 * H, 0], [0, 0.71 * H, 0], [0, 0.76 * H, 0], [0, 0.72 * H, 0]]),
+        makeQuatTrack("Body", tRun, [[0.05, 0, 0.05], [0.05, 0.04, 0], [0.05, 0, -0.05], [0.05, -0.04, 0], [0.05, 0, 0.05]]),
+        makeQuatTrack("Hip_FL", tRun, [[-0.28, 0.22, -0.18], [0, 0, -0.28], [0.28, -0.22, 0.05], [0, 0, 0.08], [-0.28, 0.22, -0.18]]),
+        makeQuatTrack("Knee_FL", tRun, [[0.18, 0, -0.1], [0.28, 0, -0.24], [-0.1, 0, 0.12], [0.05, 0, 0.05], [0.18, 0, -0.1]]),
+        makeQuatTrack("Hip_BR", tRun, [[-0.28, -0.22, 0.18], [0, 0, 0.28], [0.28, 0.22, -0.05], [0, 0, -0.08], [-0.28, -0.22, 0.18]]),
+        makeQuatTrack("Knee_BR", tRun, [[0.18, 0, 0.1], [0.28, 0, 0.24], [-0.1, 0, -0.12], [0.05, 0, -0.05], [0.18, 0, 0.1]]),
+        makeQuatTrack("Hip_FR", tRun, [[0.28, 0.22, -0.05], [0, 0, -0.08], [-0.28, -0.22, 0.18], [0, 0, 0.28], [0.28, 0.22, -0.05]]),
+        makeQuatTrack("Knee_FR", tRun, [[-0.1, 0, -0.12], [0.05, 0, -0.05], [0.18, 0, 0.1], [0.28, 0, 0.24], [-0.1, 0, -0.12]]),
+        makeQuatTrack("Hip_BL", tRun, [[0.28, -0.22, 0.05], [0, 0, 0.08], [-0.28, 0.22, -0.18], [0, 0, -0.28], [0.28, -0.22, 0.05]]),
+        makeQuatTrack("Knee_BL", tRun, [[-0.1, 0, 0.12], [0.05, 0, 0.05], [0.18, 0, -0.1], [0.28, 0, -0.24], [-0.1, 0, 0.12]]),
+      ]),
+      new T.AnimationClip("attack", 0.40, [
+        makeQuatTrack("Body", tAtk, [[0, 0, 0], [-0.24, 0, 0], [0.18, 0, 0], [0, 0, 0]]),
+      ]),
+    ];
+  } else if (slug === "creeper") {
+    // 7-bone serpentine spine/tail + claw forelimbs for Sector 5 Creeper
+    const bPel = mkBone("Pelvis", rigRoot, 0, 0.46 * H, 0);
+    const bTor = mkBone("Torso", bPel, 0, 0.18 * H, 0.18 * H);
+    const bHd = mkBone("Head", bTor, 0, 0.16 * H, 0.18 * H);
+    const bArmL = mkBone("Arm_L", bTor, 0.22 * H, -0.06 * H, 0.04 * H);
+    const bArmR = mkBone("Arm_R", bTor, -0.22 * H, -0.06 * H, 0.04 * H);
+    const bTl1 = mkBone("Tail1", bPel, 0, -0.14 * H, -0.32 * H);
+    const bTl2 = mkBone("Tail2", bTl1, 0, -0.12 * H, -0.46 * H);
+    bones = [bPel, bTor, bHd, bArmL, bArmR, bTl1, bTl2];
+    weightFn = (nx, ny, nz, pairs) => {
+      const wTail = 1.0 - smoothstepJS(-0.35, -0.02, nz);
+      if (wTail > 1e-4) {
+        const tTip = 1.0 - smoothstepJS(-0.85, -0.45, nz);
+        pairs.push([5, wTail * (1 - tTip)]);
+        pairs.push([6, wTail * tTip]);
+      }
+      const wFront = 1.0 - wTail;
+      if (wFront > 1e-4) {
+        const ax = Math.abs(nx);
+        const wArm = smoothstepJS(0.16, 0.26, ax) * (1.0 - smoothstepJS(0.75, 0.85, ny));
+        if (wArm > 1e-4) pairs.push([nx >= 0 ? 3 : 4, wFront * wArm]);
+        const wCore = wFront * (1.0 - wArm);
+        const tTor = smoothstepJS(0.45, 0.62, ny);
+        const tHead = smoothstepJS(0.74, 0.86, ny);
+        pairs.push([0, wCore * (1 - tTor)]);
+        pairs.push([1, wCore * tTor * (1 - tHead)]);
+        pairs.push([2, wCore * tTor * tHead]);
+      }
+    };
+    const tSl = [0, 0.18, 0.36, 0.54, 0.72];
+    const tAtk = [0, 0.11, 0.24, 0.38];
+    const slitherClip = (nm, amp) => new T.AnimationClip(nm, 0.72, [
+      makeQuatTrack("Pelvis", tSl, [[0, amp * 0.22, 0], [0, 0, 0], [0, -amp * 0.22, 0], [0, 0, 0], [0, amp * 0.22, 0]]),
+      makeQuatTrack("Torso", tSl, [[0.06, -amp * 0.18, 0], [0.10, 0, 0], [0.06, amp * 0.18, 0], [0.10, 0, 0], [0.06, -amp * 0.18, 0]]),
+      makeQuatTrack("Head", tSl, [[-0.06, 0, 0], [-0.10, amp * 0.12, 0], [-0.06, 0, 0], [-0.10, -amp * 0.12, 0], [-0.06, 0, 0]]),
+      makeQuatTrack("Arm_L", tSl, [[-amp * 0.7, 0, 0], [0, 0, -0.15], [amp * 0.6, 0, 0], [0, 0, 0], [-amp * 0.7, 0, 0]]),
+      makeQuatTrack("Arm_R", tSl, [[amp * 0.6, 0, 0], [0, 0, 0], [-amp * 0.7, 0, 0], [0, 0, 0.15], [amp * 0.6, 0, 0]]),
+      makeQuatTrack("Tail1", tSl, [[0, amp * 0.48, 0], [0.06, 0, 0], [0, -amp * 0.48, 0], [0.06, 0, 0], [0, amp * 0.48, 0]]),
+      makeQuatTrack("Tail2", tSl, [[0, -amp * 0.35, 0], [0, amp * 0.62, 0], [0, amp * 0.35, 0], [0, -amp * 0.62, 0], [0, -amp * 0.35, 0]]),
+    ]);
+    animations = [
+      slitherClip("idle", 0.32),
+      slitherClip("run", 0.78),
+      new T.AnimationClip("attack", 0.38, [
+        makeQuatTrack("Torso", tAtk, [[0.06, 0, 0], [-0.36, 0, 0], [0.34, 0, 0], [0.06, 0, 0]]),
+        makeQuatTrack("Head", tAtk, [[-0.06, 0, 0], [-0.25, 0, 0], [0.22, 0, 0], [-0.06, 0, 0]]),
+      ]),
+    ];
+  } else if (slug === "blok") {
+    // 6-bone independent rotating cube head + 4 scuttling underside legs
+    const bBase = mkBone("Base", rigRoot, 0, 0.28 * H, 0);
+    const bCube = mkBone("CubeHead", bBase, 0, 0.32 * H, 0);
+    const bL0 = mkBone("Leg_FL", bBase, 0.18 * H, 0, 0.18 * H);
+    const bL1 = mkBone("Leg_FR", bBase, -0.18 * H, 0, 0.18 * H);
+    const bL2 = mkBone("Leg_BL", bBase, 0.18 * H, 0, -0.18 * H);
+    const bL3 = mkBone("Leg_BR", bBase, -0.18 * H, 0, -0.18 * H);
+    bones = [bBase, bCube, bL0, bL1, bL2, bL3];
+    weightFn = (nx, ny, nz, pairs) => {
+      const wCube = smoothstepJS(0.32, 0.42, ny);
+      if (wCube > 1e-4) pairs.push([1, wCube]);
+      const wLegs = 1.0 - wCube;
+      if (wLegs > 1e-4) {
+        const bi = nx >= 0 ? (nz >= 0 ? 2 : 4) : (nz >= 0 ? 3 : 5);
+        pairs.push([bi, wLegs]);
+      }
+    };
+    const tRun = [0, 0.15, 0.30, 0.45, 0.60];
+    const tIdl = [0, 0.8, 1.6];
+    const tAtk = [0, 0.10, 0.25, 0.40];
+    animations = [
+      new T.AnimationClip("idle", 1.6, [
+        makeQuatTrack("CubeHead", tIdl, [[0, 0, 0], [0.03, 0.18, -0.02], [0, 0, 0]]),
+      ]),
+      new T.AnimationClip("run", 0.60, [
+        makePosTrack("Base", tRun, [[0, 0.28 * H, 0], [0, 0.31 * H, 0], [0, 0.28 * H, 0], [0, 0.31 * H, 0], [0, 0.28 * H, 0]]),
+        makeQuatTrack("CubeHead", tRun, [[0.05, 0, 0], [0.05, 0.08, 0.03], [0.05, 0, 0], [0.05, -0.08, -0.03], [0.05, 0, 0]]),
+        makeQuatTrack("Leg_FL", tRun, [[-0.38, 0, 0], [0, 0, 0], [0.38, 0, 0], [0, 0, 0], [-0.38, 0, 0]]),
+        makeQuatTrack("Leg_BR", tRun, [[-0.38, 0, 0], [0, 0, 0], [0.38, 0, 0], [0, 0, 0], [-0.38, 0, 0]]),
+        makeQuatTrack("Leg_FR", tRun, [[0.38, 0, 0], [0, 0, 0], [-0.38, 0, 0], [0, 0, 0], [0.38, 0, 0]]),
+        makeQuatTrack("Leg_BL", tRun, [[0.38, 0, 0], [0, 0, 0], [-0.38, 0, 0], [0, 0, 0], [0.38, 0, 0]]),
+      ]),
+      new T.AnimationClip("attack", 0.40, [
+        makeQuatTrack("CubeHead", tAtk, [[0, 0, 0], [-0.22, 0, 0], [0.14, 0, 0], [0, 0, 0]]),
+      ]),
+    ];
+  } else {
+    // Megatank (batched hemispheres + pulsing X.A.N.A. core)
+    const bRoot = mkBone("Root", rigRoot, 0, 0.50 * H, 0);
+    const bShL = mkBone("Shell_L", bRoot, 0.16 * H, 0, 0);
+    const bShR = mkBone("Shell_R", bRoot, -0.16 * H, 0, 0);
+    const bCore = mkBone("Core", bRoot, 0, 0, 0);
+    bones = [bRoot, bShL, bShR, bCore];
+    weightFn = (nx, ny, nz, pairs) => {
+      const wL = smoothstepJS(0.08, 0.18, nx);
+      const wR = smoothstepJS(0.08, 0.18, -nx);
+      const wC = Math.max(0, 1.0 - wL - wR);
+      if (wL > 1e-4) pairs.push([1, wL]);
+      if (wR > 1e-4) pairs.push([2, wR]);
+      if (wC > 1e-4) pairs.push([3, wC]);
+    };
+    const tIdl = [0, 0.7, 1.4];
+    const tRun = [0, 0.25, 0.5, 0.75, 1.0];
+    const tAtk = [0, 0.12, 0.26, 0.44];
+    animations = [
+      new T.AnimationClip("idle", 1.4, [
+        makePosTrack("Shell_L", tIdl, [[0.16 * H, 0, 0], [0.19 * H, 0, 0], [0.16 * H, 0, 0]]),
+        makePosTrack("Shell_R", tIdl, [[-0.16 * H, 0, 0], [-0.19 * H, 0, 0], [-0.16 * H, 0, 0]]),
+        makeQuatTrack("Shell_L", tIdl, [[0, 0, 0], [0, 0.08, -0.05], [0, 0, 0]]),
+        makeQuatTrack("Shell_R", tIdl, [[0, 0, 0], [0, -0.08, 0.05], [0, 0, 0]]),
+        makeQuatTrack("Core", tIdl, [[0, 0, 0], [0.05, 0, 0.03], [0, 0, 0]]),
+      ]),
+      new T.AnimationClip("run", 1.0, [
+        makeQuatTrack("Root", tRun, [[0.10, 0, 0.04], [0.14, 0, 0], [0.10, 0, -0.04], [0.14, 0, 0], [0.10, 0, 0.04]]),
+        makePosTrack("Shell_L", tRun, [[0.15 * H, 0, 0], [0.18 * H, 0, 0], [0.15 * H, 0, 0], [0.18 * H, 0, 0], [0.15 * H, 0, 0]]),
+        makePosTrack("Shell_R", tRun, [[-0.15 * H, 0, 0], [-0.18 * H, 0, 0], [-0.15 * H, 0, 0], [-0.18 * H, 0, 0], [-0.15 * H, 0, 0]]),
+        makeQuatTrack("Shell_L", tRun, [[0, 0.04, -0.03], [0, 0.14, -0.09], [0, 0.04, -0.03], [0, 0.14, -0.09], [0, 0.04, -0.03]]),
+        makeQuatTrack("Shell_R", tRun, [[0, -0.04, 0.03], [0, -0.14, 0.09], [0, -0.04, 0.03], [0, -0.14, 0.09], [0, -0.04, 0.03]]),
+      ]),
+      new T.AnimationClip("attack", 0.44, [
+        makePosTrack("Shell_L", tAtk, [[0.16 * H, 0, 0], [0.25 * H, 0, 0], [0.22 * H, 0, 0], [0.16 * H, 0, 0]]),
+        makePosTrack("Shell_R", tAtk, [[-0.16 * H, 0, 0], [-0.25 * H, 0, 0], [-0.22 * H, 0, 0], [-0.16 * H, 0, 0]]),
+        makeQuatTrack("Shell_L", tAtk, [[0, 0, 0], [0, 0.24, -0.14], [0, 0.18, -0.10], [0, 0, 0]]),
+        makeQuatTrack("Shell_R", tAtk, [[0, 0, 0], [0, -0.24, 0.14], [0, -0.18, 0.10], [0, 0, 0]]),
+        makeQuatTrack("Core", tAtk, [[0, 0, 0], [-0.24, 0, 0], [0.14, 0, 0], [0, 0, 0]]),
+      ]),
+    ];
+  }
+
+  rigRoot.updateMatrixWorld(true);
+  const skeleton = new T.Skeleton(bones);
+  const invH = 1.0 / H;
+  let mLen = 0;
+  const pushPair = { push(arr) { _SKIN_PIDX[mLen] = arr[0]; _SKIN_PWGT[mLen++] = arr[1]; } };
+  items.forEach((it, idx) => {
+    const g = it.geo;
+    const pos = g.attributes.position;
+    const count = pos.count;
+    const skinIdx = new Uint16Array(count * 4);
+    const skinWgt = new Float32Array(count * 4);
+    for (let i = 0; i < count; i++) {
+      mLen = 0;
+      weightFn(pos.getX(i) * invH, pos.getY(i) * invH, pos.getZ(i) * invH, pushPair);
+      assignTop4SkinWeightsBuf(skinIdx, skinWgt, i, mLen);
+    }
+    g.setAttribute("skinIndex", new T.Uint16BufferAttribute(skinIdx, 4));
+    g.setAttribute("skinWeight", new T.Float32BufferAttribute(skinWgt, 4));
+    const sm = new T.SkinnedMesh(g, it.mat);
+    sm.name = `_lyMonSkin_${idx}`;
+    sm.castShadow = true;
+    sm.receiveShadow = true;
+    sm.frustumCulled = false;
+    rigRoot.add(sm);
+    sm.bind(skeleton, new T.Matrix4());
+  });
+
+  markCachedTree(rigRoot);
+  return { scene: rigRoot, animations };
+}
+
+function collectHitMaterials(root) {
+  const list = [];
+  const seen = new Set();
+  root.traverse((n) => {
+    if (!n.isMesh || !n.material || n.userData?.isOverlay) return;
+    const mats = Array.isArray(n.material) ? n.material : [n.material];
+    for (const m of mats) {
+      if (!m || seen.has(m) || !m.emissive) continue;
+      seen.add(m);
+      list.push({ mat: m, baseHex: m.emissive.getHex(), baseInt: m.emissiveIntensity ?? 0 });
     }
   });
+  return list;
 }
 
 function tuneLoadedMaterials(obj, opts = {}) {
@@ -710,7 +1560,7 @@ function tuneLoadedMaterials(obj, opts = {}) {
       if (m.isMeshStandardMaterial || m.isMeshPhysicalMaterial) {
         m.roughness = clamp(m.roughness ?? 0.60, 0.24, 0.85);
         m.metalness = Math.min(m.metalness ?? 0.08, 0.24);
-        m.envMapIntensity = opts.isTower ? 0.85 : 0.50;
+        m.envMapIntensity = opts.isTower ? 0.85 : 0.54;
         if (opts.isTower) {
           m.aoMap = null;
           m.metalness = 0.14;
@@ -733,6 +1583,12 @@ function normalizeLoadedModel(obj, targetSize, opts = {}) {
   const pivot = new T.Group();
   wrap.add(pivot);
   pivot.add(obj);
+
+  if (opts.alreadyNormalized) {
+    if (opts.rotY) obj.rotation.y += opts.rotY;
+    tuneLoadedMaterials(obj, opts);
+    return { wrap, pivot, box: null };
+  }
 
   obj.updateMatrixWorld(true);
   const box = new T.Box3().setFromObject(obj);
@@ -792,6 +1648,7 @@ LYOKO.clearModelCache = function () {
   LYOKO._absCache.clear();
   LYOKO._glbBufCache.clear();
   LYOKO._glbTemplateCache.clear();
+  LYOKO._riggedCache.clear();
   LYOKO._inflightLoads.clear();
 };
 
@@ -813,7 +1670,7 @@ async function fetchGlbTemplate(candidates, forceProbe) {
     if (!forceProbe && LYOKO._absCache.has(url)) {
       continue;
     }
-    const inflightKey = forceProbe ? `force:${url}:${ performance.now() }` : url;
+    const inflightKey = forceProbe ? `force:${url}:${performance.now()}` : url;
     if (!forceProbe && LYOKO._inflightLoads.has(inflightKey)) {
       const res = await LYOKO._inflightLoads.get(inflightKey);
       if (res) return res;
@@ -843,11 +1700,6 @@ async function fetchGlbTemplate(candidates, forceProbe) {
         if (!buf) return null;
         const loader = createGltfLoader();
         const gltf = await new Promise((resolve, reject) => loader.parse(buf.slice(0), "", resolve, reject));
-        const lowerFn = fileName.toLowerCase();
-        const isWarriorFile = ["odd", "aelita", "yumi", "ulrich", "william"].some((w) => lowerFn.includes(w));
-        if (isWarriorFile && (!gltf.animations || gltf.animations.length === 0)) {
-          relaxHumanoidTPose(gltf.scene);
-        }
         markCachedTree(gltf.scene);
         const tpl = { scene: gltf.scene, animations: gltf.animations || [], url, fileName };
         LYOKO._glbTemplateCache.set(url, tpl);
@@ -868,16 +1720,15 @@ async function fetchGlbTemplate(candidates, forceProbe) {
 
 function attachWarriorOverlays(root, pivot, cd, grad) {
   const T = window.THREE;
-  // Ground shadow disc (dynamically hugs terrain height in stepVisuals)
   const shadow = addContactShadow(root, 0.58);
 
-  // Subtle character holographic foot ring
   const auraRing = new T.Mesh(
     new T.RingGeometry(0.44, 0.54, 24),
     new T.MeshBasicMaterial({ color: cd.color, transparent: true, opacity: 0.42, side: T.DoubleSide, depthWrite: false }),
   );
   auraRing.rotation.x = -Math.PI / 2;
   auraRing.position.y = 0.035;
+  auraRing.userData.isOverlay = true;
   root.add(auraRing);
 
   // Odd Energy Shield hexagonal forward dome
@@ -896,77 +1747,98 @@ function attachWarriorOverlays(root, pivot, cd, grad) {
   shieldGrp.add(shieldSpin);
   shieldGrp.position.set(0, 1.04, 0.36);
   shieldGrp.visible = false;
+  shieldGrp.traverse((n) => { n.userData.isOverlay = true; });
   root.add(shieldGrp);
 
   // Aelita luminous feathered Angel Wings
   const wings = new T.Group();
   wings.position.set(0, 1.24, -0.16);
-  const wMat = new T.MeshBasicMaterial({ color: 0x9ef8ff, transparent: true, opacity: 0.72, side: T.DoubleSide, depthWrite: false });
-  const wCoreMat = new T.MeshBasicMaterial({ color: 0xff80bf, transparent: true, opacity: 0.5, side: T.DoubleSide, depthWrite: false });
+  const wMat = new T.MeshBasicMaterial({ color: 0x9ef8ff, transparent: true, opacity: 0.76, side: T.DoubleSide, depthWrite: false });
+  const wCoreMat = new T.MeshBasicMaterial({ color: 0xff80bf, transparent: true, opacity: 0.55, side: T.DoubleSide, depthWrite: false });
   const wingL = new T.Group();
   const wingR = new T.Group();
-  for (let f = 0; f < 4; f++) {
-    const len = 1.05 - f * 0.17;
-    const featherL = new T.Mesh(new T.BoxGeometry(len, 0.14, 0.03), f % 2 === 0 ? wMat : wCoreMat);
-    featherL.position.set(-0.22 - len * 0.45, 0.18 - f * 0.14, -0.04 * f);
-    featherL.rotation.z = 0.24 - f * 0.13;
+  for (let f = 0; f < 5; f++) {
+    const len = 1.12 - f * 0.16;
+    const featherL = new T.Mesh(new T.BoxGeometry(len, 0.13, 0.03), f % 2 === 0 ? wMat : wCoreMat);
+    featherL.position.set(-0.20 - len * 0.45, 0.22 - f * 0.12, -0.04 * f);
+    featherL.rotation.z = 0.28 - f * 0.12;
     wingL.add(featherL);
 
-    const featherR = new T.Mesh(new T.BoxGeometry(len, 0.14, 0.03), f % 2 === 0 ? wMat : wCoreMat);
-    featherR.position.set(0.22 + len * 0.45, 0.18 - f * 0.14, -0.04 * f);
-    featherR.rotation.z = -0.24 + f * 0.13;
+    const featherR = new T.Mesh(new T.BoxGeometry(len, 0.13, 0.03), f % 2 === 0 ? wMat : wCoreMat);
+    featherR.position.set(0.20 + len * 0.45, 0.22 - f * 0.12, -0.04 * f);
+    featherR.rotation.z = -0.28 + f * 0.12;
     wingR.add(featherR);
   }
   wingL.rotation.y = -0.26;
   wingR.rotation.y = 0.26;
   wings.add(wingL, wingR);
   wings.visible = false;
+  wings.traverse((n) => { n.userData.isOverlay = true; });
   pivot.add(wings);
 
   // Ulrich Super Sprint lightning/speed aura + William Super Smoke cloud
   const sprintAura = new T.Mesh(
-    new T.CylinderGeometry(0.45, 0.65, 1.5, 10, 1, true),
-    new T.MeshBasicMaterial({ color: 0xfacc15, transparent: true, opacity: 0.34, side: T.DoubleSide, wireframe: true, depthWrite: false }),
+    new T.CylinderGeometry(0.45, 0.68, 1.55, 12, 1, true),
+    new T.MeshBasicMaterial({ color: 0xfacc15, transparent: true, opacity: 0.38, side: T.DoubleSide, wireframe: true, depthWrite: false }),
   );
   sprintAura.position.y = 0.85;
   sprintAura.visible = false;
+  sprintAura.userData.isOverlay = true;
   pivot.add(sprintAura);
 
   const smokeGrp = new T.Group();
-  const smMat = new T.MeshBasicMaterial({ color: 0x111827, transparent: true, opacity: 0.62, depthWrite: false });
-  const smRedMat = new T.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.38, depthWrite: false });
-  for (let i = 0; i < 6; i++) {
-    const puff = new T.Mesh(new T.SphereGeometry(0.28 + (i % 2) * 0.1, 8, 6), i % 3 === 0 ? smRedMat : smMat);
-    const a = (i / 6) * Math.PI * 2;
-    puff.position.set(Math.cos(a) * 0.36, 0.35 + (i % 3) * 0.32, Math.sin(a) * 0.36);
+  const smMat = new T.MeshBasicMaterial({ color: 0x111827, transparent: true, opacity: 0.65, depthWrite: false });
+  const smRedMat = new T.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.42, depthWrite: false });
+  for (let i = 0; i < 7; i++) {
+    const puff = new T.Mesh(new T.SphereGeometry(0.28 + (i % 2) * 0.11, 8, 6), i % 3 === 0 ? smRedMat : smMat);
+    const a = (i / 7) * Math.PI * 2;
+    puff.position.set(Math.cos(a) * 0.38, 0.32 + (i % 3) * 0.32, Math.sin(a) * 0.38);
     smokeGrp.add(puff);
   }
   smokeGrp.visible = false;
+  smokeGrp.traverse((n) => { n.userData.isOverlay = true; });
   root.add(smokeGrp);
 
-  // Hover vehicle mount (uses procedural Overboard immediately, upgrades to overboard.glb asynchronously)
-  const hover = buildProceduralVehicleMesh(0, grad || makeToonGradient());
+  // All 3 Code Lyoko Hover Vehicles (0=Overboard, 1=Overbike, 2=Overwing) with plasma thrusters
+  const gMap = grad || makeToonGradient();
+  const hover = new T.Group();
   hover.position.y = 0.12;
   hover.visible = false;
-  root.add(hover);
-  // Async upgrade hover deck with overboard.glb if present
-  fetchGlbTemplate(LY_MODEL_ALIASES.overboard, false).then((tpl) => {
-    if (!tpl || !hover.parent) return;
-    const cloned = cloneCachedScene(tpl.scene, false);
-    const norm = normalizeLoadedModel(cloned, 1.72, { fitAxis: "z", castShadow: true, receiveShadow: true });
-    while (hover.children.length > 0) hover.remove(hover.children[0]);
-    hover.add(norm.wrap);
-    // Add glowing thruster flame under overboard
+  const hoverVariants = [
+    buildProceduralVehicleMesh(0, gMap),
+    buildProceduralVehicleMesh(1, gMap),
+    buildProceduralVehicleMesh(2, gMap),
+  ];
+  const hoverThrusters = [];
+  hoverVariants.forEach((vm, idx) => {
+    vm.visible = idx === 0;
     const thr = new T.Mesh(
-      new T.ConeGeometry(0.14, 0.55, 8),
-      new T.MeshBasicMaterial({ color: 0x00e5ff, transparent: true, opacity: 0.78 }),
+      new T.ConeGeometry(0.14, 0.62, 8),
+      new T.MeshBasicMaterial({ color: idx === 1 ? 0xfbbf24 : 0x00e5ff, transparent: true, opacity: 0.82, depthWrite: false }),
     );
     thr.rotation.x = -Math.PI / 2;
-    thr.position.set(0, 0.08, -0.88);
-    hover.add(thr);
+    thr.position.set(0, idx === 1 ? 0.42 : 0.10, -0.88);
+    vm.add(thr);
+    hoverThrusters.push(thr);
+    hover.add(vm);
+  });
+  hover.traverse((n) => { n.userData.isOverlay = true; });
+  root.add(hover);
+
+  // Async upgrade Overboard deck with overboard.glb if present
+  fetchGlbTemplate(LY_MODEL_ALIASES.overboard, false).then((tpl) => {
+    if (!tpl || !hover.parent) return;
+    const v0 = hoverVariants[0];
+    const cloned = cloneCachedScene(tpl.scene, false);
+    const norm = normalizeLoadedModel(cloned, 1.72, { fitAxis: "z", castShadow: true, receiveShadow: true });
+    while (v0.children.length > 0) v0.remove(v0.children[0]);
+    v0.add(norm.wrap, hoverThrusters[0]);
   }).catch(() => {});
 
-  return { shadow, auraRing, shield: shieldGrp, shieldDome, shieldWire, wings, wingL, wingR, sprintAura, smokeGrp, hover };
+  return {
+    shadow, auraRing, shield: shieldGrp, shieldDome, shieldWire,
+    wings, wingL, wingR, sprintAura, smokeGrp, hover, hoverVariants, hoverThrusters,
+  };
 }
 
 LYOKO.loadModel = async function (name, opts = {}) {
@@ -988,8 +1860,35 @@ LYOKO.loadModel = async function (name, opts = {}) {
         const clonedRaw = cloneCachedScene(tpl.scene, !!opts.cloneMaterials);
         return { root: clonedRaw, source: "glb", name: clean, fileName: tpl.fileName, mixer: null, actions: {}, rig: null };
       }
-      const cloned = cloneCachedScene(tpl.scene, true);
+
+      let useScene = tpl.scene;
+      let useAnims = tpl.animations || [];
+      let alreadyNormalized = false;
+
+      // Auto-rig static Warriors & X.A.N.A. Monsters with a real THREE.Skeleton + SkinnedMesh + AnimationClips
+      if (!opts.isProp && (!useAnims || useAnims.length === 0)) {
+        const rigKey = `${tpl.url}|${clean}|${targetH.toFixed(2)}`;
+        let rigged = !forceProbe ? LYOKO._riggedCache.get(rigKey) : null;
+        if (!rigged) {
+          try {
+            rigged = (isMon || isExtraMon)
+              ? autoRigMonsterTemplate(tpl.scene, targetH, clean)
+              : autoRigHumanoidTemplate(tpl.scene, targetH, clean);
+            if (rigged && !forceProbe) LYOKO._riggedCache.set(rigKey, rigged);
+          } catch (e) {
+            rigged = null;
+          }
+        }
+        if (rigged) {
+          useScene = rigged.scene;
+          useAnims = rigged.animations;
+          alreadyNormalized = true;
+        }
+      }
+
+      const cloned = cloneCachedScene(useScene, true);
       const norm = normalizeLoadedModel(cloned, targetH, {
+        alreadyNormalized,
         fitAxis: opts.fitAxis || "y",
         fitMode: opts.fitMode || null,
         rotY: opts.rotY || 0,
@@ -998,27 +1897,49 @@ LYOKO.loadModel = async function (name, opts = {}) {
       const root = norm.wrap;
       const pivot = norm.pivot;
 
+      const bones = {};
+      let hasBones = false;
+      cloned.traverse((n) => {
+        if (n.isBone && n.name) {
+          bones[n.name] = n;
+          hasBones = true;
+        }
+      });
+
       let mixer = null;
       const actions = {};
-      if (tpl.animations && tpl.animations.length) {
+      if (useAnims && useAnims.length) {
         mixer = new T.AnimationMixer(cloned);
-        const cIdle = findAnimAction(tpl.animations, ["idle", "stand"]);
-        const cRun = findAnimAction(tpl.animations, ["run", "walk", "move"]);
-        const cJump = findAnimAction(tpl.animations, ["jump", "air", "fall"]);
-        const cAtk = findAnimAction(tpl.animations, ["attack", "fire", "slash", "shoot"]);
+        const cIdle = findAnimAction(useAnims, ["idle", "stand"]);
+        const cRun = findAnimAction(useAnims, ["run", "walk", "move"]);
+        const cSprint = findAnimAction(useAnims, ["sprint", "dash"]);
+        const cJump = findAnimAction(useAnims, ["jump", "air", "fall"]);
+        const cHover = findAnimAction(useAnims, ["hoverboard", "surf", "hover"]);
+        const cAtk = findAnimAction(useAnims, ["attack", "fire", "slash", "shoot"]);
+        const cAbil = findAnimAction(useAnims, ["ability", "skill", "cast"]);
         if (cIdle) actions.idle = mixer.clipAction(cIdle);
         if (cRun) actions.run = mixer.clipAction(cRun);
+        if (cSprint) actions.sprint = mixer.clipAction(cSprint);
         if (cJump) actions.jump = mixer.clipAction(cJump);
-        if (cAtk) actions.attack = mixer.clipAction(cAtk);
+        if (cHover) actions.hoverboard = mixer.clipAction(cHover);
+        if (cAtk) {
+          actions.attack = mixer.clipAction(cAtk);
+          actions.attack.setLoop(T.LoopOnce, 1);
+          actions.attack.clampWhenFinished = false;
+        }
+        if (cAbil) actions.ability = mixer.clipAction(cAbil);
         if (actions.idle) actions.idle.play();
       }
+
+      const hitMats = !opts.isProp ? collectHitMaterials(cloned) : [];
 
       let overlays = null;
       if (!isMon && !isExtraMon && !opts.isProp) {
         const grad = LYOKO.state?.grad || makeToonGradient();
         overlays = attachWarriorOverlays(root, pivot, charDef, grad);
       } else if ((isMon || isExtraMon) && !opts.isProp) {
-        addContactShadow(root, isMon ? isMon.r * 0.95 : 0.7);
+        const sh = addContactShadow(root, isMon ? isMon.r * 0.95 : 0.7);
+        sh.userData.isOverlay = true;
       }
 
       return {
@@ -1029,7 +1950,12 @@ LYOKO.loadModel = async function (name, opts = {}) {
         fileName: tpl.fileName,
         mixer,
         actions,
+        bones,
+        hasBones,
+        hitMats,
+        wasFlashing: false,
         activeAnim: actions.idle ? "idle" : null,
+        lastAtkTrig: 0,
         overlays,
         rig: null,
       };
@@ -1047,7 +1973,11 @@ LYOKO.loadModel = async function (name, opts = {}) {
   const rig = isMon
     ? buildProceduralMonster(isMon.type, grad)
     : buildProceduralWarrior(charDef.id, grad);
-  return { root: rig.root, pivot: rig.body, source: "procedural", name: clean, mixer: null, actions: {}, overlays: rig, rig };
+  const hitMats = collectHitMaterials(rig.body);
+  return {
+    root: rig.root, pivot: rig.body, source: "procedural", name: clean,
+    mixer: null, actions: {}, hitMats, wasFlashing: false, overlays: rig, rig,
+  };
 };
 
 // ------------------------------------------------------------------ High-Detail Procedural Cel Rigs (Fallbacks & Monsters)
@@ -1069,6 +1999,7 @@ function addContactShadow(parent, radius) {
   );
   m.rotation.x = -Math.PI / 2;
   m.position.y = 0.025;
+  m.userData.isOverlay = true;
   parent.add(m);
   return m;
 }
@@ -1168,16 +2099,20 @@ function buildProceduralWarrior(charId, grad) {
   const darkMat = toon(0x141923, grad);
   const glowMat = toon(0x00e5ff, grad, 0x00e5ff, 0.78);
 
-  // Articulated legs + boots
-  const legL = new T.Group(); legL.position.set(-0.15, 0.72, 0);
-  const legR = new T.Group(); legR.position.set(0.15, 0.72, 0);
-  for (const lg of [legL, legR]) {
-    const thigh = new T.Mesh(new T.CapsuleGeometry(0.10, 0.32, 5, 10), darkMat);
-    thigh.position.y = -0.22;
-    const boot = new T.Mesh(new T.CylinderGeometry(0.10, 0.13, 0.34, 10), suitMat);
-    boot.position.y = -0.53;
+  // Articulated two-segment legs (hip -> thigh -> knee -> shin/boot)
+  const legL = new T.Group(); legL.position.set(-0.15, 0.76, 0);
+  const legR = new T.Group(); legR.position.set(0.15, 0.76, 0);
+  const shinL = new T.Group(); shinL.position.set(0, -0.36, 0);
+  const shinR = new T.Group(); shinR.position.set(0, -0.36, 0);
+  for (const [lg, sh] of [[legL, shinL], [legR, shinR]]) {
+    const thigh = new T.Mesh(new T.CapsuleGeometry(0.095, 0.24, 5, 10), darkMat);
+    thigh.position.y = -0.18;
+    thigh.castShadow = true;
+    const boot = new T.Mesh(new T.CylinderGeometry(0.095, 0.125, 0.38, 10), suitMat);
+    boot.position.y = -0.20;
     boot.castShadow = true;
-    lg.add(thigh, boot);
+    sh.add(boot);
+    lg.add(thigh, sh);
   }
   body.add(legL, legR);
 
@@ -1249,47 +2184,54 @@ function buildProceduralWarrior(charId, grad) {
     }
   }
 
-  // Arms + Signature Weapons
-  const armGeo = new T.CapsuleGeometry(0.075, 0.40, 5, 10);
-  const armL = new T.Group(); armL.position.set(-0.33, 1.26, 0);
-  const armLMesh = new T.Mesh(armGeo, suitMat); armLMesh.position.y = -0.22; armLMesh.castShadow = true; armL.add(armLMesh);
+  // Two-segment articulated arms (shoulder -> upperArm -> elbow -> forearm + signature weapons)
+  const uArmGeo = new T.CapsuleGeometry(0.075, 0.18, 5, 10);
+  const fArmGeo = new T.CapsuleGeometry(0.068, 0.18, 5, 10);
+  const armL = new T.Group(); armL.position.set(-0.33, 1.28, 0);
+  const uArmLM = new T.Mesh(uArmGeo, suitMat); uArmLM.position.y = -0.12; uArmLM.castShadow = true;
+  const foreL = new T.Group(); foreL.position.set(0, -0.24, 0);
+  const fArmLM = new T.Mesh(fArmGeo, suitMat); fArmLM.position.y = -0.12; fArmLM.castShadow = true;
+  foreL.add(fArmLM); armL.add(uArmLM, foreL);
 
-  const armR = new T.Group(); armR.position.set(0.33, 1.26, 0);
-  const armRMesh = new T.Mesh(armGeo, suitMat); armRMesh.position.y = -0.22; armRMesh.castShadow = true; armR.add(armRMesh);
+  const armR = new T.Group(); armR.position.set(0.33, 1.28, 0);
+  const uArmRM = new T.Mesh(uArmGeo, suitMat); uArmRM.position.y = -0.12; uArmRM.castShadow = true;
+  const foreR = new T.Group(); foreR.position.set(0, -0.24, 0);
+  const fArmRM = new T.Mesh(fArmGeo, suitMat); fArmRM.position.y = -0.12; fArmRM.castShadow = true;
+  foreR.add(fArmRM); armR.add(uArmRM, foreR);
 
   if (charId === 0) {
     const gauntlet = new T.Mesh(new T.CylinderGeometry(0.10, 0.12, 0.26, 8), glowMat);
     gauntlet.rotation.x = Math.PI / 2;
-    gauntlet.position.set(0, -0.42, 0.10);
-    armR.add(gauntlet);
+    gauntlet.position.set(0, -0.20, 0.10);
+    foreR.add(gauntlet);
   } else if (charId === 1) {
     const orb = new T.Mesh(new T.SphereGeometry(0.13, 12, 10), toon(0xff7eb9, grad, 0xff5fa2, 0.95));
-    orb.position.set(0, -0.46, 0.16);
-    armR.add(orb);
+    orb.position.set(0, -0.24, 0.16);
+    foreR.add(orb);
   } else if (charId === 2) {
-    for (const side of [armL, armR]) {
+    for (const side of [foreL, foreR]) {
       const fan = new T.Mesh(new T.CylinderGeometry(0.28, 0.04, 0.025, 10, 1, false, 0, Math.PI), toon(0xf43f5e, grad, 0xf43f5e, 0.4));
-      fan.position.set(0, -0.45, 0.18); fan.rotation.x = Math.PI / 2;
+      fan.position.set(0, -0.22, 0.18); fan.rotation.x = Math.PI / 2;
       side.add(fan);
     }
   } else if (charId === 3) {
     const guard = new T.Mesh(new T.CylinderGeometry(0.08, 0.08, 0.03, 10), trimMat);
-    guard.rotation.x = Math.PI / 2; guard.position.set(0, -0.45, 0.12);
+    guard.rotation.x = Math.PI / 2; guard.position.set(0, -0.22, 0.12);
     const blade = new T.Mesh(new T.BoxGeometry(0.035, 0.075, 1.18), glowMat);
-    blade.position.set(0, -0.45, 0.72);
-    armR.add(guard, blade);
+    blade.position.set(0, -0.22, 0.72);
+    foreR.add(guard, blade);
   } else {
     const blade = new T.Mesh(new T.BoxGeometry(0.18, 0.06, 1.56), toon(0x38bdf8, grad, 0x0284c7, 0.55));
-    blade.position.set(0, -0.44, 0.80);
+    blade.position.set(0, -0.21, 0.80);
     const tip = new T.Mesh(new T.ConeGeometry(0.13, 0.28, 4), glowMat);
-    tip.rotation.x = Math.PI / 2; tip.position.set(0, -0.44, 1.72);
-    armR.add(blade, tip);
+    tip.rotation.x = Math.PI / 2; tip.position.set(0, -0.21, 1.72);
+    foreR.add(blade, tip);
   }
   body.add(armL, armR);
 
   const overlays = attachWarriorOverlays(root, body, cd, grad);
   return {
-    root, body, legL, legR, armL, armR,
+    root, body, torso, head, legL, legR, shinL, shinR, armL, armR, foreL, foreR,
     ...overlays,
     attackTimer: 0,
   };
@@ -1512,10 +2454,13 @@ function buildSectorWorld(st) {
   const world = new T.Group();
   st.scene.add(world);
   st.colliders = [];   // { minX, maxX, minY, maxY, minZ, maxZ, kind }
-  st.jumpPads = [];    // { x, y, z, r, mesh }
+  st.jumpPads = [];    // { x, y, z, r, mesh, rings }
   st.pickups = [];     // { id, x, y, z, kind, cd, mesh }
   st.covers = [];
   st.carthageRings = [];
+  st.animProps = [];
+  const bridgeMatInfo = buildEnergyBridgeMaterial(sec);
+  st.bridgeUniforms = bridgeMatInfo.uniforms;
 
   st.platTex = makePlatformTexture(sec);
   const platMat = new T.MeshStandardMaterial({
@@ -1570,13 +2515,13 @@ function buildSectorWorld(st) {
     const dx = x2 - x1, dy = y2 - y1, dz = z2 - z1;
     const len = Math.hypot(dx, dy, dz);
     if (len < 0.5) return;
-    const deck = new T.Mesh(
-      new T.BoxGeometry(width, 0.08, len),
-      new T.MeshBasicMaterial({ color: sec.edge, transparent: true, opacity: 0.22, side: T.DoubleSide, depthWrite: false }),
-    );
-    deck.position.set((x1 + x2) / 2, (y1 + y2) / 2 - 0.05, (z1 + z2) / 2);
-    deck.lookAt(x2, y2 - 0.05, z2);
-    world.add(deck);
+    const bGrp = new T.Group();
+    bGrp.position.set((x1 + x2) / 2, (y1 + y2) / 2 - 0.03, (z1 + z2) / 2);
+    bGrp.lookAt(x2, y2 - 0.03, z2);
+    const deck = new T.Mesh(new T.PlaneGeometry(width, len), bridgeMatInfo.mat);
+    deck.rotation.x = -Math.PI / 2;
+    bGrp.add(deck);
+    world.add(bGrp);
   }
 
   function addCover(x, y, z, w, h, d, colHex, visualMesh = null) {
@@ -1651,22 +2596,28 @@ function buildSectorWorld(st) {
   towerHalo2.rotation.x = Math.PI / 2.2;
   towerHalo2.position.y = 13.4;
 
-  // Sky-piercing translucent energy beacon beam
-  const beamMat = new T.MeshBasicMaterial({ color: initTowerCol, transparent: true, opacity: 0.16, side: T.DoubleSide, depthWrite: false });
-  const skyBeam = new T.Mesh(new T.CylinderGeometry(0.75, 1.85, 95, 16, 1, true), beamMat);
+  // Sky-piercing translucent energy beacon beam + rising helical scanner rings
+  const beamMat = new T.MeshBasicMaterial({ color: initTowerCol, transparent: true, opacity: 0.19, side: T.DoubleSide, depthWrite: false, blending: T.AdditiveBlending });
+  const skyBeam = new T.Mesh(new T.CylinderGeometry(0.75, 1.95, 95, 20, 1, true), beamMat);
   skyBeam.position.y = 48.0;
+  const helixRing1 = new T.Mesh(new T.TorusGeometry(2.65, 0.06, 8, 32), haloMat);
+  helixRing1.rotation.x = Math.PI / 2;
+  const helixRing2 = new T.Mesh(new T.TorusGeometry(2.45, 0.05, 8, 32), haloMat);
+  helixRing2.rotation.x = Math.PI / 2;
 
   // Exterior Way Tower illumination lights so tower spire gleams from all angles
-  const towerLight = new T.PointLight(initTowerCol, 3.2, 32);
+  const towerLight = new T.PointLight(initTowerCol, 3.5, 36);
   towerLight.position.set(0, 6.5, 4.8);
-  const towerLightBack = new T.PointLight(initTowerCol, 2.6, 30);
+  const towerLightBack = new T.PointLight(initTowerCol, 2.8, 32);
   towerLightBack.position.set(0, 11.5, -4.8);
 
-  towerGrp.add(procSpire, towerCol, towerRing, innerRing, towerHalo, towerHalo2, skyBeam, towerLight, towerLightBack);
+  towerGrp.add(procSpire, towerCol, towerRing, innerRing, towerHalo, towerHalo2, helixRing1, helixRing2, skyBeam, towerLight, towerLightBack);
   world.add(towerGrp);
   st.towerMesh = {
     grp: towerGrp, procSpire, ringMat: baseRingMat, haloMat, beamMat,
-    ring: towerRing, halo: towerHalo, halo2: towerHalo2, light: towerLight, lightBack: towerLightBack,
+    ring: towerRing, innerRing, halo: towerHalo, halo2: towerHalo2,
+    helix1: helixRing1, helix2: helixRing2,
+    light: towerLight, lightBack: towerLightBack,
     glbMaterials: [],
   };
 
@@ -1720,22 +2671,24 @@ function buildSectorWorld(st) {
     }
 
     // Sector-themed sculpted props on outer islands
-    if (sec.id === 0) { // Forest cyber-tree
+    if (sec.id === 0) { // Forest cyber-tree (gently sways in digital breeze)
       const tree = buildCyberTree(T, st.grad, rng, 1.0);
       addCover(px + 2.6, py, pz + 2.6, 1.1, 3.4, 1.1, 0x7c4a2d, tree);
-    } else if (sec.id === 1) { // Desert stratified sandstone obelisk
+      st.animProps.push({ obj: tree, kind: "tree", phase: i * 1.3 });
+    } else if (sec.id === 1) { // Desert stratified sandstone obelisk with levitating golden apex
       const obGrp = new T.Group();
       const obBase = new T.Mesh(new T.CylinderGeometry(0.85, 1.05, 2.6, 6), toon(0xd97706, st.grad));
       obBase.position.y = 1.3; obBase.castShadow = true;
-      const obTip = new T.Mesh(new T.ConeGeometry(0.85, 0.9, 6), toon(0xfbbf24, st.grad, 0xf59e0b, 0.25));
-      obTip.position.y = 3.05; obTip.castShadow = true;
+      const obTip = new T.Mesh(new T.ConeGeometry(0.85, 0.9, 6), toon(0xfbbf24, st.grad, 0xf59e0b, 0.32));
+      obTip.position.y = 3.15; obTip.castShadow = true;
       obGrp.add(obBase, obTip);
       addCover(px - 2.4, py, pz + 1.8, 1.6, 2.8, 1.6, 0xd97706, obGrp);
+      st.animProps.push({ obj: obTip, kind: "float", baseY: 3.15, phase: i * 1.1 });
     } else if (sec.id === 2) { // Ice faceted crystal cluster
       const cryGrp = new T.Group();
       const iceMat = new T.MeshStandardMaterial({
-        color: 0x7dd3fc, emissive: 0x0284c7, emissiveIntensity: 0.35,
-        roughness: 0.14, metalness: 0.15, transparent: true, opacity: 0.86,
+        color: 0x7dd3fc, emissive: 0x0284c7, emissiveIntensity: 0.40,
+        roughness: 0.12, metalness: 0.18, transparent: true, opacity: 0.88,
       });
       const mainSpire = new T.Mesh(new T.ConeGeometry(0.75, 3.2, 6), iceMat);
       mainSpire.position.y = 1.6; mainSpire.castShadow = true;
@@ -1743,7 +2696,8 @@ function buildSectorWorld(st) {
       sideSpire.position.set(0.42, 0.95, 0.25); sideSpire.rotation.z = -0.28;
       cryGrp.add(mainSpire, sideSpire);
       addCover(px + 2.2, py, pz - 2.2, 1.4, 2.6, 1.4, 0x38bdf8, cryGrp);
-    } else if (sec.id === 3) { // Mountain tiered rock crag + glowing updraft jump pad
+      st.animProps.push({ obj: iceMat, kind: "pulse", phase: i * 0.9 });
+    } else if (sec.id === 3) { // Mountain tiered rock crag + glowing updraft jump pad with vortex column
       const crag = new T.Group();
       const rkMat = toon(0x6d597a, st.grad);
       const rk1 = new T.Mesh(new T.DodecahedronGeometry(0.98, 0), rkMat);
@@ -1756,22 +2710,28 @@ function buildSectorWorld(st) {
       const padGrp = new T.Group();
       const padBase = new T.Mesh(new T.CylinderGeometry(1.15, 1.28, 0.22, 20), darkTechMat);
       const padGlow = new T.Mesh(new T.CylinderGeometry(0.95, 0.95, 0.26, 20), new T.MeshBasicMaterial({ color: 0x00e5ff }));
-      const padRing = new T.Mesh(new T.TorusGeometry(1.05, 0.05, 8, 24), new T.MeshBasicMaterial({ color: 0xf0abfc }));
+      const padRing = new T.Mesh(new T.TorusGeometry(1.05, 0.05, 8, 24), new T.MeshBasicMaterial({ color: 0xf0abfc, transparent: true, opacity: 0.85 }));
       padRing.rotation.x = Math.PI / 2; padRing.position.y = 0.35;
-      padGrp.add(padBase, padGlow, padRing);
+      const padCone = new T.Mesh(
+        new T.CylinderGeometry(0.65, 1.05, 2.6, 16, 1, true),
+        new T.MeshBasicMaterial({ color: 0xc084fc, transparent: true, opacity: 0.18, side: T.DoubleSide, depthWrite: false, blending: T.AdditiveBlending }),
+      );
+      padCone.position.y = 1.4;
+      padGrp.add(padBase, padGlow, padRing, padCone);
       padGrp.position.set(bx, by + 0.12, bz);
       world.add(padGrp);
-      st.jumpPads.push({ x: bx, y: by, z: bz, r: 1.5, mesh: padGrp });
+      st.jumpPads.push({ x: bx, y: by, z: bz, r: 1.5, mesh: padGrp, ring: padRing });
     } else { // Sector 5 Carthage glowing data terminal pylon
       const pyGrp = new T.Group();
       const corePylon = new T.Mesh(new T.BoxGeometry(1.35, 2.4, 1.35), darkTechMat);
       corePylon.position.y = 1.2; corePylon.castShadow = true;
       const strip = new T.Mesh(new T.BoxGeometry(1.42, 0.22, 1.42), edgeMat);
       strip.position.y = 1.65;
-      const holoCube = new T.Mesh(new T.OctahedronGeometry(0.42, 0), new T.MeshBasicMaterial({ color: 0x00e5ff, wireframe: true }));
+      const holoCube = new T.Mesh(new T.OctahedronGeometry(0.46, 0), new T.MeshBasicMaterial({ color: 0x00e5ff, wireframe: true }));
       holoCube.position.y = 2.95;
       pyGrp.add(corePylon, strip, holoCube);
       addCover(px + 2.2, py, pz + 2.2, 1.5, 2.2, 1.5, 0x2563eb, pyGrp);
+      st.animProps.push({ obj: holoCube, kind: "holo", baseY: 2.95, phase: i * 1.2 });
     }
   }
 
@@ -2084,11 +3044,14 @@ LYOKO.show = function (room, box) {
     voxels: [],
     fxRings: [],
     virtBeams: [],
+    trails: [],
+    sparks: [],
     wave: 1,
     waveClearTimer: 0,
     towerPct: mode === 1 ? 100 : 0,
     towerOwner: 255,
     towerHold: 0,
+    lastCodeTick: 0,
     deactivated: false,
     teamScore: 0,
     matchOver: false,
@@ -2097,9 +3060,12 @@ LYOKO.show = function (room, box) {
     evSeq: 1,
     outEvents: [],
     shoulder: 1,
+    shoulderSmooth: 1,
     camPos: null,
     camLook: null,
     camShake: 0,
+    camRoll: 0,
+    camLandDip: 0,
     specFollow: -1,
     specYaw: 0.7,
     specPitch: 0.45,
@@ -2149,13 +3115,18 @@ LYOKO.show = function (room, box) {
       shieldT: 0,
       abilityT: 0,
       attackT: 0,
+      attackSeq: 0,
       hitFlashT: 0,
       walkPhase: s * 1.5,
+      stepAcc: 0,
+      animSpd: 0,
       prevYaw: Math.atan2(wx, wz),
       turnRate: 0,
       cooldown: 0,
       fireCd: 0,
       remote: null,
+      remoteAge: 0,
+      netPos: null,
       model: null,
     };
     if (s === meSeat && room.mine) {
@@ -2241,6 +3212,10 @@ LYOKO.show = function (room, box) {
           w.model = res;
           res.root.position.set(w.x, w.y, w.z);
           st.scene.add(res.root);
+          if (LYOKO.debugSkeletons && res.hasBones && !res.skelHelper) {
+            res.skelHelper = new T.SkeletonHelper(res.root);
+            st.scene.add(res.skelHelper);
+          }
         });
       });
     } catch (e) {
@@ -2294,12 +3269,16 @@ LYOKO.unmount = function () {
   window.removeEventListener("blur", onWindowBlur);
   document.removeEventListener("visibilitychange", onVisChange);
   LYOKO.clearInputs();
+  if (typeof SFX !== "undefined" && SFX.lyokoStop) SFX.lyokoStop();
   if (document.pointerLockElement === st.cv && document.exitPointerLock) {
     try { document.exitPointerLock(); } catch (e) { /* ignore */ }
   }
   if (st.renderer) {
     try {
       st.scene?.traverse((obj) => {
+        if (obj.isSkinnedMesh && obj.skeleton && obj.skeleton.dispose) {
+          obj.skeleton.dispose();
+        }
         if (obj.geometry && !obj.geometry.userData?._lyCached) {
           obj.geometry.dispose();
         }
@@ -2585,7 +3564,8 @@ function triggerJump(st) {
   if (me.grounded || (me.charId === 1 && me.abilityT > 0)) {
     me.vy = me.charId === 1 && me.abilityT > 0 ? 7.8 : 9.4;
     me.grounded = false;
-    spawnShockwaveRing(st, me.x, me.y + 0.08, me.z, LY_CHARS[me.charId]?.color || 0x00e5ff, 1.35, 0.28);
+    lyPlaySfx("jump");
+    spawnShockwaveRing(st, me.x, me.y + 0.08, me.z, LY_CHARS[me.charId]?.color || 0x00e5ff, 1.45, 0.28);
   }
 }
 
@@ -2594,8 +3574,9 @@ function firePrimary(st) {
   if (!me || !me.alive || me.fireCd > 0) return;
   const cd = LY_CHARS[me.charId] || LY_CHARS[0];
   me.fireCd = cd.rof;
-  me.attackT = 0.28;
-  lyPlaySfx("fire");
+  me.attackT = 0.30;
+  me.attackSeq = (me.attackSeq || 0) + 1;
+  lyPlaySfx("fire", me.charId);
 
   st.dom.cross?.classList.add("firing");
   setTimeout(() => st.dom.cross?.classList.remove("firing"), 90);
@@ -2603,6 +3584,7 @@ function firePrimary(st) {
   const dx = -Math.sin(me.yaw) * Math.cos(me.pitch);
   const dy = Math.sin(me.pitch);
   const dz = -Math.cos(me.yaw) * Math.cos(me.pitch);
+  spawnMuzzleFlash(st, me.x + dx * 0.72, me.y + 1.24 + dy * 0.4, me.z + dz * 0.72, cd.color);
 
   if (me.charId === 3) {
     // Ulrich Katana crescent slash wave
@@ -2629,7 +3611,7 @@ function triggerAbility(st) {
   if (!me || !me.alive || me.cooldown > 0) return;
   const cd = LY_CHARS[me.charId] || LY_CHARS[0];
   me.cooldown = cd.cd;
-  lyPlaySfx("ability");
+  lyPlaySfx("ability", me.charId);
 
   if (me.charId === 0) { // Odd Energy Shield
     me.shieldT = 3.0;
@@ -2747,6 +3729,87 @@ function buildProjectileVisual(T, kind, isMon) {
   return grp;
 }
 
+function getSharedFxGeos(T) {
+  if (!LYOKO._fxGeos) {
+    const spark = new T.SphereGeometry(1, 6, 5);
+    spark.userData._lyCached = true;
+    const voxel = new T.BoxGeometry(0.22, 0.22, 0.22);
+    voxel.userData._lyCached = true;
+    const ring = new T.RingGeometry(0.32, 0.52, 28);
+    ring.userData._lyCached = true;
+    LYOKO._fxGeos = { spark, voxel, ring };
+  }
+  return LYOKO._fxGeos;
+}
+
+function spawnMuzzleFlash(st, x, y, z, colHex) {
+  if (!st.scene || typeof window.THREE === "undefined") return;
+  const T = window.THREE;
+  const geos = getSharedFxGeos(T);
+  const mat = new T.MeshBasicMaterial({
+    color: colHex || 0x00e5ff,
+    transparent: true,
+    opacity: 0.9,
+    depthWrite: false,
+    blending: T.AdditiveBlending,
+  });
+  const mesh = new T.Mesh(geos.spark, mat);
+  mesh.position.set(x, y, z);
+  mesh.scale.setScalar(0.26);
+  st.scene.add(mesh);
+  st.trails.push({ mesh, mat, age: 0, dur: 0.14, r0: 0.28, r1: 0.04 });
+}
+
+function spawnTrailNode(st, x, y, z, colHex, radius = 0.13, dur = 0.22) {
+  if (!st.scene || typeof window.THREE === "undefined" || st.trails.length > 140) return;
+  const T = window.THREE;
+  const geos = getSharedFxGeos(T);
+  const mat = new T.MeshBasicMaterial({
+    color: colHex,
+    transparent: true,
+    opacity: 0.66,
+    depthWrite: false,
+    blending: T.AdditiveBlending,
+  });
+  const mesh = new T.Mesh(geos.spark, mat);
+  mesh.position.set(x, y, z);
+  mesh.scale.setScalar(radius);
+  st.scene.add(mesh);
+  st.trails.push({ mesh, mat, age: 0, dur, r0: radius, r1: radius * 0.15 });
+}
+
+function spawnHitSparks(st, x, y, z, colHex, count = 10) {
+  if (!st.scene || typeof window.THREE === "undefined") return;
+  const T = window.THREE;
+  const geos = getSharedFxGeos(T);
+  for (let i = 0; i < count; i++) {
+    const mat = new T.MeshBasicMaterial({
+      color: i % 3 === 0 ? 0xffffff : colHex,
+      transparent: true,
+      opacity: 0.95,
+      depthWrite: false,
+      blending: T.AdditiveBlending,
+    });
+    const m = new T.Mesh(geos.spark, mat);
+    m.position.set(x, y, z);
+    m.scale.setScalar(0.08 + Math.random() * 0.06);
+    st.scene.add(m);
+    const a = Math.random() * Math.PI * 2;
+    const sp = 3.2 + Math.random() * 6.8;
+    st.sparks.push({
+      mesh: m,
+      mat,
+      vx: Math.cos(a) * sp,
+      vy: 1.5 + Math.random() * 5.2,
+      vz: Math.sin(a) * sp,
+      life: 0.34 + Math.random() * 0.16,
+      maxLife: 0.5,
+    });
+  }
+}
+
+const LY_PROJ_TRAIL_COLS = [0xa855f7, 0xff7eb9, 0xf43f5e, 0xfacc15, 0x38bdf8];
+
 function spawnProjectile(st, ownerSeat, kind, x, y, z, vx, vy, vz, dmg, life, rad, isMon = false) {
   let mesh = null;
   if (st.scene && typeof window.THREE !== "undefined") {
@@ -2756,55 +3819,67 @@ function spawnProjectile(st, ownerSeat, kind, x, y, z, vx, vy, vz, dmg, life, ra
     mesh.lookAt(x + vx, y + vy, z + vz);
     st.scene.add(mesh);
   }
-  st.projectiles.push({ ownerSeat, kind, isMon, x, y, z, vx, vy, vz, dmg, life, rad, mesh });
+  const trailCol = isMon ? 0xff1e42 : (LY_PROJ_TRAIL_COLS[kind] || 0x00e5ff);
+  st.projectiles.push({ ownerSeat, kind, isMon, x, y, z, vx, vy, vz, dmg, life, rad, mesh, trailCol, trailAcc: 0 });
 }
 
 function spawnShockwaveRing(st, x, y, z, colHex, maxRadius = 3.0, duration = 0.4) {
   if (!st.scene || typeof window.THREE === "undefined") return;
   const T = window.THREE;
-  const mat = new T.MeshBasicMaterial({ color: colHex, transparent: true, opacity: 0.78, side: T.DoubleSide, depthWrite: false });
-  const mesh = new T.Mesh(new T.RingGeometry(0.32, 0.52, 28), mat);
+  const geos = getSharedFxGeos(T);
+  const mat = new T.MeshBasicMaterial({
+    color: colHex, transparent: true, opacity: 0.82, side: T.DoubleSide, depthWrite: false, blending: T.AdditiveBlending,
+  });
+  const mesh = new T.Mesh(geos.ring, mat);
   mesh.rotation.x = -Math.PI / 2;
   mesh.position.set(x, y, z);
   st.scene.add(mesh);
-  st.fxRings.push({ mesh, mat, maxR: maxRadius, age: 0, dur: duration });
+  st.fxRings.push({ mesh, mat, maxR: maxRadius, age: 0, dur: duration, sharedGeo: true });
 }
 
-function spawnVirtualizationBeam(st, x, y, z, colHex) {
+function spawnVirtualizationBeam(st, x, y, z, colHex, playAudio = true) {
+  if (playAudio && st.elapsed > 0.05) lyPlaySfx("virt");
   if (!st.scene || typeof window.THREE === "undefined") return;
   const T = window.THREE;
   const grp = new T.Group();
   grp.position.set(x, y, z);
-  const mat = new T.MeshBasicMaterial({ color: colHex || 0x00e5ff, transparent: true, opacity: 0.55, side: T.DoubleSide, depthWrite: false });
-  const col = new T.Mesh(new T.CylinderGeometry(0.68, 0.68, 12, 16, 1, true), mat);
+  const mat = new T.MeshBasicMaterial({
+    color: colHex || 0x00e5ff, transparent: true, opacity: 0.56, side: T.DoubleSide, depthWrite: false, blending: T.AdditiveBlending,
+  });
+  const col = new T.Mesh(new T.CylinderGeometry(0.70, 0.70, 12, 18, 1, true), mat);
   col.position.y = 6.0;
-  const ring = new T.Mesh(new T.TorusGeometry(0.74, 0.06, 8, 24), new T.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.9 }));
+  const ringMat = new T.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.92, depthWrite: false });
+  const ring = new T.Mesh(new T.TorusGeometry(0.76, 0.055, 8, 24), ringMat);
   ring.rotation.x = Math.PI / 2;
   ring.position.y = 0.2;
-  grp.add(col, ring);
+  const ringTop = new T.Mesh(new T.TorusGeometry(0.68, 0.045, 8, 24), ringMat);
+  ringTop.rotation.x = Math.PI / 2;
+  ringTop.position.y = 4.2;
+  grp.add(col, ring, ringTop);
   st.scene.add(grp);
-  st.virtBeams.push({ grp, mat, ring, age: 0, dur: 1.05 });
+  st.virtBeams.push({ grp, mat, ring, ringTop, age: 0, dur: 1.1 });
 }
 
-function spawnVoxelBurst(st, x, y, z, colHex, count = 16) {
-  lyPlaySfx("devirt");
-  spawnShockwaveRing(st, x, y + 0.5, z, colHex, 2.8, 0.42);
+function spawnVoxelBurst(st, x, y, z, colHex, count = 16, isMon = false) {
+  lyPlaySfx(isMon ? "mon_die" : "devirt");
+  spawnShockwaveRing(st, x, y + 0.5, z, colHex, 3.1, 0.44);
+  spawnHitSparks(st, x, y + 0.85, z, colHex, 12);
   if (!st.scene || typeof window.THREE === "undefined") return;
   const T = window.THREE;
-  const geo = new T.BoxGeometry(0.22, 0.22, 0.22);
+  const geos = getSharedFxGeos(T);
   const mat = new T.MeshBasicMaterial({ color: colHex });
   for (let i = 0; i < count; i++) {
-    const m = new T.Mesh(geo, mat);
+    const m = new T.Mesh(geos.voxel, mat);
     m.position.set(x, y + 0.8, z);
     st.scene.add(m);
     const a = Math.random() * Math.PI * 2;
-    const sp = 2.5 + Math.random() * 5.2;
+    const sp = 2.5 + Math.random() * 5.6;
     st.voxels.push({
       mesh: m,
       vx: Math.cos(a) * sp,
-      vy: 3.5 + Math.random() * 6.5,
+      vy: 3.5 + Math.random() * 6.8,
       vz: Math.sin(a) * sp,
-      life: 0.9,
+      life: 0.92,
     });
   }
 }
@@ -2869,6 +3944,12 @@ function spawnMonstersForWave(st, wave) {
       y: visYOff + 0.1,
       baseY: visYOff,
       z: mz,
+      netX: null,
+      netY: null,
+      netZ: null,
+      moving: false,
+      attackT: 0,
+      attackSeq: 0,
       yaw: Math.atan2(-mx, -mz),
       hp: def.hp,
       maxHp: def.hp,
@@ -2881,18 +3962,23 @@ function spawnMonstersForWave(st, wave) {
     };
     st.monsters.push(mon);
     if (st.scene && typeof window.THREE !== "undefined") {
-      const hpBar = createMonsterHpBar(window.THREE);
+      const T = window.THREE;
+      const hpBar = createMonsterHpBar(T);
       hpBar.grp.visible = false;
       st.scene.add(hpBar.grp);
       mon.hpBar = hpBar;
 
-      spawnVirtualizationBeam(st, mx, 0, mz, 0xff1e42);
+      spawnVirtualizationBeam(st, mx, 0, mz, 0xff1e42, idx === 0);
       LYOKO.loadModel(visSlug, { targetHeight: visTargetH }).then((res) => {
         if (LYOKO.state !== st || !st.scene || !res.root || !mon.alive) return;
         mon.model = res;
         mon.mesh = res.root;
         res.root.position.set(mon.x, mon.y, mon.z);
         st.scene.add(res.root);
+        if (LYOKO.debugSkeletons && res.hasBones && !res.skelHelper) {
+          res.skelHelper = new T.SkeletonHelper(res.root);
+          st.scene.add(res.skelHelper);
+        }
       });
     }
   });
@@ -2902,8 +3988,10 @@ function damageMonster(st, m, baseDmg, isCrit, bySeat) {
   if (!m || !m.alive) return;
   const dmg = isCrit ? Math.round(baseDmg * 2.0) : baseDmg;
   m.hp = Math.max(0, m.hp - dmg);
-  m.hitFlashT = 0.16;
-  spawnShockwaveRing(st, m.x, m.y + 0.7, m.z, isCrit ? 0xfacc15 : 0xff4769, isCrit ? 1.85 : 1.1, 0.22);
+  m.hitFlashT = 0.18;
+  lyPlaySfx(isCrit ? "crit" : "mon_hit");
+  spawnShockwaveRing(st, m.x, m.y + 0.7, m.z, isCrit ? 0xfacc15 : 0xff4769, isCrit ? 1.95 : 1.15, 0.22);
+  spawnHitSparks(st, m.x, m.y + 0.75, m.z, isCrit ? 0xfacc15 : 0xff4769, isCrit ? 12 : 7);
 
   const w = st.warriors[bySeat];
   if (w) {
@@ -2916,7 +4004,8 @@ function damageMonster(st, m, baseDmg, isCrit, bySeat) {
   }
   if (m.hp === 0) {
     m.alive = false;
-    spawnVoxelBurst(st, m.x, m.y, m.z, 0xff1e42, 18);
+    spawnVoxelBurst(st, m.x, m.y, m.z, 0xff1e42, 18, true);
+    if (m.model?.skelHelper && st.scene) st.scene.remove(m.model.skelHelper);
     if (m.mesh && st.scene) st.scene.remove(m.mesh);
     if (m.hpBar && st.scene) st.scene.remove(m.hpBar.grp);
   }
@@ -2952,6 +4041,7 @@ function stepFrame(st, now) {
   if (st.binTex) st.binTex.offset.y -= dt * 0.65;
   if (st.skyDome) st.skyDome.uniforms.uTime.value = st.elapsed;
   if (st.digitalSea) st.digitalSea.uniforms.uTime.value = st.elapsed;
+  if (st.bridgeUniforms) st.bridgeUniforms.uTime.value = st.elapsed;
 
   if (!st.spec && !st.matchOver && st.meSeat !== null) {
     stepLocalPlayer(st, dt);
@@ -3038,13 +4128,32 @@ function stepLocalPlayer(st, dt) {
 
   pushOutWalls(st, me, 0.45, 1.75);
 
+  const wasGrounded = me.grounded;
+  const preLandVy = me.vy;
   const gY = groundHeightAt(st, me.x, me.y, me.z, 0.42);
   if (gY !== null && me.y <= gY + 0.08 && me.vy <= 0.5) {
     me.y = gY;
     me.vy = 0;
     me.grounded = true;
+    if (!wasGrounded && preLandVy < -3.8) {
+      lyPlaySfx("land");
+      st.camLandDip = Math.min(0.24, -preLandVy * 0.017);
+      spawnShockwaveRing(st, me.x, me.y + 0.04, me.z, LY_CHARS[me.charId]?.color || 0x00e5ff, 1.15, 0.22);
+    }
   } else {
     me.grounded = false;
+  }
+
+  const curSpd = Math.hypot(me.vx, me.vz);
+  if (me.grounded && me.vehicleT <= 0 && curSpd > 1.6) {
+    me.stepAcc = (me.stepAcc || 0) + dt * (1.7 + curSpd * 0.28);
+    if (me.stepAcc >= 1.0) {
+      me.stepAcc -= 1.0;
+      lyPlaySfx("step");
+    }
+  }
+  if (typeof SFX !== "undefined" && SFX.lyokoSet) {
+    SFX.lyokoSet(curSpd / 12.0, me.vehicleT > 0, Math.hypot(me.x, me.z) < 5.0);
   }
 
   // Jump pads (Mountain & ramps)
@@ -3052,8 +4161,8 @@ function stepLocalPlayer(st, dt) {
     if (Math.hypot(me.x - jp.x, me.z - jp.z) < jp.r && Math.abs(me.y - jp.y) < 1.2) {
       me.vy = 14.5;
       me.grounded = false;
-      lyPlaySfx("ability");
-      spawnShockwaveRing(st, jp.x, jp.y + 0.25, jp.z, 0x00e5ff, 2.4, 0.35);
+      lyPlaySfx("pad");
+      spawnShockwaveRing(st, jp.x, jp.y + 0.25, jp.z, 0x00e5ff, 2.6, 0.38);
     }
   }
 
@@ -3104,15 +4213,18 @@ function hurtLocalWarrior(st, dmg, attackerSeat) {
   const me = st.warriors[st.meSeat];
   if (!me || !me.alive || st.matchOver) return;
   if (me.shieldT > 0) {
-    spawnShockwaveRing(st, me.x, me.y + 1.0, me.z, 0x38bdf8, 1.5, 0.2);
+    lyPlaySfx("deflect");
+    spawnShockwaveRing(st, me.x, me.y + 1.0, me.z, 0x38bdf8, 1.6, 0.22);
+    spawnHitSparks(st, me.x, me.y + 1.05, me.z, 0x38bdf8, 8);
     return; // Energy Shield / Super Smoke blocks hit
   }
   me.hp = Math.max(0, me.hp - dmg);
-  me.hitFlashT = 0.18;
+  me.hitFlashT = 0.20;
   st.camShake = Math.min(0.35, st.camShake + 0.18);
   st.dom.cross?.classList.add("hit");
   setTimeout(() => st.dom.cross?.classList.remove("hit"), 120);
   lyPlaySfx("hit");
+  spawnHitSparks(st, me.x, me.y + 1.0, me.z, 0xff4769, 9);
   if (me.hp === 0) {
     devirtualizeWarrior(st, me, attackerSeat);
   } else if (attackerSeat === 254) {
@@ -3128,16 +4240,43 @@ function interpolateRemotes(st, dt) {
     const r = w.remote;
     if (!r) continue;
     const wasAlive = w.alive;
-    const t = clamp(dt * 12, 0, 1);
-    w.x = lerp(w.x, r.x, t);
-    w.y = lerp(w.y, r.y, t);
-    w.z = lerp(w.z, r.z, t);
+    const nextAlive = !!(r.flags & FLAG_ALIVE);
+
+    if (!w.netPos) {
+      w.netPos = { x: r.x, y: r.y, z: r.z };
+    }
+    w.remoteAge = (w.remoteAge || 0) + dt;
+    // Ant SDR E200 TD-CDMA predictive dead-reckoning between 34-byte RF bursts (capped at 220 ms)
+    if (nextAlive && w.remoteAge < 0.22) {
+      w.netPos.x += (r.vx || 0) * dt;
+      w.netPos.y += (r.vy || 0) * dt;
+      w.netPos.z += (r.vz || 0) * dt;
+      if (r.flags & FLAG_GROUNDED) {
+        const gY = groundHeightAt(st, w.netPos.x, w.netPos.y + 0.35, w.netPos.z, 0.38);
+        if (gY !== null) w.netPos.y = gY;
+      }
+    }
+
+    const prevX = w.x, prevZ = w.z;
+    const gap = Math.hypot(w.netPos.x - w.x, w.netPos.z - w.z);
+    if ((!wasAlive && nextAlive) || gap > 11.0) {
+      w.x = w.netPos.x; w.y = w.netPos.y; w.z = w.netPos.z;
+      w.yaw = r.yaw; w.pitch = r.pitch;
+    } else {
+      w.x = damp(w.x, w.netPos.x, 16, dt);
+      w.y = damp(w.y, w.netPos.y, 18, dt);
+      w.z = damp(w.z, w.netPos.z, 16, dt);
+      w.yaw = dampAngle(w.yaw, r.yaw, 16, dt);
+      w.pitch = damp(w.pitch, r.pitch, 16, dt);
+    }
+
+    const frameSpd = Math.hypot(w.x - prevX, w.z - prevZ) / Math.max(0.004, dt);
+    const pktSpd = Math.hypot(r.vx || 0, r.vz || 0);
+    w.animSpd = damp(w.animSpd || 0, Math.max(pktSpd, Math.min(22, frameSpd)), 14, dt);
     w.vx = r.vx; w.vy = r.vy; w.vz = r.vz;
-    w.yaw = lerpAngle(w.yaw, r.yaw, t);
-    w.pitch = lerp(w.pitch, r.pitch, t);
     w.hp = r.hp;
     w.flags = r.flags;
-    w.alive = !!(r.flags & FLAG_ALIVE);
+    w.alive = nextAlive;
     if (!wasAlive && w.alive) {
       spawnVirtualizationBeam(st, w.x, w.y, w.z, LY_CHARS[w.charId]?.color || 0x00e5ff);
     }
@@ -3145,7 +4284,10 @@ function interpolateRemotes(st, dt) {
     w.vehicleT = (r.flags & FLAG_VEHICLE) ? 1 : 0;
     w.shieldT = (r.flags & FLAG_SHIELD) ? 1 : 0;
     w.abilityT = (r.flags & FLAG_ABILITY) ? 1 : 0;
-    if (r.flags & FLAG_ATTACK) w.attackT = Math.max(w.attackT, 0.18);
+    if ((r.flags & FLAG_ATTACK) && w.attackT <= 0.02) {
+      w.attackT = 0.24;
+      w.attackSeq = (w.attackSeq || 0) + 1;
+    }
     w.score = r.score;
     w.kills = r.kills;
     w.deaths = r.deaths;
@@ -3160,6 +4302,11 @@ function stepProjectiles(st, dt) {
     p.x += p.vx * dt;
     p.y += p.vy * dt;
     p.z += p.vz * dt;
+    p.trailAcc = (p.trailAcc || 0) + dt;
+    if (p.trailAcc >= 0.022) {
+      p.trailAcc = 0;
+      spawnTrailNode(st, p.x, p.y, p.z, p.trailCol || 0x00e5ff, p.kind === 3 || p.kind === 4 ? 0.18 : 0.11, 0.20);
+    }
     if (p.mesh) {
       p.mesh.position.set(p.x, p.y, p.z);
       if (p.mesh.userData.spinY) p.mesh.rotation.y += dt * p.mesh.userData.spinY;
@@ -3184,6 +4331,8 @@ function stepProjectiles(st, dt) {
             const dot = toHitX * fwdX + toHitZ * fwdZ;
             const crit = dot > 0 || p.y > centerY + def.r * 0.25;
             damageMonster(st, m, p.dmg, crit, p.ownerSeat);
+          } else {
+            spawnHitSparks(st, p.x, p.y, p.z, p.trailCol || 0xff4769, 6);
           }
           break;
         }
@@ -3213,7 +4362,9 @@ function stepCoopMonsters(st, dt) {
   for (const m of st.monsters) {
     if (!m.alive) continue;
     aliveCount++;
+    if (m.attackT > 0) m.attackT = Math.max(0, m.attackT - dt);
     const def = LY_MON_DEFS[m.type];
+    const prevMx = m.x, prevMz = m.z;
     let tx = 0, tz = 0, tDist = Math.hypot(m.x, m.z);
     for (const w of st.warriors) {
       if (!w.alive) continue;
@@ -3224,16 +4375,22 @@ function stepCoopMonsters(st, dt) {
     }
     const dx = tx - m.x, dz = tz - m.z;
     const dist = Math.hypot(dx, dz);
-    m.yaw = lerpAngle(m.yaw, Math.atan2(dx, dz), clamp(dt * 8, 0, 1));
+    m.yaw = dampAngle(m.yaw, Math.atan2(dx, dz), 9, dt);
     if (dist > (m.type === 1 ? 6.5 : 4.2)) {
       m.x += (dx / dist) * def.spd * dt;
       m.z += (dz / dist) * def.spd * dt;
+    }
+    // Smoothly reconcile guest/spectator monsters toward host 1 Hz RF sync target
+    if ((!st.isHost || st.spec) && m.netX !== null) {
+      m.x = damp(m.x, m.netX, 7, dt);
+      m.z = damp(m.z, m.netZ, 7, dt);
     }
     if (m.type === 2) {
       m.y = def.yOff + Math.sin(st.elapsed * 3.2 + m.id) * 0.45;
     } else if (m.type === 1 && m.visSlug === "blok") {
       m.y = m.baseY + Math.sin(st.elapsed * 2.4 + m.id) * 0.14;
     }
+    m.moving = Math.hypot(m.x - prevMx, m.z - prevMz) > dt * 0.45;
     if (Math.hypot(m.x, m.z) < 5.6 && (st.isHost || st.warriors.length === 1)) {
       st.towerPct = Math.max(0, st.towerPct - dt * 1.4);
     }
@@ -3247,8 +4404,12 @@ function stepCoopMonsters(st, dt) {
         if (d < bestD) { bestD = d; targetW = w; }
       }
       if (targetW) {
+        m.attackT = 0.36;
+        m.attackSeq = (m.attackSeq || 0) + 1;
+        lyPlaySfx("mon_fire");
         const vx = targetW.x - m.x, vy = (targetW.y + 0.9) - (m.y + 0.45), vz = targetW.z - m.z;
         const n = Math.max(0.1, Math.hypot(vx, vy, vz));
+        spawnMuzzleFlash(st, m.x + (vx / n) * 0.6, m.y + 0.45, m.z + (vz / n) * 0.6, 0xff1e42);
         spawnProjectile(st, 254, 4, m.x, m.y + 0.45, m.z, (vx / n) * 18, (vy / n) * 18, (vz / n) * 18, def.dmg, 1.5, 0.55, true);
       }
     }
@@ -3260,6 +4421,7 @@ function stepCoopMonsters(st, dt) {
       if (st.waveClearTimer >= 2.2) {
         st.waveClearTimer = 0;
         st.wave += 1;
+        lyPlaySfx("wave");
         spawnMonstersForWave(st, st.wave);
       }
     }
@@ -3297,6 +4459,10 @@ function stepModeRules(st, dt) {
     const holdingCode = inTower && (LYOKO.keys.has("f") || st.touchBtns.code);
     if (canDeactivate && holdingCode) {
       st.towerHold = Math.min(3.0, st.towerHold + dt);
+      if (st.elapsed - (st.lastCodeTick || 0) >= 0.28) {
+        st.lastCodeTick = st.elapsed;
+        lyPlaySfx("code_tick");
+      }
       if (st.towerHold >= 3.0 && !st.deactivated) {
         triggerCodeLyoko(st, st.meSeat);
       }
@@ -3313,7 +4479,7 @@ function triggerCodeLyoko(st, bySeat) {
   if (st.deactivated) return;
   st.deactivated = true;
   st.towerPct = 100;
-  lyPlaySfx("win");
+  lyPlaySfx("code_lyoko");
   spawnShockwaveRing(st, 0, 0.4, 0, 0xffffff, 24.0, 1.1);
   st.dom.flash?.classList.add("on");
   setTimeout(() => st.dom.flash?.classList.remove("on"), 950);
@@ -3353,6 +4519,7 @@ LYOKO.showResults = function (res) {
   const st = LYOKO.state;
   if (!st || !st.dom.modal) return;
   st.matchOver = true;
+  if (typeof SFX !== "undefined" && SFX.lyokoStop) SFX.lyokoStop();
   LYOKO.syncTouchOverlay();
   if (document.pointerLockElement === st.cv && document.exitPointerLock) {
     try { document.exitPointerLock(); } catch (e) {}
@@ -3379,17 +4546,36 @@ LYOKO.showResults = function (res) {
 };
 
 // ------------------------------------------------------------------ Visual Animation, Procedural Motion & Camera
-function updateGlbClipState(mod, desired) {
+function updateGlbClipState(mod, desired, fadeSec = 0.16) {
   if (!mod.mixer || !mod.actions) return false;
-  const act = mod.actions[desired] || mod.actions.idle;
-  if (!act) return false;
-  if (mod.activeAnim !== desired) {
+  const targetKey = mod.actions[desired] ? desired : (mod.actions.idle ? "idle" : null);
+  if (!targetKey) return false;
+  const act = mod.actions[targetKey];
+  if (mod.activeAnim !== targetKey) {
     const prev = mod.activeAnim ? mod.actions[mod.activeAnim] : null;
-    if (prev && prev !== act) prev.fadeOut(0.15);
-    act.reset().fadeIn(0.15).play();
-    mod.activeAnim = desired;
+    if (prev && prev !== act) prev.fadeOut(fadeSec);
+    act.reset().setEffectiveWeight(1.0).fadeIn(fadeSec).play();
+    mod.activeAnim = targetKey;
   }
   return true;
+}
+
+function applyEntityHitFlash(mod, flashT, flashHex = 0xff4769) {
+  if (!mod || !mod.hitMats || !mod.hitMats.length) return;
+  if (flashT > 0) {
+    mod.wasFlashing = true;
+    const p = clamp(flashT / 0.18, 0, 1);
+    for (const hm of mod.hitMats) {
+      hm.mat.emissive.setHex(flashHex);
+      hm.mat.emissiveIntensity = hm.baseInt + p * 0.85;
+    }
+  } else if (mod.wasFlashing) {
+    mod.wasFlashing = false;
+    for (const hm of mod.hitMats) {
+      hm.mat.emissive.setHex(hm.baseHex);
+      hm.mat.emissiveIntensity = hm.baseInt;
+    }
+  }
 }
 
 function stepVisuals(st, dt) {
@@ -3401,21 +4587,50 @@ function stepVisuals(st, dt) {
     pk.mesh.position.y = pk.y + 0.92 + Math.sin(st.elapsed * 3.0 + pk.id) * 0.16;
   }
 
+  // Animated Sector World Props (swaying forest trees, levitating obelisk tips, pulsing ice crystals, Carthage holo-cubes)
+  if (st.animProps) {
+    for (const ap of st.animProps) {
+      if (ap.kind === "tree") {
+        ap.obj.rotation.z = Math.sin(st.elapsed * 1.35 + ap.phase) * 0.032;
+        ap.obj.rotation.x = Math.cos(st.elapsed * 1.05 + ap.phase) * 0.024;
+      } else if (ap.kind === "float") {
+        ap.obj.position.y = ap.baseY + Math.sin(st.elapsed * 2.2 + ap.phase) * 0.14;
+        ap.obj.rotation.y += dt * 0.85;
+      } else if (ap.kind === "pulse") {
+        ap.obj.emissiveIntensity = 0.30 + 0.22 * (0.5 + 0.5 * Math.sin(st.elapsed * 2.6 + ap.phase));
+      } else if (ap.kind === "holo") {
+        ap.obj.position.y = ap.baseY + Math.sin(st.elapsed * 2.8 + ap.phase) * 0.12;
+        ap.obj.rotation.y += dt * 1.9;
+        ap.obj.rotation.x += dt * 1.1;
+      }
+    }
+  }
+
+  // Jump pad rising vortex rings
+  for (const jp of st.jumpPads) {
+    if (jp.ring) {
+      const cyc = (st.elapsed * 1.5 + jp.x * 0.1) % 1;
+      jp.ring.position.y = 0.25 + cyc * 2.1;
+      jp.ring.scale.setScalar(1.0 - cyc * 0.32);
+      jp.ring.material.opacity = (1.0 - cyc) * 0.88;
+    }
+  }
+
   // Carthage Sector 5 celestial gyroscopic rings
   if (st.carthageRings) {
     st.carthageRings.forEach((ring, idx) => {
-      ring.rotation.z += dt * (0.08 + idx * 0.04) * (idx % 2 === 0 ? 1 : -1);
-      ring.rotation.y += dt * 0.05;
+      ring.rotation.z += dt * (0.09 + idx * 0.045) * (idx % 2 === 0 ? 1 : -1);
+      ring.rotation.y += dt * 0.06;
     });
   }
 
   // Ambient floating particles gentle drift
   if (st.ambientParticles) {
-    st.ambientParticles.rotation.y += dt * 0.025;
-    st.ambientParticles.position.y = Math.sin(st.elapsed * 0.6) * 0.65;
+    st.ambientParticles.rotation.y += dt * 0.03;
+    st.ambientParticles.position.y = Math.sin(st.elapsed * 0.65) * 0.72;
   }
 
-  // Way Tower state color, rings & core light
+  // Way Tower state color, helical scanner rings & core light
   if (st.towerMesh) {
     let col = 0x38bdf8;
     if (st.deactivated) col = 0xffffff;
@@ -3426,7 +4641,7 @@ function stepVisuals(st, dt) {
     st.towerMesh.beamMat.color.setHex(col);
     if (st.towerMesh.light) {
       st.towerMesh.light.color.setHex(col);
-      st.towerMesh.light.intensity = 2.8 + Math.sin(st.elapsed * 4.0) * 0.5;
+      st.towerMesh.light.intensity = 3.1 + Math.sin(st.elapsed * 4.0) * 0.6;
     }
     if (st.towerMesh.lightBack) {
       st.towerMesh.lightBack.color.setHex(col);
@@ -3437,9 +4652,17 @@ function stepVisuals(st, dt) {
     st.towerMesh.halo.rotation.z += dt * 1.4;
     if (st.towerMesh.halo2) st.towerMesh.halo2.rotation.z -= dt * 1.05;
     st.towerMesh.ring.rotation.z -= dt * 0.6;
+    if (st.towerMesh.helix1 && st.towerMesh.helix2) {
+      const h1 = (st.elapsed * 0.35) % 1;
+      const h2 = (st.elapsed * 0.35 + 0.5) % 1;
+      st.towerMesh.helix1.position.y = 1.0 + h1 * 18.5;
+      st.towerMesh.helix2.position.y = 1.0 + h2 * 18.5;
+      st.towerMesh.helix1.scale.setScalar(1.08 - h1 * 0.35);
+      st.towerMesh.helix2.scale.setScalar(1.08 - h2 * 0.35);
+    }
   }
 
-  // Warriors (.glb & procedural rigs)
+  // Warriors (17-bone SkinnedMesh .glb & articulated 2-segment procedural rigs)
   for (const w of st.warriors) {
     if (w.attackT > 0 && w.seat !== st.meSeat) w.attackT = Math.max(0, w.attackT - dt);
     if (w.hitFlashT > 0) w.hitFlashT = Math.max(0, w.hitFlashT - dt);
@@ -3447,7 +4670,10 @@ function stepVisuals(st, dt) {
     const mod = w.model;
     if (!mod || !mod.root) continue;
     mod.root.visible = w.alive;
+    if (mod.skelHelper) mod.skelHelper.visible = w.alive && LYOKO.debugSkeletons;
     if (!w.alive) continue;
+
+    applyEntityHitFlash(mod, w.hitFlashT, 0xff5a7a);
 
     mod.root.position.set(w.x, w.y, w.z);
     mod.root.rotation.y = w.yaw + Math.PI;
@@ -3457,12 +4683,13 @@ function stepVisuals(st, dt) {
     w.prevYaw = w.yaw;
     w.turnRate = damp(w.turnRate || 0, clamp(yawDelta / Math.max(0.005, dt), -6, 6), 10, dt);
 
-    const spd = Math.hypot(w.vx, w.vz);
+    const isRemote = st.spec || w.seat !== st.meSeat;
+    const spd = isRemote ? (w.animSpd ?? Math.hypot(w.vx, w.vz)) : Math.hypot(w.vx, w.vz);
     if (spd > 0.35 && w.grounded && w.vehicleT <= 0) {
       w.walkPhase += dt * (7.5 + spd * 0.85);
     }
 
-    // Terrain-projected contact shadow & foot aura ring
+    // Terrain-projected contact shadow, aura ring, ability FX & matching 3D Hover Vehicle
     const ov = mod.overlays;
     if (ov) {
       const gY = groundHeightAt(st, w.x, w.y + 0.2, w.z, 0.35);
@@ -3487,7 +4714,7 @@ function stepVisuals(st, dt) {
       if (ov.wings) {
         ov.wings.visible = w.charId === 1 && w.abilityT > 0;
         if (ov.wings.visible) {
-          const flap = Math.sin(st.elapsed * 11) * 0.34;
+          const flap = Math.sin(st.elapsed * 11) * 0.36;
           if (ov.wingL && ov.wingR) {
             ov.wingL.rotation.y = -0.26 + flap;
             ov.wingR.rotation.y = 0.26 - flap;
@@ -3498,71 +4725,111 @@ function stepVisuals(st, dt) {
       }
       if (ov.sprintAura) {
         ov.sprintAura.visible = w.charId === 3 && w.abilityT > 0;
-        ov.sprintAura.rotation.y += dt * 12;
+        ov.sprintAura.rotation.y += dt * 14;
       }
       if (ov.smokeGrp) {
         ov.smokeGrp.visible = w.charId === 4 && w.abilityT > 0;
-        ov.smokeGrp.rotation.y += dt * 8;
+        ov.smokeGrp.rotation.y += dt * 9;
       }
       if (ov.hover) {
         ov.hover.visible = w.vehicleT > 0;
-        ov.hover.rotation.z = clamp(-w.turnRate * 0.08, -0.35, 0.35);
+        if (ov.hover.visible && ov.hoverVariants) {
+          const vk = clamp(w.vehicleKind || 0, 0, 2);
+          ov.hoverVariants.forEach((vm, vi) => { vm.visible = vi === vk; });
+          if (ov.hoverThrusters && ov.hoverThrusters[vk]) {
+            ov.hoverThrusters[vk].scale.y = 0.8 + Math.sin(st.elapsed * 28) * 0.22 + clamp(spd * 0.06, 0, 0.7);
+          }
+        }
+        ov.hover.rotation.z = damp(ov.hover.rotation.z, clamp(-w.turnRate * 0.09, -0.38, 0.38), 14, dt);
         ov.hover.position.y = 0.10 + Math.sin(st.elapsed * 5.0 + w.seat) * 0.04;
       }
     }
 
-    const desiredClip = w.attackT > 0 ? "attack" : (!w.grounded ? "jump" : (spd > 0.6 ? "run" : "idle"));
-    const hasSkeletal = updateGlbClipState(mod, desiredClip);
+    const onVeh = w.vehicleT > 0;
+    const isSprint = (w.charId === 3 && w.abilityT > 0) || spd > 11.2;
+    const locoClip = (onVeh && mod.actions.hoverboard)
+      ? "hoverboard"
+      : (!w.grounded ? "jump" : (spd > 0.55 ? (isSprint && mod.actions.sprint ? "sprint" : "run") : "idle"));
+    const hasSkeletal = updateGlbClipState(mod, locoClip, 0.16);
+
     if (hasSkeletal) {
-      mod.mixer.update(dt);
-    }
-
-    if (mod.rig) {
-      // Articulated procedural Warrior rig
-      const r = mod.rig;
-      const swing = spd > 0.6 && w.grounded && w.vehicleT <= 0 ? Math.sin(w.walkPhase) * 0.62 : 0;
-      r.legL.rotation.x = swing;
-      r.legR.rotation.x = -swing;
-      r.armL.rotation.x = -swing * 0.7;
-      r.armR.rotation.x = w.attackT > 0 ? -1.45 : swing * 0.7;
-      r.body.position.y = w.vehicleT > 0 ? 0.30 : Math.abs(Math.sin(w.walkPhase)) * (spd > 0.6 && w.grounded ? 0.07 : 0);
-      r.body.rotation.x = clamp(spd * 0.018, 0, 0.18);
-    } else if (mod.pivot && !hasSkeletal) {
-      // Lively procedural motion on static .glb Warriors (stride bob, sprint lean, turn bank, attack twist/lunge)
-      const p = mod.pivot;
-      const onVeh = w.vehicleT > 0;
-      const moving = spd > 0.55 && w.grounded && !onVeh;
-      const strideBob = moving ? Math.abs(Math.sin(w.walkPhase)) * 0.095 : Math.sin(st.elapsed * 2.4 + w.seat) * 0.022;
-      const baseLift = onVeh ? (0.28 + Math.sin(st.elapsed * 5.0 + w.seat) * 0.04) : strideBob;
-      p.position.y = baseLift;
-
-      // Forward sprint lean + airborne tilt
-      let targetPitch = moving ? clamp(spd * 0.019, 0, 0.22) : 0;
-      if (!w.grounded) targetPitch = clamp(-w.vy * 0.025, -0.24, 0.26);
-      // Turn banking + stride hip sway
-      let targetRoll = clamp(-w.turnRate * 0.055, -0.26, 0.26) + (moving ? Math.cos(w.walkPhase) * 0.045 : 0);
-      // Attack lunge / slash twist
-      let targetYaw = moving ? Math.sin(w.walkPhase) * 0.06 : 0;
-      let lungeZ = 0;
-      if (w.attackT > 0) {
-        const atkP = Math.sin((w.attackT / 0.28) * Math.PI);
-        if (w.charId === 3 || w.charId === 4) {
-          targetYaw += atkP * 0.75;
-          targetPitch += atkP * 0.18;
-        } else {
-          targetYaw += atkP * 0.28;
-          targetPitch -= atkP * 0.08;
-        }
-        lungeZ = atkP * 0.16;
+      if (mod.activeAnim === "run" && mod.actions.run) {
+        mod.actions.run.timeScale = clamp(spd / 7.8, 0.65, 1.48);
+      } else if (mod.activeAnim === "sprint" && mod.actions.sprint) {
+        mod.actions.sprint.timeScale = clamp(spd / 13.5, 0.75, 1.45);
       }
-      p.position.z = lungeZ;
-      p.rotation.x = damp(p.rotation.x, targetPitch, 16, dt);
-      p.rotation.z = damp(p.rotation.z, targetRoll, 16, dt);
-      p.rotation.y = damp(p.rotation.y, targetYaw, 18, dt);
+      // Layer non-blocking upper-body Attack & Ability actions over locomotion
+      if (w.attackT > 0 && mod.actions.attack && mod.lastAtkTrig !== w.attackSeq) {
+        mod.lastAtkTrig = w.attackSeq;
+        mod.actions.attack.reset().setEffectiveTimeScale(1.06).setEffectiveWeight(0.92).fadeIn(0.05).play();
+      }
+      if (mod.actions.ability) {
+        if (w.abilityT > 0 && (w.charId === 1 || w.charId === 0 || w.charId === 2)) {
+          if (!mod.actions.ability.isRunning()) {
+            mod.actions.ability.reset().setEffectiveWeight(0.58).fadeIn(0.14).play();
+          }
+        } else if (mod.actions.ability.isRunning()) {
+          mod.actions.ability.fadeOut(0.16);
+        }
+      }
+      mod.mixer.update(dt);
+
+      // Dynamic vertical aim-pitch tracking on Chest & Head bones + smooth turn banking on pivot
+      if (mod.bones) {
+        const aimP = clamp(-w.pitch * 0.32, -0.42, 0.42);
+        if (mod.bones.Chest) mod.bones.Chest.rotation.x += aimP * 0.55;
+        if (mod.bones.Head) mod.bones.Head.rotation.x += aimP * 0.45;
+      }
+      if (mod.pivot) {
+        const targetLift = onVeh ? (0.28 + Math.sin(st.elapsed * 5.0 + w.seat) * 0.04) : 0;
+        const targetBank = clamp(-w.turnRate * (onVeh ? 0.08 : 0.045), -0.32, 0.32);
+        mod.pivot.position.y = damp(mod.pivot.position.y, targetLift, 16, dt);
+        mod.pivot.rotation.z = damp(mod.pivot.rotation.z, targetBank, 14, dt);
+      }
+    } else if (mod.rig) {
+      // Articulated 2-segment procedural Warrior rig (hips, knees, shoulders, elbows)
+      const r = mod.rig;
+      const moving = spd > 0.55 && w.grounded && !onVeh;
+      const ph = w.walkPhase;
+      const swing = moving ? Math.sin(ph) * 0.68 : 0;
+      const cSwing = moving ? Math.cos(ph) : 0;
+      if (onVeh) {
+        r.legL.rotation.x = -0.48; r.legR.rotation.x = -0.42;
+        if (r.shinL) r.shinL.rotation.x = 0.65;
+        if (r.shinR) r.shinR.rotation.x = 0.60;
+        r.armL.rotation.x = -0.45; r.armR.rotation.x = w.attackT > 0 ? -1.45 : 0.32;
+        if (r.foreL) r.foreL.rotation.x = -0.38;
+        if (r.foreR) r.foreR.rotation.x = w.attackT > 0 ? -0.25 : -0.35;
+        r.body.position.y = 0.28 + Math.sin(st.elapsed * 5.0 + w.seat) * 0.04;
+        r.body.rotation.y = 0.48;
+      } else if (!w.grounded) {
+        r.legL.rotation.x = -0.72; r.legR.rotation.x = 0.18;
+        if (r.shinL) r.shinL.rotation.x = 1.05;
+        if (r.shinR) r.shinR.rotation.x = 0.52;
+        r.armL.rotation.x = -0.38; r.armR.rotation.x = w.attackT > 0 ? -1.48 : -0.32;
+        if (r.foreL) r.foreL.rotation.x = -0.45;
+        if (r.foreR) r.foreR.rotation.x = -0.42;
+        r.body.position.y = 0.04;
+        r.body.rotation.y = 0;
+      } else {
+        r.legL.rotation.x = -swing;
+        r.legR.rotation.x = swing;
+        if (r.shinL) r.shinL.rotation.x = moving ? clamp(0.12 + Math.max(0, -cSwing) * 0.88, 0.06, 1.2) : 0.06;
+        if (r.shinR) r.shinR.rotation.x = moving ? clamp(0.12 + Math.max(0, cSwing) * 0.88, 0.06, 1.2) : 0.06;
+        r.armL.rotation.x = swing * 0.72;
+        r.armR.rotation.x = w.attackT > 0 ? -1.48 : -swing * 0.72;
+        if (r.foreL) r.foreL.rotation.x = moving ? -(0.38 + Math.max(0, -swing) * 0.45) : -0.22;
+        if (r.foreR) r.foreR.rotation.x = w.attackT > 0 ? -0.20 : (moving ? -(0.38 + Math.max(0, swing) * 0.45) : -0.24);
+        r.body.position.y = moving ? Math.abs(Math.sin(ph)) * 0.065 : Math.sin(st.elapsed * 2.4 + w.seat) * 0.015;
+        r.body.rotation.y = moving ? Math.sin(ph) * 0.08 : 0;
+      }
+      r.body.rotation.x = damp(r.body.rotation.x, clamp(spd * 0.018, 0, 0.22), 14, dt);
+      r.body.rotation.z = damp(r.body.rotation.z, clamp(-w.turnRate * 0.05, -0.24, 0.24), 14, dt);
+      if (r.head) r.head.rotation.x = clamp(-w.pitch * 0.45, -0.45, 0.45);
     }
   }
 
-  // Monsters (.glb & procedural animations + floating 3D HP bars)
+  // Monsters (Skeletal .glb rigs, procedural rigs & floating 3D HP bars)
   for (const m of st.monsters) {
     if (m.hitFlashT > 0) m.hitFlashT = Math.max(0, m.hitFlashT - dt);
     if (m.hpBar) {
@@ -3579,33 +4846,74 @@ function stepVisuals(st, dt) {
     }
     if (!m.mesh) continue;
     m.mesh.visible = m.alive;
+    if (m.model?.skelHelper) m.model.skelHelper.visible = m.alive && LYOKO.debugSkeletons;
     if (!m.alive) continue;
+
+    applyEntityHitFlash(m.model, m.hitFlashT, 0xffffff);
     m.mesh.position.set(m.x, m.y, m.z);
     m.mesh.rotation.y = m.yaw;
 
-    const rig = m.model?.rig;
-    const piv = m.model?.pivot;
-    if (rig) {
+    const mod = m.model;
+    const rig = mod?.rig;
+    const piv = mod?.pivot;
+    if (mod && mod.mixer) {
+      updateGlbClipState(mod, m.moving ? "run" : "idle", 0.16);
+      if (m.attackT > 0 && mod.actions.attack && mod.lastAtkTrig !== m.attackSeq) {
+        mod.lastAtkTrig = m.attackSeq;
+        mod.actions.attack.reset().setEffectiveWeight(0.95).fadeIn(0.05).play();
+      }
+      mod.mixer.update(dt);
+    } else if (rig) {
       if (rig.legs && rig.legs.length) {
         rig.legs.forEach((lg, idx) => {
-          lg.rotation.x = Math.sin(st.elapsed * 16 + idx * 1.4) * 0.36;
+          lg.rotation.x = Math.sin(st.elapsed * 16 + idx * 1.4) * 0.38;
         });
       }
       if (rig.wings && rig.wings.length) {
-        const buzz = Math.sin(st.elapsed * 44) * 0.42;
+        const buzz = Math.sin(st.elapsed * 46) * 0.44;
         rig.wings.forEach((wObj) => {
           wObj.mesh.rotation.z = wObj.sx * buzz;
         });
       }
+      if (rig.body && m.attackT > 0) {
+        rig.body.position.z = -Math.sin((m.attackT / 0.36) * Math.PI) * 0.18;
+      } else if (rig.body) {
+        rig.body.position.z = 0;
+      }
     } else if (piv) {
       if (m.visSlug === "blok") {
         piv.rotation.y += dt * 0.55;
-      } else if (m.visSlug === "krab" || m.visSlug === "creeper") {
-        piv.position.y = Math.abs(Math.sin(st.elapsed * 9 + m.id)) * 0.08;
-        piv.rotation.z = Math.sin(st.elapsed * 9 + m.id) * 0.06;
-      } else if (m.visSlug === "megatank") {
-        piv.position.y = Math.sin(st.elapsed * 3.5 + m.id) * 0.05;
       }
+    }
+  }
+
+  // Projectile trails & muzzle flashes
+  for (let i = st.trails.length - 1; i >= 0; i--) {
+    const tr = st.trails[i];
+    tr.age += dt;
+    const p = clamp(tr.age / tr.dur, 0, 1);
+    tr.mesh.scale.setScalar(lerp(tr.r0, tr.r1, p));
+    tr.mat.opacity = (1 - p) * 0.72;
+    if (tr.age >= tr.dur) {
+      st.scene?.remove(tr.mesh);
+      tr.mat.dispose();
+      st.trails.splice(i, 1);
+    }
+  }
+
+  // Directional hit sparks
+  for (let i = st.sparks.length - 1; i >= 0; i--) {
+    const sp = st.sparks[i];
+    sp.life -= dt;
+    sp.vy -= 16 * dt;
+    sp.mesh.position.x += sp.vx * dt;
+    sp.mesh.position.y += sp.vy * dt;
+    sp.mesh.position.z += sp.vz * dt;
+    sp.mat.opacity = clamp(sp.life / sp.maxLife, 0, 1);
+    if (sp.life <= 0) {
+      st.scene?.remove(sp.mesh);
+      sp.mat.dispose();
+      st.sparks.splice(i, 1);
     }
   }
 
@@ -3616,23 +4924,27 @@ function stepVisuals(st, dt) {
     const p = clamp(fx.age / fx.dur, 0, 1);
     const sc = 0.25 + p * fx.maxR;
     fx.mesh.scale.set(sc, sc, 1);
-    fx.mat.opacity = (1 - p) * 0.75;
+    fx.mat.opacity = (1 - p) * 0.78;
     if (fx.age >= fx.dur) {
       st.scene?.remove(fx.mesh);
-      fx.mesh.geometry.dispose();
+      if (!fx.sharedGeo) fx.mesh.geometry.dispose();
       fx.mat.dispose();
       st.fxRings.splice(i, 1);
     }
   }
 
-  // Scanner Virtualization light columns
+  // Dual-ring Scanner Virtualization light columns
   for (let i = st.virtBeams.length - 1; i >= 0; i--) {
     const vb = st.virtBeams[i];
     vb.age += dt;
     const p = clamp(vb.age / vb.dur, 0, 1);
     vb.ring.position.y = p * 5.2;
     vb.ring.scale.setScalar(1 + p * 0.4);
-    vb.mat.opacity = (1 - p) * 0.55;
+    if (vb.ringTop) {
+      vb.ringTop.position.y = 4.5 - p * 4.3;
+      vb.ringTop.scale.setScalar(0.85 + (1 - p) * 0.35);
+    }
+    vb.mat.opacity = (1 - p) * 0.56;
     vb.grp.scale.set(1 - p * 0.35, 1, 1 - p * 0.35);
     if (vb.age >= vb.dur) {
       st.scene?.remove(vb.grp);
@@ -3660,8 +4972,10 @@ function stepVisuals(st, dt) {
 function updateCamera(st, dt = 0.016) {
   if (!st.cam) return;
   if (st.camShake > 0) st.camShake = Math.max(0, st.camShake - dt * 1.4);
+  if (st.camLandDip > 0) st.camLandDip = damp(st.camLandDip, 0, 10, dt);
 
   if (st.spec) {
+    st.cam.up.set(0, 1, 0);
     if (st.specFollow >= 0 && st.warriors[st.specFollow]) {
       const tgt = st.warriors[st.specFollow];
       const backX = Math.sin(st.specYaw) * Math.cos(st.specPitch) * Math.min(12, st.specDist * 0.45);
@@ -3683,18 +4997,20 @@ function updateCamera(st, dt = 0.016) {
   if (!me) return;
 
   // Dynamic speed FOV boost during Super Sprint / Vehicles / Super Smoke
+  const spd = Math.hypot(me.vx, me.vz);
   const fastMode = me.vehicleT > 0 || ((me.charId === 3 || me.charId === 4) && me.abilityT > 0);
-  const targetFov = fastMode ? 69 : 62;
+  const targetFov = (fastMode ? 69 : 62) + clamp(spd * 0.22, 0, 3.2);
   if (Math.abs(st.cam.fov - targetFov) > 0.08) {
     st.cam.fov = damp(st.cam.fov, targetFov, 8, dt);
     st.cam.updateProjectionMatrix();
   }
 
-  const pivot = { x: me.x, y: me.y + 1.48, z: me.z };
+  st.shoulderSmooth = damp(st.shoulderSmooth ?? st.shoulder, st.shoulder, 12, dt);
+  const pivot = { x: me.x, y: me.y + 1.48 - (st.camLandDip || 0), z: me.z };
   const fx = -Math.sin(me.yaw), fz = -Math.cos(me.yaw);
   const rx = Math.cos(me.yaw), rz = -Math.sin(me.yaw);
-  const dist = fastMode ? 5.1 : 4.55;
-  const side = 0.68 * st.shoulder;
+  const dist = fastMode ? 5.15 : 4.55;
+  const side = 0.68 * st.shoulderSmooth;
   const desired = {
     x: pivot.x - fx * dist * Math.cos(me.pitch * 0.6) + rx * side,
     y: pivot.y - Math.sin(me.pitch) * dist * 0.6 + 0.58,
@@ -3710,6 +5026,12 @@ function updateCamera(st, dt = 0.016) {
   }
   const shakeX = st.camShake > 0 ? (Math.random() - 0.5) * st.camShake : 0;
   const shakeY = st.camShake > 0 ? (Math.random() - 0.5) * st.camShake : 0;
+
+  // Subtle turn-banking horizon roll during high-speed hoverboard / sprint turns
+  const targetRoll = clamp((me.turnRate || 0) * (fastMode ? 0.014 : 0.006), -0.065, 0.065);
+  st.camRoll = damp(st.camRoll || 0, targetRoll, 10, dt);
+  st.cam.up.set(rx * Math.sin(st.camRoll), Math.cos(st.camRoll), rz * Math.sin(st.camRoll));
+
   st.cam.position.set(st.camPos.x + shakeX, st.camPos.y + shakeY, st.camPos.z);
   st.cam.lookAt(pivot.x + fx * 12, pivot.y + Math.sin(me.pitch) * 12, pivot.z + fz * 12);
 }
@@ -3894,6 +5216,8 @@ LYOKO.onEvent = function (ev, data) {
     const w = st.warriors[data.s];
     if (w && (st.spec || w.seat !== st.meSeat)) {
       w.remote = data.state;
+      w.remoteAge = 0;
+      w.netPos = { x: data.state.x, y: data.state.y, z: data.state.z };
       w.charId = data.state.char_id ?? w.charId;
     }
     for (const e of (data.ev || [])) {
@@ -3902,11 +5226,31 @@ LYOKO.onEvent = function (ev, data) {
         const dx = -Math.sin(yaw) * Math.cos(pitch);
         const dy = Math.sin(pitch);
         const dz = -Math.cos(yaw) * Math.cos(pitch);
-        w.attackT = 0.25;
-        spawnProjectile(st, w.seat, ch, w.x + dx * 0.7, w.y + 1.25, w.z + dz * 0.7, dx * 28, dy * 28, dz * 28, LY_CHARS[ch]?.dmg || 16, 1.3, 0.5);
+        w.attackT = 0.28;
+        w.attackSeq = (w.attackSeq || 0) + 1;
+        lyPlaySfx("fire", ch);
+        spawnMuzzleFlash(st, w.x + dx * 0.72, w.y + 1.24 + dy * 0.4, w.z + dz * 0.72, LY_CHARS[ch]?.color || 0x00e5ff);
+        if (ch === 2) {
+          for (const off of [-0.07, 0.07]) {
+            const a = yaw + off;
+            const sx = -Math.sin(a) * Math.cos(pitch), sz = -Math.cos(a) * Math.cos(pitch);
+            spawnProjectile(st, w.seat, ch, w.x + sx * 0.7, w.y + 1.25, w.z + sz * 0.7, sx * 26, dy * 26, sz * 26, LY_CHARS[ch]?.dmg || 20, 1.35, 0.52);
+          }
+        } else {
+          const spd = ch === 0 ? 38 : (ch === 3 ? 30 : 26);
+          spawnProjectile(st, w.seat, ch, w.x + dx * 0.7, w.y + 1.25, w.z + dz * 0.7, dx * spd, dy * spd, dz * spd, LY_CHARS[ch]?.dmg || 16, ch === 3 ? 0.45 : 1.4, ch === 3 ? 0.95 : 0.5);
+        }
       } else if (e.k === "ability" && w && (st.spec || w.seat !== st.meSeat)) {
+        lyPlaySfx("ability", e.v1);
         spawnShockwaveRing(st, e.a, e.b + 0.5, e.c, LY_CHARS[e.v1]?.color || 0x00e5ff, e.v1 === 2 ? 9.0 : 3.0, 0.45);
+      } else if (e.k === "pickup" && w && (st.spec || w.seat !== st.meSeat)) {
+        if (e.v2 < 3) w.vehicleKind = e.v2;
       } else if (e.k === "hit") {
+        const vic = st.warriors[e.tgt];
+        if (vic && vic.seat !== st.meSeat) {
+          vic.hitFlashT = 0.18;
+          spawnHitSparks(st, e.a, e.b + 0.9, e.c, 0xff4769, 7);
+        }
         const att = st.warriors[e.by];
         if (att && e.by !== st.meSeat) att.score += 10;
       } else if (e.k === "devirt") {
@@ -3944,6 +5288,7 @@ LYOKO.applyMonSync = function (ms) {
   if (!st || st.mode !== 1 || !ms || (st.isHost && !st.spec)) return;
   if (ms.wave !== undefined && ms.wave !== st.wave) {
     st.wave = ms.wave;
+    lyPlaySfx("wave");
     spawnMonstersForWave(st, st.wave);
   }
   if (ms.tower_pct !== undefined) st.towerPct = ms.tower_pct;
@@ -3953,12 +5298,17 @@ LYOKO.applyMonSync = function (ms) {
   for (const m of st.monsters) {
     const src = byId.get(m.id & 255);
     if (!src) continue;
-    m.x = lerp(m.x, src.x, 0.55);
-    m.y = lerp(m.y, src.y, 0.55);
-    m.z = lerp(m.z, src.z, 0.55);
+    m.netX = src.x;
+    m.netY = src.y;
+    m.netZ = src.z;
+    if (Math.hypot(src.x - m.x, src.z - m.z) > 10.0) {
+      m.x = src.x; m.y = src.y; m.z = src.z;
+    }
     m.hp = src.hp;
     if (m.hp <= 0 && m.alive) {
       m.alive = false;
+      spawnVoxelBurst(st, m.x, m.y, m.z, 0xff1e42, 16, true);
+      if (m.model?.skelHelper && st.scene) st.scene.remove(m.model.skelHelper);
       if (m.mesh && st.scene) st.scene.remove(m.mesh);
       if (m.hpBar && st.scene) st.scene.remove(m.hpBar.grp);
     }
