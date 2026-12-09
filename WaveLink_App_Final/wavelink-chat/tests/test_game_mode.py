@@ -41,10 +41,12 @@ def main():
         assert wait(lambda: any(r["g"] == "race" and r["state"] == "playing" for r in nodes[0].hub.rooms.values()), 60)
         rid = next(r for r, room in nodes[0].hub.rooms.items() if room["g"] == "race")
         ok = wait(lambda: all(nd.mac.tdma.status()["game"] for nd in nodes)
-                  and all(0 < c < 90 for c in cycles(nodes).values()), 30)
+                  and all(0 < c < 90 for c in cycles(nodes).values())
+                  and all(nd.mac.tdma.game_code_on for nd in nodes), 30)
         cyc = cycles(nodes)
         racing = lead.mac.tdma.status()["racing"]
-        check("in the race: game mode on every station, a shorter cycle", ok, f"cycle {cyc} ms, the lead sees racers {racing}")
+        check("in the race: game mode on every station, car updates beside the header on code 5, a shorter cycle",
+              ok, f"cycle {cyc} ms, the lead sees racers {racing}")
         plan = lead.mac.tdma.tl.plan(lead.mac.tdma.next_n).describe()
         print("     plan: " + ", ".join(f"{'join' if d['owner'] == 0 else 'st ' + str(d['owner'])} {d['len_ms']:.2f} ms"
                                        for d in plan))
@@ -63,19 +65,24 @@ def main():
         ok = wait(lambda: nodes[1].messages[rec["uid"]]["status"] in ("delivered", "read"), 30)
         check("a short message during the race is delivered", ok, nodes[1].messages[rec["uid"]]["status"])
 
-        # a station that must repeat the lead's plan (for one that can't hear the lead): in a game-mode
-        # slot there is no room for it beside the car update, which comes first
+        # a station that must repeat the lead's plan (for one that can't hear the lead): its car update
+        # comes first - beside the header on the game code there is room for both, after the header
+        # (no game code) the plan is left out
         relay = nodes[2].mac.tdma
         relay._relay_sync_needed = lambda now: True
-        a0, h0, s0 = lead.radio.now(), heard(nodes, rid), relay.stats.get("plan_relay_skipped", 0)
+        a0, h0 = lead.radio.now(), heard(nodes, rid)
+        r0, s0 = relay.stats.get("plan_relayed", 0), relay.stats.get("plan_relay_skipped", 0)
         time.sleep(4)
         a1, h1 = lead.radio.now(), heard(nodes, rid)
         del relay._relay_sync_needed
         per_car = {a: round((h1[a] - h0[a]) / 2 / (a1 - a0), 1) for a in h0}
+        relayed = relay.stats.get("plan_relayed", 0) - r0
         skipped = relay.stats.get("plan_relay_skipped", 0) - s0
+        code_on = relay.game_code_on
         check("a station that must repeat the lead's plan still sends its car every cycle",
-              skipped > 0 and all(r >= 0.85 * want for r in per_car.values()),
-              f"plans not repeated {skipped}, per car, at each station: {per_car}/s")
+              all(r >= 0.85 * want for r in per_car.values()) and (relayed > 0 if code_on else skipped > 0),
+              f"car updates {'beside' if code_on else 'after'} the header: plan repeated {relayed} times, "
+              f"left out {skipped}; per car, at each station: {per_car}/s")
 
         # --game-mode off (the lead's switch): the normal plan comes back while the race goes on
         lead.mac.tdma.allow_game_mode = False

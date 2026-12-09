@@ -20,10 +20,10 @@ const LY_CHARS = [
 const LY_SECTORS = [
   {
     id: 0, name: "Forest Sector", friction: 0.86,
-    sky: 0xcbf7e8, zenith: 0x3b9b8d, mid: 0x80ddc2, horizon: 0xcbf7e8,
-    fog: 0xcbf7e8, fogDensity: 0.0062,
+    sky: 0xe2d5ab, zenith: 0x747b58, mid: 0xb9be90, horizon: 0xe2d5ab,
+    fog: 0xd4cfab, fogDensity: 0.011,
     plat: 0x4b9b60, cliff: 0x384b3b, edge: 0x34f5c5, accent: 0x6ee7b7,
-    sunCol: 0xfff6dc, sunInt: 2.1, hemiSky: 0xc8fff0, hemiGround: 0x2a4d3a,
+    sunCol: 0xffedca, sunInt: 2.1, hemiSky: 0xe2e8cd, hemiGround: 0x555237,
     sunDir: [0.48, 0.62, 0.62],
   },
   {
@@ -36,16 +36,16 @@ const LY_SECTORS = [
   },
   {
     id: 2, name: "Ice Sector", friction: 0.965,
-    sky: 0xdff8ff, zenith: 0x225ca4, mid: 0x72d2ff, horizon: 0xdff8ff,
-    fog: 0xdff8ff, fogDensity: 0.0058,
+    sky: 0xcddfe8, zenith: 0x172b5c, mid: 0x5879ac, horizon: 0xcddfe8,
+    fog: 0xcddfe8, fogDensity: 0.0082,
     plat: 0xa6ecff, cliff: 0x3b76a8, edge: 0x7ef9ff, accent: 0xe0f2fe,
     sunCol: 0xf0fbff, sunInt: 2.15, hemiSky: 0xdaf6ff, hemiGround: 0x2a567a,
     sunDir: [-0.45, 0.58, 0.68],
   },
   {
     id: 3, name: "Mountain Sector", friction: 0.86,
-    sky: 0xeadcff, zenith: 0x5c52e4, mid: 0xa889f4, horizon: 0xeadcff,
-    fog: 0xeadcff, fogDensity: 0.0062,
+    sky: 0xe1d5d9, zenith: 0x89809b, mid: 0xb3a7bb, horizon: 0xe1d5d9,
+    fog: 0xe1d5d9, fogDensity: 0.010,
     plat: 0x7d7098, cliff: 0x42385c, edge: 0xd8b4fe, accent: 0xf0abfc,
     sunCol: 0xfff0ff, sunInt: 2.1, hemiSky: 0xebd9ff, hemiGround: 0x3a2e52,
     sunDir: [0.35, 0.66, 0.66],
@@ -387,25 +387,31 @@ function makeSectorTextures(sec, seed) {
   return { diffTex, bumpTex };
 }
 
-function normalizeLoadedModel(obj, targetH) {
+function normalizeLoadedModel(obj, targetH, riggedWarrior) {
   const T = window.THREE;
   const wrap = new T.Group();
   const modelSpace = new T.Group();
   modelSpace.add(obj);
   wrap.add(modelSpace);
-  const box = new T.Box3().setFromObject(obj, true);
+  const box = new T.Box3();
+  if (riggedWarrior) {
+    obj.updateWorldMatrix(true, true);
+    obj.traverse((part) => { if (part.isSkinnedMesh) box.expandByObject(part, true); });
+  }
+  if (box.isEmpty()) box.setFromObject(obj, true);
   const size = box.getSize(new T.Vector3());
   const center = box.getCenter(new T.Vector3());
   const scale = targetH / Math.max(0.05, size.y || size.x || size.z || 1);
   modelSpace.scale.setScalar(scale);
   modelSpace.position.set(-center.x * scale, -box.min.y * scale, -center.z * scale);
   obj.traverse((n) => {
-    if (n.isMesh || n.isSkinnedMesh) {
+    if (n.isMesh) {
       n.castShadow = true;
       n.receiveShadow = true;
       if (n.isSkinnedMesh) n.frustumCulled = false;
     }
   });
+  wrap.updateMatrixWorld(true);
   return wrap;
 }
 
@@ -423,6 +429,13 @@ function findAnimClip(clips, names) {
   return null;
 }
 
+async function fetchModelBuffer(url) {
+  const head = await fetch(url, { method: "HEAD", cache: "no-store" });
+  if (head.status !== 200 || head.headers.get("X-Lyoko-Model") === "absent") return null;
+  const response = await fetch(url, { cache: "no-store" });
+  return response.ok ? response.arrayBuffer() : null;
+}
+
 LYOKO.loadModel = async function (name, opts = {}) {
   const clean = String(name || "").toLowerCase().replace(/[^a-z0-9_-]/g, "");
   const isMon = LY_MON_DEFS.find((m) => m.slug === clean);
@@ -434,26 +447,21 @@ LYOKO.loadModel = async function (name, opts = {}) {
   if (typeof window.THREE !== "undefined" && typeof THREE.GLTFLoader === "function"
       && (!LYOKO._absCache.has(clean) || forceProbe)) {
     try {
-      let buf = forceProbe ? null : LYOKO._glbBufCache.get(clean);
-      if (!buf) {
-        const head = await fetch(url, { method: "HEAD", cache: "no-store" });
-        if (head.status === 200 && head.headers.get("X-Lyoko-Model") !== "absent") {
-          const get = await fetch(url, { cache: "no-store" });
-          if (get.ok) {
-            buf = await get.arrayBuffer();
-            LYOKO._glbBufCache.set(clean, buf);
-            LYOKO._absCache.delete(clean);
-          } else {
-            LYOKO._absCache.set(clean, true);
-          }
-        } else {
-          LYOKO._absCache.set(clean, true);
-        }
+      // A wave can spawn several copies of the same model in one frame.
+      let request = forceProbe ? null : LYOKO._glbBufCache.get(clean);
+      if (!request) {
+        request = fetchModelBuffer(url);
+        LYOKO._glbBufCache.set(clean, request);
       }
-      if (buf) {
+      const buf = await request;
+      if (!buf) {
+        LYOKO._absCache.set(clean, true);
+      } else {
+        LYOKO._absCache.delete(clean);
         const loader = new THREE.GLTFLoader();
-        const gltf = await new Promise((resolve, reject) => loader.parse(buf.slice(0), "", resolve, reject));
-        const root = normalizeLoadedModel(gltf.scene, targetH);
+        const gltf = await loader.parseAsync(buf, "");
+        const riggedWarrior = gltf.parser.json.asset.extras?.wavelinkWarrior === clean;
+        const root = normalizeLoadedModel(gltf.scene, targetH, riggedWarrior);
         const mixer = gltf.animations && gltf.animations.length ? new THREE.AnimationMixer(gltf.scene) : null;
         const actions = {};
         if (mixer) {
@@ -472,13 +480,24 @@ LYOKO.loadModel = async function (name, opts = {}) {
           wings = makeAngelWings();
           root.add(wings);
         }
-        const hover = wings ? makeHoverDeck(LYOKO.state?.grad) : null;
+        const shield = clean === "odd" || clean === "william" ? makeShield(clean === "william") : null;
+        if (shield) root.add(shield);
+        const hover = riggedWarrior || wings ? makeHoverDeck(LYOKO.state?.grad) : null;
         const rider = hover ? new THREE.Group() : null;
         if (hover) {
           rider.add(...root.children.slice());
           root.add(rider, hover);
         }
-        return { root, source: "glb", name: clean, mixer, actions, activeAction: actions.idle || null, wings, hover, rider, rig: null };
+        let roller = null;
+        if (isMon?.type === 3 && !mixer) {
+          roller = new THREE.Group();
+          const shell = root.children[0];
+          roller.position.y = targetH / 2;
+          shell.position.y -= roller.position.y;
+          roller.add(shell);
+          root.add(roller);
+        }
+        return { root, source: "glb", name: clean, mixer, actions, activeAction: actions.idle || null, wings, shield, hover, rider, roller, rig: null };
       }
     } catch (e) {
       LYOKO._absCache.set(clean, true);
@@ -549,6 +568,19 @@ function makeAngelWings() {
   wings.add(makeGlowSprite(0xff5fa2, 1.6, 0.55));
   wings.visible = false;
   return wings;
+}
+
+function makeShield(smoke) {
+  const T = window.THREE;
+  const shield = new T.Mesh(
+    smoke ? new T.IcosahedronGeometry(0.79, 1) : new T.CylinderGeometry(0.85, 0.85, 0.06, 6),
+    new T.MeshBasicMaterial({ color: smoke ? 0x272030 : 0xc084fc, transparent: true, opacity: 0.45, side: T.DoubleSide, blending: smoke ? T.NormalBlending : T.AdditiveBlending, depthWrite: false }),
+  );
+  shield.rotation.x = Math.PI / 2;
+  shield.position.set(0, 1.05, smoke ? 0 : 0.78);
+  if (smoke) shield.scale.y = 1.35;
+  shield.visible = false;
+  return shield;
 }
 
 function makeHoverDeck(grad) {
@@ -737,13 +769,7 @@ function buildProceduralWarrior(charId, grad) {
   body.add(armL, armR);
 
   // Special overlays: Odd Shield, Aelita Translucent Holographic Layered Pink Angel Wings, Hover Vehicle
-  const shield = new T.Mesh(
-    new T.CylinderGeometry(0.85, 0.85, 0.06, 6),
-    new T.MeshBasicMaterial({ color: 0xc084fc, transparent: true, opacity: 0.45, side: T.DoubleSide, blending: T.AdditiveBlending, depthWrite: false }),
-  );
-  shield.rotation.x = Math.PI / 2;
-  shield.position.set(0, 1.05, 0.78);
-  shield.visible = false;
+  const shield = makeShield(charId === 4);
   root.add(shield);
 
   const wings = makeAngelWings();
@@ -903,7 +929,7 @@ function buildSkyDome(st, world, sec) {
         if (abs(uSector) < 0.2) {
           float mist = sin(az * 5.0 + uTime * 0.14) * 0.5 + 0.5;
           float band = smoothstep(0.26, 0.0, abs(y - 0.04));
-          col = mix(col, vec3(0.84, 0.99, 0.94), band * (0.25 + 0.2 * mist));
+          col = mix(col, uHorizon, band * (0.25 + 0.2 * mist));
         }
 
         // Ice: shimmering polar aurora ribbons
@@ -911,7 +937,7 @@ function buildSkyDome(st, world, sec) {
           float wave = sin(az * 6.0 + uTime * 0.35 + d.y * 8.0) * 0.5 + 0.5;
           float cur = smoothstep(0.14, 0.52, y) * (1.0 - smoothstep(0.55, 0.92, y));
           vec3 aur = mix(vec3(0.15, 0.95, 0.82), vec3(0.45, 0.55, 1.0), wave);
-          col += aur * pow(wave, 2.2) * cur * 0.36;
+          col += aur * pow(wave, 2.2) * cur * 0.12;
         }
 
         // Mountain: soft cloud deck layers below horizon rim
@@ -1330,13 +1356,103 @@ function buildDesertScene(st, world) {
     world.add(scene);
     world.remove(placeholder);
     disposeLyokoObject(placeholder);
-    const tower = st.towerMesh;
-    tower.facade.visible = false;
-    tower.beamMesh.visible = false;
-    tower.ringMesh.visible = false;
-    tower.auraMesh.scale.set(0.88, 0.95, 0.88);
-    tower.auraMesh.position.y = 10.45;
+    useModelledTower(st);
   }, undefined, () => { /* The matching local plateau and tower remain playable. */ });
+}
+
+function useModelledTower(st) {
+  const tower = st.towerMesh;
+  tower.facade.visible = false;
+  tower.beamMesh.visible = false;
+  tower.ringMesh.visible = false;
+  tower.auraMesh.scale.set(0.88, 0.95, 0.88);
+  tower.auraMesh.position.y = 10.45;
+}
+
+async function loadSectorScenery(st, world, slug, topMat, cliffMat) {
+  try {
+    const { scene, parser } = await new THREE.GLTFLoader().loadAsync(`/static/models/lyoko/${slug}-scenery.glb`);
+    const [floor, cliff] = await Promise.all([
+      parser.getDependency("material", scene.userData.floorMaterial),
+      parser.getDependency("material", scene.userData.cliffMaterial),
+    ]);
+    if (LYOKO.state !== st) {
+      disposeLyokoObject(scene);
+      return;
+    }
+    const landmark = scene.getObjectByName("Landmark");
+    const horizon = scene.getObjectByName("Horizon");
+    scene.traverse((obj) => {
+      if (obj.isMesh) { obj.receiveShadow = true; obj.castShadow = true; }
+    });
+    horizon.traverse((obj) => { obj.castShadow = false; });
+    const canopy = scene.getObjectByName("ForestCanopy");
+    if (canopy) {
+      const painted = canopy.material;
+      canopy.material = new THREE.MeshBasicMaterial({
+        map: painted.map, side: THREE.DoubleSide, depthWrite: false, fog: false,
+      });
+      canopy.castShadow = canopy.receiveShadow = false;
+      canopy.renderOrder = -9;
+      st.forestCanopy = canopy;
+      painted.dispose();
+    }
+    landmark.visible = false;
+    for (const cover of st.covers) {
+      for (const part of cover.children) part.visible = false;
+      const prop = landmark.clone();
+      prop.visible = true;
+      prop.scale.copy(cover.userData.artSize);
+      cover.add(prop);
+    }
+    // Both materials are shared by every playable platform and bridge.
+    topMat.map = floor.map;
+    cliffMat.map = cliff.map;
+    cliffMat.color.setHex(0xffffff);
+    topMat.needsUpdate = cliffMat.needsUpdate = true;
+    // Some source maps appear only on the playing surface.
+    st.disposables.push(floor, cliff, floor.map, cliff.map);
+    scene.name = st.sectorInfo.name;
+    world.add(scene);
+    useModelledTower(st);
+  } catch (error) {
+    console.warn("Lyoko sector scenery could not load", slug, error);
+  }
+}
+
+function buildCarthageChamber(world) {
+  const T = window.THREE;
+  const segments = 28, rows = 9, radius = 58;
+  const wall = new T.MeshStandardMaterial({ color: 0xffffff, roughness: 0.60, metalness: 0.22 });
+  const light = new T.MeshBasicMaterial({ color: 0x70b9f5 });
+  const panel = new T.BoxGeometry();
+  const tiles = new T.InstancedMesh(panel, wall, segments * rows);
+  const strips = new T.InstancedMesh(panel, light, segments * rows);
+  const frame = new T.Object3D();
+  const tint = new T.Color();
+  const shades = [0x24518f, 0x244782, 0x2b5a9e, 0x325f9d, 0x3868a5];
+  for (let row = 0; row < rows; row++) {
+    const lat = -0.74 + row * 0.255;
+    const r = radius * Math.cos(lat);
+    for (let col = 0; col < segments; col++) {
+      const idx = row * segments + col;
+      const a = (col + 0.5 * (row % 2)) * Math.PI * 2 / segments;
+      const width = 2 * r * Math.tan(Math.PI / segments);
+      frame.position.set(r * Math.sin(a), 6 + radius * Math.sin(lat), r * Math.cos(a));
+      frame.rotation.set(-lat, a, 0, "YXZ");
+      frame.scale.set(width * 0.987, 14.58, 1.1);
+      frame.updateMatrix();
+      tiles.setMatrixAt(idx, frame.matrix);
+      tiles.setColorAt(idx, tint.setHex(shades[(col * 7 + row * 3) % shades.length]));
+      frame.translateZ(-0.60);
+      frame.translateY(row % 2 ? -4.8 : 4.8);
+      frame.scale.set(width * (col % 4 ? 0.61 : 0.88), 0.09, 0.035);
+      frame.updateMatrix();
+      strips.setMatrixAt(idx, frame.matrix);
+    }
+  }
+  tiles.name = "Carthage chamber";
+  world.add(tiles, strips);
 }
 
 function buildSectorWorld(st) {
@@ -1483,11 +1599,13 @@ function buildSectorWorld(st) {
       grp.add(cyl, ring);
     }
 
+    const forestHeight = sec.id === 0 ? h * 5.4 : h;
+    grp.userData.artSize = new T.Vector3(w, forestHeight, d);
     world.add(grp);
     st.covers.push(grp);
     st.colliders.push({
       minX: x - w / 2, maxX: x + w / 2,
-      minY: y, maxY: y + h,
+      minY: y, maxY: y + forestHeight,
       minZ: z - d / 2, maxZ: z + d / 2,
       kind: "cover",
     });
@@ -1521,7 +1639,7 @@ function buildSectorWorld(st) {
     addPlatform(bx, by, bz, i % 2 === 0 ? 5.2 : 4.2, 1.4, i % 2 === 0 ? 5.2 : 4.2, 0.025);
 
     if (i % 2 === 0) {
-      st.spawnPads.push({ x: px, y: py + 0.1, z: pz, yaw: Math.atan2(px, pz) });
+      st.spawnPads.push({ x: px, y: py + 0.1, z: pz, yaw: Math.atan2(px, pz), pitch: 0.12 });
     } else {
       const pkind = (i - 1) >> 1;
       const pmesh = buildPickupMesh(pkind, st.grad);
@@ -1555,13 +1673,11 @@ function buildSectorWorld(st) {
     addCover(Math.cos(ca) * 8.2, 0, Math.sin(ca) * 8.2, 1.6, 2.5, 1.6, "pillar", sec.id === 1 && c % 2 === 0);
   }
 
-  // Carthage Sector 5 dome wireframe inner ribs
   if (sec.id === 4) {
-    const dome = new T.Mesh(
-      new T.SphereGeometry(64, 24, 14),
-      new T.MeshBasicMaterial({ color: 0x00e5ff, wireframe: true, transparent: true, opacity: 0.16 }),
-    );
-    world.add(dome);
+    buildCarthageChamber(world);
+  } else {
+    const slug = { 0: "forest", 2: "ice", 3: "mountain" }[sec.id];
+    loadSectorScenery(st, world, slug, topMat, cliffMat);
   }
 
   // Custom GLSL animated Digital Sea far below the floating plateaus
@@ -1587,9 +1703,10 @@ function buildPickupMesh(kind, grad) {
   return g;
 }
 
-function groundHeightAt(st, x, y, z, rad) {
+function groundHeightAt(st, x, y, z, rad, platformsOnly = false) {
   let best = st.sector === 1 && y >= -0.85 && onDesertPlateau(x, z) ? 0 : null;
   for (const c of st.colliders) {
+    if (platformsOnly && c.kind !== "plat") continue;
     if (x + rad > c.minX && x - rad < c.maxX && z + rad > c.minZ && z - rad < c.maxZ) {
       if (y >= c.maxY - 0.85 && (best === null || c.maxY > best)) {
         best = c.maxY;
@@ -1968,17 +2085,17 @@ LYOKO.updateRoomMeta = function (room) {
   if (room.results && !st.matchOver) LYOKO.showResults(room.results);
 };
 
-function disposeLyokoObject(root) {
+function disposeLyokoObject(root, sharedState) {
   const resources = new Set();
   const bitmaps = new Set();
   root?.traverse((obj) => {
-    if (obj.geometry) resources.add(obj.geometry);
+    if (obj.geometry && !obj.isSprite) resources.add(obj.geometry);
     if (obj.skeleton) resources.add(obj.skeleton);
     if (!obj.material) return;
     for (const mat of [].concat(obj.material)) {
       resources.add(mat);
       for (const value of Object.values(mat)) {
-        if (value?.isTexture) {
+        if (value?.isTexture && value !== sharedState?.grad && value !== sharedState?.glowTex) {
           resources.add(value);
           if (typeof value.image?.close === "function") bitmaps.add(value.image);
         }
@@ -2389,10 +2506,22 @@ function spawnVoxelBurst(st, x, y, z, colHex, count = 14) {
 }
 
 // ------------------------------------------------------------------ Co-op X.A.N.A. Monster Waves & AI
+function removeMonsterModel(st, monster) {
+  monster.mesh?.removeFromParent();
+  disposeLyokoObject(monster.mesh, st);
+  monster.mesh = null;
+  monster.model = null;
+}
+
+// Network Y denotes the feet of a Kankrelat and the centre of the hovering
+// or rolling enemies. Imported art is normalised to its lowest point.
+function monsterFeetY(m) {
+  const def = LY_MON_DEFS[m.type];
+  return m.y - (m.type === 2 ? def.h / 2 : def.yOff);
+}
+
 function spawnMonstersForWave(st, wave) {
-  for (const m of st.monsters) {
-    if (m.mesh && st.scene) st.scene.remove(m.mesh);
-  }
+  for (const m of st.monsters) removeMonsterModel(st, m);
   st.monsters = [];
   if (st.mode !== 1) return;
 
@@ -2416,7 +2545,7 @@ function spawnMonstersForWave(st, wave) {
       id: wave * 16 + idx,
       type: mtype,
       x: mx,
-      y: def.yOff + 0.1,
+      y: def.yOff + (groundHeightAt(st, mx, Infinity, mz, def.r, true) ?? 0),
       z: mz,
       yaw: Math.atan2(-mx, -mz),
       hp: def.hp,
@@ -2429,10 +2558,13 @@ function spawnMonstersForWave(st, wave) {
     st.monsters.push(mon);
     if (st.scene) {
       LYOKO.loadModel(def.slug, { targetHeight: def.h }).then((res) => {
-        if (LYOKO.state !== st || !st.scene || !res.root || !mon.alive) return;
+        if (LYOKO.state !== st || !st.scene || !res.root || !mon.alive || !st.monsters.includes(mon)) {
+          disposeLyokoObject(res.root, st);
+          return;
+        }
         mon.model = res;
         mon.mesh = res.root;
-        res.root.position.set(mon.x, mon.y, mon.z);
+        res.root.position.set(mon.x, res.source === "glb" ? monsterFeetY(mon) : mon.y, mon.z);
         st.scene.add(res.root);
       });
     }
@@ -2455,7 +2587,7 @@ function damageMonster(st, m, baseDmg, isCrit, bySeat) {
   if (m.hp === 0) {
     m.alive = false;
     spawnVoxelBurst(st, m.x, m.y, m.z, 0xff1e42, 16);
-    if (m.mesh && st.scene) st.scene.remove(m.mesh);
+    removeMonsterModel(st, m);
   }
   if (bySeat === st.meSeat) {
     queueEv(st, { k: "mon_hit", a: m.x, b: m.y, c: m.z, by: bySeat, tgt: m.id & 255, v1: dmg, v2: isCrit ? 1 : 0 });
@@ -2690,7 +2822,7 @@ function stepProjectiles(st, dt) {
       for (const m of st.monsters) {
         if (!m.alive) continue;
         const def = LY_MON_DEFS[m.type];
-        const centerY = m.y + (def.h * 0.45);
+        const centerY = monsterFeetY(m) + def.h * 0.50;
         const dist = Math.hypot(p.x - m.x, p.y - centerY, p.z - m.z);
         if (dist <= def.r + p.rad) {
           hit = true;
@@ -2747,8 +2879,11 @@ function stepCoopMonsters(st, dt) {
       m.x += (dx / dist) * def.spd * dt;
       m.z += (dz / dist) * def.spd * dt;
     }
+    const floor = groundHeightAt(st, m.x, Infinity, m.z, def.r, true);
     if (m.type === 2) {
-      m.y = def.yOff + Math.sin(st.elapsed * 3.0 + m.id) * 0.45;
+      m.y = (floor ?? 0) + def.yOff + Math.sin(st.elapsed * 3 + m.id) * 0.45;
+    } else if (floor !== null) {
+      m.y = lerp(m.y, floor + def.yOff, Math.min(1, dt * 18));
     }
     if (Math.hypot(m.x, m.z) < 5.6 && (st.isHost || st.warriors.length === 1)) {
       st.towerPct = Math.max(0, st.towerPct - dt * 1.4);
@@ -2764,9 +2899,10 @@ function stepCoopMonsters(st, dt) {
         if (d < bestD) { bestD = d; targetW = w; }
       }
       if (targetW) {
-        const vx = targetW.x - m.x, vy = (targetW.y + 0.9) - m.y, vz = targetW.z - m.z;
+        const muzzleY = monsterFeetY(m) + def.h * 0.6;
+        const vx = targetW.x - m.x, vy = (targetW.y + 0.9) - muzzleY, vz = targetW.z - m.z;
         const n = Math.max(0.1, Math.hypot(vx, vy, vz));
-        spawnProjectile(st, 254, 4, m.x, m.y + 0.4, m.z, (vx / n) * 18, (vy / n) * 18, (vz / n) * 18, def.dmg, 1.5, 0.55, true);
+        spawnProjectile(st, 254, 4, m.x, muzzleY, m.z, (vx / n) * 18, (vy / n) * 18, (vz / n) * 18, def.dmg, 1.5, 0.55, true);
       }
     }
   }
@@ -2947,6 +3083,7 @@ function stepVisuals(st, dt) {
       r.hover.visible = w.vehicleT > 0;
       r.body.position.y = w.vehicleT > 0 ? 0.32 : 0;
     }
+    if (mod.shield) mod.shield.visible = w.shieldT > 0;
     if (mod.hover) {
       mod.hover.visible = w.vehicleT > 0;
       mod.rider.position.y = mod.hover.visible ? 0.32 : 0;
@@ -2971,10 +3108,13 @@ function stepVisuals(st, dt) {
     if (!m.mesh) continue;
     m.mesh.visible = m.alive;
     if (!m.alive) continue;
-    m.mesh.position.set(m.x, m.y, m.z);
+    const distance = Math.hypot(m.x - m.mesh.position.x, m.z - m.mesh.position.z);
+    const imported = m.model?.source === "glb";
+    m.mesh.position.set(m.x, imported ? monsterFeetY(m) : m.y, m.z);
     m.mesh.rotation.y = m.yaw;
-    if (m.model?.mixer) m.model.mixer.update(dt);
-    else if (m.type === 1 && m.mesh.children[0]) m.mesh.children[0].rotation.y += dt * 0.6;
+    if (m.model?.mixer) m.model.mixer.update(m.type === 0 ? distance / LY_MON_DEFS[0].spd : dt);
+    if (m.model?.roller) m.model.roller.rotation.x += distance / (LY_MON_DEFS[m.type].h * 0.5);
+    if (!imported && m.type === 1 && m.mesh.children[0]) m.mesh.children[0].rotation.y += dt * 0.6;
   }
 
   // Voxel devirtualization particles
@@ -2997,6 +3137,7 @@ function updateCamera(st) {
   if (!st.cam) return;
   const finishSky = () => {
     if (st.skyMesh) st.skyMesh.position.set(st.cam.position.x, 0, st.cam.position.z);
+    if (st.forestCanopy) st.forestCanopy.position.set(st.cam.position.x, 0, st.cam.position.z);
   };
   if (st.spec) {
     if (st.specFollow >= 0 && st.warriors[st.specFollow]) {
@@ -3045,7 +3186,7 @@ function updateHud(st) {
     st.dom.lpBar.style.width = `${clamp(focusW.hp, 0, 100)}%`;
     st.dom.lpVal.textContent = Math.round(focusW.hp);
     st.dom.lpWrap.classList.toggle("low", focusW.hp <= 25);
-    st.dom.veh.textContent = focusW.vehicleT > 0 ? "OVERBOARD ACTIVE" : (focusW.alive ? "GROUNDED" : "DEVIRTUALIZED");
+    st.dom.veh.textContent = focusW.vehicleT > 0 ? "OVERBOARD ACTIVE" : (!focusW.alive ? "DEVIRTUALIZED" : focusW.grounded ? "GROUNDED" : "AIRBORNE");
     st.dom.skillNm.textContent = cd.skill;
     if (focusW.cooldown > 0) {
       st.dom.skillCd.textContent = `${focusW.cooldown.toFixed(1)}s`;
@@ -3254,7 +3395,7 @@ LYOKO.applyMonSync = function (ms) {
     m.hp = src.hp;
     if (m.hp <= 0 && m.alive) {
       m.alive = false;
-      if (m.mesh && st.scene) st.scene.remove(m.mesh);
+      removeMonsterModel(st, m);
     }
   }
 };

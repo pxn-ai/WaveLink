@@ -203,6 +203,7 @@ class RadioBase:
         self.mixer = TxMixer(cfg)
         self.on_frame = lambda f: None
         self.on_reject = lambda reason, code: None
+        self._rx_base = [code_index_for(node_addr), BROADCAST_CODE]
         self.demod = Demodulator(cfg, [code_index_for(node_addr), BROADCAST_CODE],
                                  on_frame=self._frame, on_reject=self._reject)
         self._spec_lock = threading.Lock()
@@ -294,6 +295,10 @@ class RadioBase:
     def set_detect_filter(self, fn):
         """fn(code, receive index) -> True: the link layer knows this burst already (don't decode it)."""
         self.demod.detect_filter = fn
+
+    def set_extra_rx_codes(self, codes):
+        """Search these codes too, besides ours and the broadcast code (game mode: GAME_CODE)."""
+        self.demod.set_codes(self._rx_base + [int(c) for c in codes if int(c) not in self._rx_base])
 
     def set_search_windows(self, windows, until: int = 0):
         """Slot-aware search (see Demodulator.set_windows); None: search everywhere."""

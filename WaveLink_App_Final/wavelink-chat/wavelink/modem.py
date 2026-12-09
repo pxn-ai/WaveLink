@@ -380,7 +380,8 @@ class Demodulator:
     def set_codes(self, code_indices: list[int]):
         old = {s.code_idx: s for s in self.states}
         start = self.buf_start + self.buf.size
-        self.states = [old.get(c) or _CodeState(c, search_pos=start) for c in code_indices]
+        # (a new code's state starts here: its exclusion too - sample indices may be negative)
+        self.states = [old.get(c) or _CodeState(c, search_pos=start, excl_until=start) for c in code_indices]
 
     def set_start_index(self, index: int):
         """Number the samples from `index` on (before any have been processed): a receiver's sample

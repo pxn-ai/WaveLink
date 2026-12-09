@@ -1,0 +1,3530 @@
+diff --git a/.gitignore b/.gitignore
+index 7a60b85..22d185e 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -1,2 +1,5 @@
+ __pycache__/
+ *.pyc
++
++# the native radio engine, built per PC (python3 -m wavelink build-native)
++wavelink/native/libwavelink_native.*
+diff --git a/README.md b/README.md
+index e8f427a..8f2a99c 100644
+--- a/README.md
++++ b/README.md
+@@ -329,6 +329,53 @@ transfers with spread ALOHA, for TD-CDMA see section 3.5):
+ | 10 MB file, 28 dB (before FEC was added; same rung) | 340 s (5 min 40 s), 235 kb/s goodput, intact, 0 retransmissions |
+ | **1 MB file, Es/N0 31 dB, `--mod 64qam`** (final code; spread ALOHA, Gold codes) | **23.2 s, 345 kb/s goodput, 0 retransmissions** (uncoded 64-QAM): 1.46× uncoded 16-QAM's 236 kb/s |
+ 
++### 2.3 The native radio engine (`--native-io`)
++
++With gr-iio's Pluto blocks a burst waits behind libiio's 4 kernel buffers plus the one being filled: 5 × 65,536
++samples, ~82 ms at 4 MS/s. The queue is that deep because the flowgraph's Python blocks can stall for tens of ms
++(they wait for the GIL) and a dry DAC moves every later sample (a timing slip). `--native-io` replaces the two radio
++blocks with stand-ins (`wavelink/native_io.py`) that hand the samples to a small C++ engine
++(`wavelink/native/engine.cpp`), which drives the ANTSDR through libiio itself, from two threads of its own:
++
++```
++flowgraph TX output ──► bulk ring (each sample on its own index) ──┐
++                                                                    ├─► TX thread: one 8192-sample device buffer
++car update (LateTx: chips, shaped by the engine as the flowgraph's ─┘   at a time, 3 queued (6 ms) ──► libiio push
++ RRC interpolator and TX scale would)
++libiio refill (8192 samples) ──► RX thread ──► RX ring (1 s) ──► flowgraph RX input
++```
++
++- **The device queue can be small** because the thread that feeds it never waits for Python: when the flowgraph is
++  late, the engine sends zeros in its place and keeps every later sample on its own index, so a stall costs the
++  bursts it covers but not the timing. The flowgraph may run up to 30 ms ahead; the engine watches how much of that
++  its stalls eat and keeps the lead at the most eaten in the last 10 s plus 10 ms (a lost burst adds 10 ms; up to
++  120 ms), shrinking 2 ms a second.
++- **Car updates skip the queue.** `LateTx` builds a car update about one device buffer plus its margin before its
++  start sample and puts it straight into the engine, which shapes the chips exactly as the flowgraph's
++  Interpolating FIR Filter and TX scale would (checked sample for sample in `tests/test_native_io.py`) and adds them
++  to the device buffer that holds their samples.
++- **The receive side never blocks on Python either**: the RX thread empties each device buffer at once into a 1 s
++  ring; a flowgraph that falls further behind than that gets zeros for what was lost, so its sample count (the
++  TD-CDMA timing) stays right.
++- **Timing slips are counted** from the DMA cores' status register (TX underflow, RX overflow, the register gr-iio
++  checks) and the TD-CDMA layer measures its TX → RX offset again after one, as after a gr-iio underrun.
++- **Nothing on the radio changes:** the engine makes the same libiio calls as gr-iio (LOs, rate with libad9361's
++  *Auto* filter, bandwidths, gain, attenuation, tracking loops; fc32 ↔ int16 with gr-iio's scaling), only with
++  smaller buffers. It loads libiio 0.x and libad9361 at run time, so it builds with just a C++ compiler:
++  `python3 -m wavelink build-native` once per PC (section 5.0). Without a compiler or libiio 0.x, `--native-io`
++  says so and the station runs gr-iio's blocks.
++- **Real-time threads.** The engine's two threads ask for real-time priority (they are tiny and always block or
++  sleep): the time-constraint policy audio threads use on macOS (no privileges needed), SCHED_FIFO on Linux where
++  allowed (rtprio in `/etc/security/limits.conf`, or root); the dashboard shows whether they got it (`rt_tx`,
++  `rt_rx`). `--realtime` does the same for GNU Radio's threads.
++- The same stand-ins plug into the fake ANTSDRs (`--uri fake:`), which is how the tests run them.
++
++Measured on the fake ANTSDRs (2 stations, a 2-core VM, the air at half speed so the CPU isn't the limit; ages in
++wall-clock ms, i.e. twice the air time): car-update age 292 / 287 ms with gr-iio's blocks → **115 / 122 ms** with
++`--native-io` (game mode off), 311 / 317 → **131 / 128 ms** (game mode on), the same updates per second, no
++underruns. At full speed the two stations overloaded that VM with either kind of block; on the lab PCs each runs
++one station.
++
+ ## 3. Link layer (MAC)
+ 
+ Two ways to share the air, chosen with `--mac` (every station must use the same one):
+@@ -386,16 +433,30 @@ Two ways to share the air, chosen with `--mac` (every station must use the same
+   shortened in proportion.
+ - **Game mode** (`--game-mode on`, the default; it is the lead's switch). While a Slot Rush race is on (and nobody
+   plays Code Lyoko, whose packets are bigger), every racer's slot is its header plus one car update and everybody
+-  else's just a header, and the cycle is not padded to 100 ms: each car updates once per cycle, and a file sent
+-  during the race can't stretch the cycle (files and beacons wait for the race to end; short messages still go
+-  beside the car updates, on their own codes). Racers say so in a *game* section of their headers (older stations
+-  skip it), and the lead knows its own races' players at once. A car update carries at most 2 events, newest first
+-  (each still goes out in 1 + 4 updates). In a game-mode header the ACK records come before the optional sections;
+-  a member repeats the lead's plan (for a station that can't hear the lead) only if it fits beside its car update,
+-  and a lead that doesn't race has room for the next plan too (a racing lead's car update makes way for it while a
+-  station joins or leaves). With `--key` (a car update is then 94 bytes, 14 ms at QPSK ½) and every station racing:
+-  2 stations 60.5 ms (16.5 updates per car per second instead of 10), 3 stations 84 ms (11.9), 4 stations 107 ms
+-  (9.3, about what the normal plan needs then). A lead that only watches shortens it (3 stations: 74 ms).
++  else's just a header, and the cycle is not padded to 100 ms: each car updates once per cycle. Racers say so in a
++  *game* section of their headers (older stations skip it), and the lead knows its own races' players at once.
++  - *A second code.* The car update goes out on code 5 (`GAME_CODE`) *at the same time* as the header on code 0,
++    so a racer's slot is as long as the longer of the two instead of both. Every station says in its header that
++    its receiver also searches code 5 (it does so only while game mode puts cars there); as long as one doesn't,
++    the car follows the header on code 0 as before. Two codes in a slot need no power back-off.
++  - *Built at the last moment.* The slot keeps room for the car update, and the station asks the game for the
++    car's newest state only just before the transmit chain gets to it: `grc_phy.LateTx` encodes it in numpy
++    exactly as the flowgraph would (CRC-32, LDPC, framer, symbols × code) and puts the chips straight into the Burst
++    Combiner, skipping the flowgraph's encoder chain and the TX lead. With the native radio engine (`--native-io`,
++    section 2.3) it skips the TX buffers too: it goes into the next device buffer, about 10 ms before it is on air.
++    A burst that would miss its chip is not sent; its events go out with the next one.
++  - *16-QAM on strong links.* While every station hears the racer well enough for 16-QAM ⅔ (kept while 16-QAM ½
++    holds), its car updates go at 16-QAM ½: about half the airtime of QPSK ½.
++  - *Short messages still go.* A slot whose owner has short messages queued (up to 2 fragments: the race's live
++    announcement, the lobby, chat) gets 12 ms more until they are out; files and beacons wait for the race to end.
++  - *Shorter encryption.* With `--key`, car updates are sealed with an 8-byte nonce and an 8-byte tag (AES-256-GCM;
++    everything else keeps 12 + 16 bytes): 12 bytes and ~1.5 ms of airtime less per update.
++  - A car update carries at most 2 events, newest first (each still goes out in 1 + 4 updates). In a game-mode
++    header the ACK records come before the optional sections; a member repeats the lead's plan (for a station that
++    can't hear the lead) only if it fits, and a lead that doesn't race has room for the next plan too (a racing
++    lead's car update makes way for it while a station joins or leaves).
++  - Measured cycles (simulator): 3 stations without a key 52.25 ms (19 updates per car per second, 10 before game
++    mode), with `--key` and 16-QAM 45.75 ms (22); 2 stations with `--key` on the fake ANTSDRs 43.4 ms (23).
+ - **Leaving.** A station whose headers stop for 6 cycles and 1.5 s loses its slot (another member reporting that
+   it hears the station counts too); back on the air, it asks for a slot in every join slot and has one at the next
+   plan change. If the *lead* goes silent for 2 cycles, the next lowest address takes over (the cycle numbering and
+@@ -453,7 +514,7 @@ the PC's clock and its buffering jitter (tens of milliseconds) never enter it.
+ | Preamble timing error (receive index of a burst) | ≈ 0.25 sample RMS (worst seen 0.6) at Es/N0 ≥ 6 dB | numpy simulator, `tests/test_modem.py` |
+ | TX → RX offset D of a station | constant to the sample over 10 minutes with clocks 50 ppm apart; jumps by exactly a TX underrun's gap, and by minus a lost RX buffer | `tests/test_tdma_phy.py`, `tests/test_edge.py` 5, 6 |
+ | Handing a burst to the flowgraph → it reaches the Burst Combiner | 62 ms idle, 70–102 ms loaded in the GNU Radio simulator (lanes, LDPC Encoder and Framer are message-driven); on the ANTSDRs 12–25 ms for small bursts, 57–90 ms for a file's big ones | GNU Radio simulator (GNU Radio 3.10.12); ANTSDRs with `tools/race_latency.py` (8 Dec 2026) |
+-| Burst Combiner → antenna | the TX buffers: libiio keeps 4 kernel buffers + the one being filled, 5 × 65,536 samples at 4 MS/s ≈ 82 ms (all of it inside D) | libiio default of 4 kernel buffers (Analog Devices wiki, *libiio tips & tricks*); ANTSDR E200 with its Pluto-compatible firmware |
++| Burst Combiner → antenna | the TX buffers: libiio keeps 4 kernel buffers + the one being filled, 5 × 65,536 samples at 4 MS/s ≈ 82 ms (all of it inside D). With `--native-io`: 3 × 8192 samples queued + the one being filled, 6–8 ms for a car update (section 2.3) | libiio default of 4 kernel buffers (Analog Devices wiki, *libiio tips & tricks*); ANTSDR E200 with its Pluto-compatible firmware |
+ | TX underruns by TX buffer size: 16 k / 32 k / 64 k / 128 k samples | 27 / 13 / 0 / 0 per run → the default `--tx-buffer` is now 65,536 | GNU Radio simulator |
+ | How early a slot's bursts are handed over (before their first sample) | numpy simulator 4 ms; numpy PHY on an ANTSDR one TX buffer + 12 ms; flowgraph: the slowest burst's measured way to the Burst Combiner over the last 5 s + 30 ms spare, at least 40 ms, at most 450 ms (150 ms to start with): 40–50 ms in a race, 87–116 ms while sending a file. Until 8 Dec 2026: +30 ms after a late burst, −5 ms per second while > 80 ms were left, 120–450 ms (car updates ~75 ms older) | `radio_base.py`, `grc_phy.py` |
+ | Signal-to-interference between codes of one transmitter | 32-chip Walsh × scrambling: none (Es/N0 41–45 dB with 1–4 codes at 45 dB SNR, the receiver's own accuracy). 31-chip Gold: 39.9 / 29.4 / 25.3 dB with 1 / 2 / 3 codes for codes without node 1's, but **~13 dB** for node 1 next to codes 0, 2 or 4 (cross-correlation 7/31) | numpy simulator, `tests/test_modem.py` |
+@@ -785,7 +846,8 @@ know yet are recognised as older and it steps down.
+ **Slot Rush.**
+ - **Five procedural biomes & vehicles.** The host picks a biome on the room poster (`0` Neon Rain City, `1` PCB Speedway with copper traces and ZYNQ-7020 / AD9361 / LDPC ICs, `2` AWGN Desert dunes and salt-flat canyon, `3` Carrier Peak alpine switchbacks and relay towers, `4` Sunset Coast synthwave ocean highway, or `255` Random resolved deterministically by the host alongside the track seed). Every station bakes the exact same track and static biome scenery offline into 512 px tiles with a 2 px overlap. Each biome sets distinct local 120 Hz handling multipliers (acceleration, grip, drag, turn rate) and renders a matching Canvas 2D vehicle silhouette sharing the exact same collision hitbox—zero changes to the on-air packet format or network geometry.
+ - Each station runs its own car's physics at 120 steps per second in the browser and posts the car's state to its
+-  station 20 times a second. The station keeps the last one (with the lap start, best lap and event counter), so a
++  station with every frame (up to 60 times a second; the web server sends its answers without Nagle's 40 ms
++  delay), so the state a car update takes at the last moment is at most a frame old. The station keeps the last one (with the lap start, best lap and event counter), so a
+   page reloaded mid-race opens straight into the race and the car carries on where it was, laps and pickup kept.
+   An event id counts as seen for 10 s only, so ids that wrap at 256 or restart after a reload still get through.
+ - **On the air.** The station puts the newest state on the air as a 28-byte datagram (+13 bytes per event; with one
+@@ -799,7 +861,9 @@ know yet are recognised as older and it steps down.
+   `--key` the frame is 80 bytes, 11.4 ms: still 15 a second for 2–3 cars, 12.9 for four). Spectators read the existing code-0 `DGRAM` broadcasts passively without transmitting anything.
+ - **Clocks.** The countdown, the timestamps and finish times use the host's clock. Each other player measures its
+   offset with datagram pings, keeping the sample with the shortest round trip; the host can only start the race once
+-  every player is synchronised. With spread ALOHA the same pings synchronise the radio clock the race's slots use.
++  every player is synchronised. With TD-CDMA the pings and pongs are built at the last moment and carry the times
++  they left and reached the antennas (the radio's sample counts), so the TX and RX buffers don't count as round
++  trip. With spread ALOHA the same pings synchronise the radio clock the race's slots use.
+   On the ANTSDRs that is the same clock; in the simulator it is the simulated air's sample counter, which falls
+   behind real time when the PC can't keep up, so there a burst is handed to the simulated radio up to 20 ms early
+   with its exact start sample.
+@@ -995,8 +1059,13 @@ sudo apt install gnuradio python3-numpy          # GNU Radio 3.10+: includes grc
+ grcc --help | head -1                            # the app compiles grc/cdma_phy.grc with this at start
+ python3 -c "from gnuradio import iio; print('gr-iio ok')"
+ pip install cryptography                         # only needed for --key (encryption)
++sudo apt install g++                             # only for --native-io (section 2.3), then once:
++python3 -m wavelink build-native                 # builds wavelink/native/libwavelink_native.so, checks libiio
+ ```
+ 
++On macOS with radioconda: `source /path/to/radioconda/bin/activate`, `xcode-select --install` once (Apple's C++
++compiler), then `python3 -m wavelink build-native`.
++
+ There are no other dependencies: the web server is pure Python standard library, and the UI loads nothing from the
+ internet. Copy this whole folder to each PC and keep `grc/`, `tools/` and `wavelink/` together.
+ 
+@@ -1063,7 +1132,11 @@ Useful flags:
+ | `--codes` | `walsh` (`gold` with `--mac aloha`) | Spreading codes (flowgraph parameter *Codes*): `walsh` = 32-chip Walsh codes × one scrambling sequence, orthogonal inside a time slot; `gold` = 31-chip Gold codes. Spread ALOHA needs Gold codes. Every station must use the same |
+ | `--relay` | `on` | TD-CDMA: pass on messages for stations that can't hear each other, and use relays (section 3.2); also a switch on the dashboard |
+ | `--tx-buffer` | 65536 | ANTSDR TX buffer in samples (16 ms; no underruns measured in the GNU Radio simulator). Raise it if the dashboard shows TX underruns; it only changes the TX → RX offset, which TD-CDMA measures |
+-| `--game-mode` | `on` | TD-CDMA, while a Slot Rush race is on: slots of a header + one car update, no 100 ms minimum cycle (section 3.1). `off` keeps the normal plan; it is the lead's setting |
++| `--game-mode` | `on` | TD-CDMA, while a Slot Rush race is on: slots of a header + one car update on code 5 beside it, no 100 ms minimum cycle (section 3.1). `off` keeps the normal plan; it is the lead's setting |
++| `--native-io` | off | The native radio engine (section 2.3): small device buffers and car updates straight into the next one (car updates ~60 % younger on the fake ANTSDRs). Build it first: `python3 -m wavelink build-native` |
++| `--native-kbuf`, `--native-tx-buffer` | 3, 8192 | `--native-io`: TX device buffers queued, and samples per buffer (2 ms). Raise `--native-kbuf` to 4 or 5 if the dashboard shows TX underruns |
++| `--native-ahead` | 30 ms | `--native-io`: how far the flowgraph may run ahead of the device to start with (it follows the flowgraph's stalls by itself) |
++| `--realtime` | off | Real-time priority for GNU Radio's threads (Linux: SCHED_FIFO, needs rtprio in `/etc/security/limits.conf` or sudo) and a 1 ms Python thread switch. The native engine's threads ask for it in any case |
+ | `--tx-lead-min`, `--tx-lead-spare` | 40 ms, 30 ms | TD-CDMA: the transmit lead's floor, and the spare it keeps over the slowest burst's way to the Burst Combiner. `--tx-lead-min 120 --tx-lead-spare 80` is the lead before 8 Dec 2026 (car updates ~75 ms older); `--low-latency` is the same as the defaults |
+ | `--ack-gap` | 0.15 s | Spread ALOHA: minimum pause after an ACK request, so the receiver can answer while the sender is silent. The link layer stretches it automatically to the measured round-trip time. |
+ | `--hd-defer` | 0.25 s | Spread ALOHA: holds new transmissions while a burst for us is arriving, to limit self-interference |
+@@ -1256,6 +1329,10 @@ python3 -m tests.test_profiles fast   # every modulation/code rate: SNR sweep, a
+ python3 -m tests.test_bigfile 1 fast 14 auto auto   # 1 MB at 14 dB with adaptive LDPC (last arg off = uncoded;
+                                                     # 1 fast 31 64qam: uncoded 64-QAM)
+ python3 -m tests.test_link         # MAC over simulated air (spread ALOHA): concurrency, priority, lossy link
++python3 -m tests.test_native_io    # needs GNU Radio + a C++ compiler: the native radio engine (--native-io) on the
++                                   # fake air: shaping = the flowgraph's, bursts on exact samples, a stalled
++                                   # flowgraph loses samples not timing, RX counts kept; two stations racing
++                                   # (6 --speed 0.5 on a 2-core PC)
+ python3 -m tests.test_tdma_phy     # the time slots' timing base: bursts on exact samples (numpy PHY, and the
+                                    # flowgraph's blocks with stand-ins for GNU Radio), receive sample indices,
+                                    # the TX -> RX offset under clock drift, TX underruns and lost RX buffers
+@@ -1366,6 +1443,13 @@ on a physical E200 yet, so expect to tune gains in the first lab session.
+   red blocks, or restore the shipped file.
+ - **`No module named 'gnuradio.iio'` / PlutoSDR block errors.** gr-iio is missing (Ubuntu: `gnuradio` 3.10 includes
+   it; on older packaging install `gr-iio`). `iio_info -u ip:192.168.1.10` must list the device.
++- **`--native-io: the native radio engine can't run here (...)`.** The station runs gr-iio's blocks instead. *No C++
++  compiler*: `sudo apt install g++` (macOS: `xcode-select --install`), then `python3 -m wavelink build-native`.
++  *libiio has no libiio 0.x API*: the engine needs the libiio 0.x that gr-iio uses (radioconda and Ubuntu's
++  `libiio0` have it). With `--native-io` the dashboard's *native_io* entry shows the engine's counters: TX
++  underruns (raise `--native-kbuf` to 4 or 5), bursts the flowgraph lost by falling behind (`bulk_lost`; the
++  engine gives it more lead by itself), RX samples lost (`rx_lost_samples`: the PC is far too slow), and whether its
++  threads got real-time priority (`rt_tx`, `rt_rx`).
+ - **"the GNU Radio PHY has code lanes for node ids 1-4".** Use `--id` 1 to 4.
+ - **GNU Radio's own messages.** The app shows only GNU Radio's warnings and errors. Its INFO lines (such as
+   `pdu_to_tagged_stream :info: set_min_output_buffer on block 7 to 32768`, one per block that asks for a large
+diff --git a/tests/test_game_mode.py b/tests/test_game_mode.py
+index 66e8333..cb86483 100644
+--- a/tests/test_game_mode.py
++++ b/tests/test_game_mode.py
+@@ -41,10 +41,12 @@ def main():
+         assert wait(lambda: any(r["g"] == "race" and r["state"] == "playing" for r in nodes[0].hub.rooms.values()), 60)
+         rid = next(r for r, room in nodes[0].hub.rooms.items() if room["g"] == "race")
+         ok = wait(lambda: all(nd.mac.tdma.status()["game"] for nd in nodes)
+-                  and all(0 < c < 90 for c in cycles(nodes).values()), 30)
++                  and all(0 < c < 90 for c in cycles(nodes).values())
++                  and all(nd.mac.tdma.game_code_on for nd in nodes), 30)
+         cyc = cycles(nodes)
+         racing = lead.mac.tdma.status()["racing"]
+-        check("in the race: game mode on every station, a shorter cycle", ok, f"cycle {cyc} ms, the lead sees racers {racing}")
++        check("in the race: game mode on every station, car updates beside the header on code 5, a shorter cycle",
++              ok, f"cycle {cyc} ms, the lead sees racers {racing}")
+         plan = lead.mac.tdma.tl.plan(lead.mac.tdma.next_n).describe()
+         print("     plan: " + ", ".join(f"{'join' if d['owner'] == 0 else 'st ' + str(d['owner'])} {d['len_ms']:.2f} ms"
+                                        for d in plan))
+@@ -63,19 +65,24 @@ def main():
+         ok = wait(lambda: nodes[1].messages[rec["uid"]]["status"] in ("delivered", "read"), 30)
+         check("a short message during the race is delivered", ok, nodes[1].messages[rec["uid"]]["status"])
+ 
+-        # a station that must repeat the lead's plan (for one that can't hear the lead): in a game-mode
+-        # slot there is no room for it beside the car update, which comes first
++        # a station that must repeat the lead's plan (for one that can't hear the lead): its car update
++        # comes first - beside the header on the game code there is room for both, after the header
++        # (no game code) the plan is left out
+         relay = nodes[2].mac.tdma
+         relay._relay_sync_needed = lambda now: True
+-        a0, h0, s0 = lead.radio.now(), heard(nodes, rid), relay.stats.get("plan_relay_skipped", 0)
++        a0, h0 = lead.radio.now(), heard(nodes, rid)
++        r0, s0 = relay.stats.get("plan_relayed", 0), relay.stats.get("plan_relay_skipped", 0)
+         time.sleep(4)
+         a1, h1 = lead.radio.now(), heard(nodes, rid)
+         del relay._relay_sync_needed
+         per_car = {a: round((h1[a] - h0[a]) / 2 / (a1 - a0), 1) for a in h0}
++        relayed = relay.stats.get("plan_relayed", 0) - r0
+         skipped = relay.stats.get("plan_relay_skipped", 0) - s0
++        code_on = relay.game_code_on
+         check("a station that must repeat the lead's plan still sends its car every cycle",
+-              skipped > 0 and all(r >= 0.85 * want for r in per_car.values()),
+-              f"plans not repeated {skipped}, per car, at each station: {per_car}/s")
++              all(r >= 0.85 * want for r in per_car.values()) and (relayed > 0 if code_on else skipped > 0),
++              f"car updates {'beside' if code_on else 'after'} the header: plan repeated {relayed} times, "
++              f"left out {skipped}; per car, at each station: {per_car}/s")
+ 
+         # --game-mode off (the lead's switch): the normal plan comes back while the race goes on
+         lead.mac.tdma.allow_game_mode = False
+diff --git a/tests/test_native_io.py b/tests/test_native_io.py
+new file mode 100644
+index 0000000..71a6dc2
+--- /dev/null
++++ b/tests/test_native_io.py
+@@ -0,0 +1,399 @@
++"""The native radio engine (--native-io): wavelink/native/engine.cpp and wavelink/native_io.py.
++
++    python3 -m tests.test_native_io                  (all; the Python that has GNU Radio)
++    python3 -m tests.test_native_io 2 3              (some)
++    python3 -m tests.test_native_io 6 --speed 0.5    (stations on a slower air, for a PC with 2 cores)
++
++1. It builds and loads, and says why when libiio can't be loaded.
++2. A late burst is shaped as the flowgraph's transmit chain shapes its own: numpy (LateTx.shape) = GNU Radio's
++   Interpolating FIR Filter, and the engine's C++ (wl_tx_late_chips) = numpy, through the fake air.
++3. Timing: a burst through the flowgraph's path (wl_tx_write) and one put in at the last moment (wl_tx_late)
++   arrive with the same TX -> RX offset; a late burst whose time has passed is refused; a newer flowgraph
++   gets a new engine and the old one is closed.
++4. A flowgraph that falls behind loses those samples, not its timing: what it writes next lands on its own
++   index, and a burst of its that was lost raises its lead.
++5. A reader that falls more than the receive ring behind gets zeros for what was lost: counts stay right.
++6. Two stations with --native-io on the fake air: one network, a message each way, a race whose car updates
++   go straight into the engine, at most a stray underrun.
++"""
++import os
++import subprocess
++import sys
++import threading
++import time
++
++import numpy as np
++
++RESULTS = []
++SPEED = 1.0
++for _i, _a in enumerate(sys.argv):
++    if _a == "--speed" and _i + 1 < len(sys.argv):
++        SPEED = float(sys.argv[_i + 1])
++FS = 4e6
++
++
++def check(name, ok, detail=""):
++    RESULTS.append(bool(ok))
++    print(f"  {'ok  ' if ok else 'FAIL'} {name}" + (f": {detail}" if detail else ""), flush=True)
++    return ok
++
++
++class Air:
++    """A fake air in its own process (as `python3 -m wavelink fake-air`), quiet: no LO error, high SNR."""
++
++    def __init__(self, name, esn0=60.0):
++        self.name = name
++        self.p = subprocess.Popen([sys.executable, "-m", "wavelink", "fake-air", "--name", name, "--slots", "2",
++                                   "--lo-ppm", "0", "--esn0", str(esn0), "--every", "1000"],
++                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
++        from wavelink import fake_antsdr
++        path = fake_antsdr.shm_path(name, 1)
++        t_end = time.time() + 20
++        while not os.path.exists(path) and time.time() < t_end:
++            time.sleep(0.1)
++        time.sleep(0.5)
++
++    def close(self):
++        self.p.terminate()
++        try:
++            self.p.wait(10)
++        except subprocess.TimeoutExpired:
++            self.p.kill()
++
++
++def rrc(sps=2):
++    from gnuradio.filter import firdes
++    return np.asarray(firdes.root_raised_cosine(sps, sps, 1.0, 0.35, 8 * sps + 1), np.float32)
++
++
++def qpsk(n, seed):
++    r = np.random.default_rng(seed)
++    return (((r.integers(0, 2, n) * 2 - 1) + 1j * (r.integers(0, 2, n) * 2 - 1)) * 0.5).astype(np.complex64)
++
++
++def pump(e, secs, jobs=(), write=True, stall=None):
++    """Run the engine for `secs` of air: bulk zeros as the flowgraph would write them (with the bursts in
++    `jobs` of kind 'bulk' at their index), late bursts handed in when within 12 ms of their index, all
++    received samples collected.  stall=(t0, t1): no writes between those seconds.  Returns the samples."""
++    rx, firsts = [], []
++    out = np.empty(1 << 16, np.complex64)
++    written, t0 = 0, time.time()
++    pending = [j for j in jobs if j[0] != "bulk"]
++    bulk = [j for j in jobs if j[0] == "bulk"]
++    C = 16384                                     # (the writer must run faster than the air, as GNU Radio does)
++    while time.time() - t0 < secs:
++        el = time.time() - t0
++        if write and not (stall and stall[0] <= el < stall[1]):
++            chunk = np.zeros(C, np.complex64)
++            for _, k, x in bulk:
++                a, b = max(written, k), min(written + C, k + x.size)
++                if a < b:
++                    chunk[a - written:b - written] = x[a - k:b - k]
++            n = e.tx_write(chunk, 1, 0.002)
++            if n > 0:
++                written += n
++        for j in list(pending):
++            kind, k, x = j[:3]
++            if k - e.tx_position() < 0.012 * FS:
++                pending.remove(j)
++                ok = e.tx_late(k, x) if kind == "late" else e.tx_late_chips(k, x, *j[3])
++                j[-1].append(ok)
++        m = e.rx_read(out, 1, 0.0)
++        if m > 0:
++            firsts.append((int(e._first.value), m))
++            rx.append(out[:m].copy())
++        if not write or (stall and stall[0] <= el < stall[1]):
++            time.sleep(0.001)
++    return (np.concatenate(rx) if rx else np.zeros(0, np.complex64)), firsts
++
++
++def peak(y, x):
++    """Index of the strongest match of x in y (FFT correlation)."""
++    nf = 1 << int(np.ceil(np.log2(y.size + x.size)))
++    c = np.abs(np.fft.ifft(np.fft.fft(y, nf) * np.conj(np.fft.fft(x, nf))))[: max(1, y.size - x.size + 1)]
++    return int(np.argmax(c))
++
++
++W = 40000      # (a stream's TX -> RX offset depends on where its first buffers fall on the air's blocks)
++
++
++def offset(y, x, k):
++    """Where x, sent at transmit sample k, was received, relative to k; and how well it matched (0..1)."""
++    lo = max(0, k - W)
++    o = peak(y[lo:k + x.size + W], x) + lo - k
++    z = y[k + o:k + o + x.size]
++    m = float(abs(np.vdot(z, x)) / np.sqrt(max(1e-30, np.vdot(z, z).real * np.vdot(x, x).real))) if z.size == x.size else 0.0
++    return o, m
++
++
++def n1_build():
++    print("1. build and load")
++    from wavelink import native_io
++    import ctypes
++    if native_io.compiler():
++        try:
++            path = native_io.build(verbose=False)
++            check("engine.cpp builds", os.path.exists(path), path)
++        except RuntimeError as e:
++            check("engine.cpp builds", False, str(e)[:300])
++    else:
++        print("  (no C++ compiler here: not built)")
++    lib = native_io.load()
++    check("the library loads", lib.wl_version().decode().startswith("wavelink-native"), lib.wl_version().decode())
++    err = ctypes.create_string_buffer(512)
++    r = lib.wl_probe(b"/nonexistent/libiio.so.0", err, 512)
++    check("a missing libiio is reported, not a crash", r == -1 and "libiio" in err.value.decode(), err.value.decode())
++    try:
++        line = native_io.probe(fake=False)
++        print(f"  (libiio here: {line})")
++    except Exception as e:
++        print(f"  (no libiio 0.x here: {e}; --native-io runs on the fake air only)")
++
++
++def n2_shaping():
++    print("2. a late burst is shaped as the flowgraph's transmit chain shapes its own")
++    from gnuradio import gr, blocks, filter as grfilter
++    from wavelink import native_io
++    from wavelink.grc_phy import LateTx
++    taps, sps, g = rrc(), 2, 0.37
++    chips = qpsk(3000, 1)
++    tb = gr.top_block()
++    src = blocks.vector_source_c((chips * g).tolist() + [0] * 20, False)
++    f = grfilter.interp_fir_filter_ccf(sps, taps.tolist())
++    snk = blocks.vector_sink_c()
++    tb.connect(src, f, snk)
++    tb.run()
++    ref = np.array(snk.data(), np.complex64)[: chips.size * sps + taps.size - 1]
++    lt = LateTx.__new__(LateTx)
++    lt._shape = None
++    lt.radio = type("R", (), {"fg": type("F", (), {"tb": type("T", (), {"rrc_taps": taps, "tx_scale": g})()})(),
++                              "cfg": type("C", (), {"sps": sps})()})()
++    mine = lt.shape(chips, 0.0)
++    err = float(np.max(np.abs(mine - ref)))
++    check("numpy (LateTx.shape) = GNU Radio's Interpolating FIR Filter x TX scale", err < 1e-5, f"max error {err:.1e}")
++    mine6 = lt.shape(chips, -6.0)
++    check("a burst's power (gain_db) scales it as the combiner does", np.allclose(mine6, mine * 10 ** (-6 / 20), atol=1e-6))
++    air = Air(f"nio2x{os.getpid()}")
++    try:
++        e = native_io.Engine(f"fake:{air.name}/1", FS)
++        e.start()
++        kA, kB = int(0.30 * FS), int(0.40 * FS)
++        okA, okB = [], []
++        y, _ = pump(e, 0.7, [("late", kA, mine, okA), ("chips", kB, chips, (taps, sps, g), okB)])
++        slips = e.slips()
++        e.stop()
++        e.close()
++        (oA, _), (oB, _) = offset(y, mine, kA), offset(y, mine, kB)
++        a, b = y[kA + oA:kA + oA + mine.size], y[kB + oB:kB + oB + mine.size]
++        sim = float(abs(np.vdot(a, b)) / np.sqrt(max(1e-30, np.vdot(a, a).real * np.vdot(b, b).real)))
++        check("C++ (wl_tx_late_chips) = numpy, through the fake air", okA == [True] and okB == [True] and sim > 0.999
++              and (oA == oB or slips), f"queued {okA + okB}, similarity {sim:.5f}, offsets {oA} {oB}"
++              + (f", {slips} slips at the radio" if slips else ""))
++    finally:
++        air.close()
++
++
++def n3_timing():
++    print("3. timing: the flowgraph's bursts and late ones on the same sample clock")
++    from wavelink import native_io
++    air = Air(f"nio3x{os.getpid()}")
++    try:
++        uri = f"fake:{air.name}/1"
++        e = native_io.engine(uri, FS, 1)
++        e.start()
++        x = qpsk(4000, 2)
++        kA, kB, kC = int(0.30 * FS), int(0.45 * FS), int(0.60 * FS)
++        okB = []
++        y, firsts = pump(e, 0.8, [("bulk", kA, x), ("late", kB, x, okB), ("bulk", kC, x)])
++        (oA, mA), (oB, mB), (oC, mC) = (offset(y, x, k) for k in (kA, kB, kC))
++        check("a burst through the flowgraph's path and a late one: the same TX -> RX offset",
++              okB == [True] and oA == oB == oC and min(mA, mB, mC) > 0.9,
++              f"offsets {oA} {oB} {oC} samples, matches {mA:.3f} {mB:.3f} {mC:.3f} (late queued {okB})")
++        cont = all(f2 == f1 + n1 for (f1, n1), (f2, _) in zip(firsts, firsts[1:]))
++        check("received samples come with their indices, gap-free", cont and firsts[0][0] == 0, f"{len(firsts)} reads")
++        pos = e.tx_position()
++        late = e.tx_late(pos - 1000, x)
++        c = e.counters()
++        check("a late burst whose time has passed is refused", not late and c["late_missed"] == 1, f"late_missed {c['late_missed']}")
++        check("no underruns, nothing lost", c["tx_underruns"] == 0 and c["rx_overflows"] == 0 and c["bulk_lost"] == 0,
++              f"underruns {c['tx_underruns']}, rx overflows {c['rx_overflows']}, bursts lost {c['bulk_lost']}")
++        e2 = native_io.engine(uri, FS, 2)
++        time.sleep(0.5)
++        check("a newer flowgraph gets a new engine; the old one is closed", e2 is not e and e.h is None and e2.h is not None)
++        e2.start()
++        okL = []
++        y2, _ = pump(e2, 0.45, [("bulk", int(0.15 * FS), x), ("late", int(0.3 * FS), x, okL)])
++        (o1, m1), (o2, m2) = offset(y2, x, int(0.15 * FS)), offset(y2, x, int(0.3 * FS))
++        check("... which starts its streams afresh, both paths on one clock again", okL == [True] and o1 == o2
++              and min(m1, m2) > 0.9, f"offsets {o1} {o2} samples, matches {m1:.3f} {m2:.3f}")
++        e2.stop()
++        e2.close()
++    finally:
++        air.close()
++
++
++def n4_behind():
++    print("4. a flowgraph that falls behind loses samples, not its timing")
++    from wavelink import native_io
++    air = Air(f"nio4x{os.getpid()}")
++    try:
++        e = native_io.Engine(f"fake:{air.name}/1", FS)
++        e.start()
++        x = qpsk(4000, 3)
++        # a burst before the stall (the stream's TX -> RX offset), one it is late with, one after
++        kRef, kLost, kAfter = int(0.15 * FS), int(0.42 * FS), int(0.80 * FS)
++        y, _ = pump(e, 1.1, [("bulk", kRef, x), ("bulk", kLost, x), ("bulk", kAfter, x)], stall=(0.3, 0.45))
++        c = e.counters()
++        (oRef, _), (oAft, mAft) = offset(y, x, kRef), offset(y, x, kAfter)
++        o = oAft - oRef
++        check("stalled 150 ms: the samples it was late with are kept off the air", c["bulk_dropped"] > 0.1 * FS,
++              f"{c['bulk_dropped']} samples dropped")
++        slips = c["tx_underruns"] + c["rx_dev_overflows"]
++        check("what it writes next lands on its own index (unless the radio reports the slip that moved it)",
++              o == 0 or slips > 0, f"offset {o}" + (f", {slips} slips reported" if slips else ""))
++        lost = y[kLost + oRef:kLost + oRef + x.size]
++        check("the burst it was late with is not on the air (and counted)", c["bulk_lost"] >= 1 and float(np.max(np.abs(lost))) < 0.05,
++              f"bursts lost {c['bulk_lost']}")
++        st = e.stats()
++        check("its lead grew (10 ms per lost burst, from the 30 ms floor)", st["bulk_target_ms"] >= 40, f"{st['bulk_target_ms']} ms")
++        if slips:
++            print(f"  (a slip at the radio while this PC was busy: underruns {c['tx_underruns']}, rx overflows "
++                  f"{c['rx_dev_overflows']})")
++        e.stop()
++        e.close()
++    finally:
++        air.close()
++
++
++def n5_rx_behind():
++    print("5. a reader more than the receive ring behind")
++    from wavelink import native_io
++    air = Air(f"nio5x{os.getpid()}")
++    try:
++        e = native_io.Engine(f"fake:{air.name}/1", FS)
++        e.start()
++        out = np.empty(1 << 16, np.complex64)
++        time.sleep(1.4)                                   # (the ring holds 1 s at 4 MS/s)
++        got, firsts = 0, []
++        t_end = time.time() + 0.5
++        while time.time() < t_end:
++            m = e.rx_read(out, 1, 0.005)
++            if m > 0:
++                firsts.append((int(e._first.value), m))
++                got += m
++        c = e.counters()
++        cont = all(f2 == f1 + n1 for (f1, n1), (f2, _) in zip(firsts, firsts[1:])) and firsts[0][0] == 0
++        check("the oldest samples are lost and counted", c["rx_overflows"] >= 1 and c["rx_lost_samples"] > 0.3 * FS,
++              f"overflows {c['rx_overflows']}, lost {c['rx_lost_samples'] / FS:.2f} s")
++        check("the reader gets zeros in their place: indices from 0, gap-free", cont, f"{got / FS:.2f} s read in {len(firsts)} reads")
++        e.stop()
++        e.close()
++    finally:
++        air.close()
++
++
++def n6_stations():
++    print(f"6. two stations with --native-io on the fake air (air speed {SPEED})")
++    sys.path.insert(0, os.getcwd())
++    from tests.test_fake_antsdr import Lab, send_text, wait_done
++    lab = Lab((1, 2), seed=37, speed=SPEED, extra={1: ("--native-io",), 2: ("--native-io",)}, stagger=1.0)
++    stop = threading.Event()
++    try:
++        ok = lab.wait(lambda: lab.one_network(), 60)
++        check("one network", ok, f"{lab.roles()}")
++        r = lab.st[1].radio() or {}
++        nat = (r.get("radio") or {}).get("native_io")
++        check("the flowgraph's radio blocks are the native engine's", bool(nat),
++              f"{nat and {k: nat.get(k) for k in ('tx_n', 'k_tx', 'tx_queue_ms', 'rt_tx', 'rt_rx')}}")
++        u1, u2 = send_text(lab.st[1], 2, "hello from 1"), send_text(lab.st[2], 1, "hello from 2")
++        d1, d2 = wait_done(lab, lab.st[1], [u1], 40)[u1], wait_done(lab, lab.st[2], [u2], 40)[u2]
++        check("a message each way", d1.get("status") in ("delivered", "read") and d2.get("status") in ("delivered", "read"),
++              f"{d1.get('status')}, {d2.get('status')}")
++        s1, s2 = lab.st[1], lab.st[2]
++
++        def room(s, rid):
++            return next((x for x in s.get("/api/gc")["rooms"] if x["r"] == rid), None)
++        rid = s1.post("/api/gc", {"a": "create", "game": "race", "players": [2], "o": {"laps": 5}})["r"]
++        lab.wait(lambda: room(s2, rid) is not None, 30)
++        s2.post("/api/gc", {"a": "answer", "r": rid, "ok": True})
++        synced = lab.wait(lambda: any((room(s1, rid)["sync"] or {}).get(k) for k in ("2", 2)), 90)
++
++        def start():
++            try:
++                s1.post("/api/gc", {"a": "start", "r": rid})
++                return True
++            except OSError:                       # (the host refuses until every player's clock is synced)
++                return False
++        started = lab.wait(start, 60, poll=1.0)
++        playing = lab.wait(lambda: all((room(s, rid) or {}).get("state") == "playing" for s in (s1, s2)), 30)
++        check("a race starts", synced and started and playing, f"synced {synced}, started {started}, playing {playing}")
++
++        def drive(s):                              # (as the browser: the car's state in the host's game time)
++            r0 = room(s, rid) or {}
++            seat, t0 = r0.get("me_seat") or 0, r0.get("t0") or 0
++            th, tw = s.get(f"/api/gc/clock?r={rid}")["t"], time.monotonic()
++            while not stop.is_set():
++                tg = th + (time.monotonic() - tw) - t0
++                a = 0.3 * tg + seat
++                st = dict(t=tg * 1000, x=1500 + 900 * np.cos(a), y=1200 + 700 * np.sin(a), h=a + np.pi / 2,
++                          vx=-270 * np.sin(a), vy=210 * np.cos(a), w=0.3, d=max(0.0, 250 * tg), fl=0, it=0)
++                try:
++                    ans = s.post("/api/gc/race", {"r": rid, "s": st, "ev": []})
++                    if ans.get("t") is not None:
++                        th, tw = ans["t"], time.monotonic()
++                except (OSError, ValueError, KeyError, TypeError):
++                    pass
++                time.sleep(1 / 30)
++        f0 = lab.faults()
++        for s in (s1, s2):
++            threading.Thread(target=drive, args=(s,), daemon=True).start()
++        lab.run(15.0)
++        lt = {i: ((s.radio() or {}).get("radio") or {}).get("late_tx") or {} for i, s in ((1, s1), (2, s2))}
++        st = {i: s.get(f"/api/gc/stats?r={rid}&w=10") for i, s in ((1, s1), (2, s2))}
++        rates = {i: [round(((v.get("win") or v).get("rate") or 0), 1) for v in (x.get("rx") or {}).values()] for i, x in st.items()}
++        check("car updates go straight into the engine", all(v.get("native", 0) > 20 for v in lt.values()),
++              f"{ {i: (v.get('native'), v.get('late')) for i, v in lt.items()} } (sent, missed)")
++        ages = {i: [round(((v.get("win") or v).get("age_med") or 0) * 1e3) for v in (x.get("rx") or {}).values()]
++                for i, x in st.items()}
++        heard = check("each station hears the other's car", all(r and r[0] > 3 * SPEED for r in rates.values()),
++                      f"updates/s (wall) {rates}, age (ms) {ages}")
++        if not heard:                              # (what each station's game mode was doing)
++            for i, s in ((1, s1), (2, s2)):
++                t = (s.radio() or {}).get("tdma") or {}
++                print(f"    station {i}: game {({k: t.get(k) for k in ('game_mode', 'game_code_on', 'game_qam', 'cycle_ms')})}"
++                      f" stats {st[i]}")
++        f1 = lab.faults()
++        under = {i: f1[i]["u"] - f0[i]["u"] for i in f1 if i in f0}
++        nat = {i: ((s.radio() or {}).get("radio") or {}).get("native_io") or {} for i, s in ((1, s1), (2, s2))}
++        diag = {i: {k: v.get(k) for k in ("lock_wait_max_us", "tx_queue_min", "tx_gap_max_us", "tx_underruns")}
++                for i, v in nat.items()}
++        # (the fake air is a process too, and on a PC with 2 cores it sometimes stalls long enough for one;
++        # a TX thread that can't keep up gives dozens)
++        check("no more than a stray underrun during the race (at most 1 per station in 15 s)",
++              all(v <= 1 for v in under.values()), f"{under}; {diag}")
++    finally:
++        stop.set()
++        lab.close()
++
++
++TESTS = {1: n1_build, 2: n2_shaping, 3: n3_timing, 4: n4_behind, 5: n5_rx_behind, 6: n6_stations}
++
++
++def main():
++    nums = [int(a) for a in sys.argv[1:] if a.isdigit() and int(a) in TESTS] or list(TESTS)
++    t0 = time.time()
++    for k in nums:
++        t1 = time.time()
++        try:
++            TESTS[k]()
++        except Exception as e:  # noqa: BLE001 - one broken test must not hide the others
++            import traceback
++            traceback.print_exc()
++            check(f"test {k} ran", False, repr(e))
++        print(f"    ({time.time() - t1:.0f} s)")
++    print(f"\n{sum(RESULTS)}/{len(RESULTS)} checks passed ({time.time() - t0:.0f} s)")
++    sys.exit(0 if all(RESULTS) else 1)
++
++
++if __name__ == "__main__":
++    main()
+diff --git a/wavelink/__main__.py b/wavelink/__main__.py
+index 55f2b9c..b7341bf 100644
+--- a/wavelink/__main__.py
++++ b/wavelink/__main__.py
+@@ -103,6 +103,26 @@ def add_phy_args(p):
+     t.add_argument("--low-latency", action="store_true",
+                    help="the TX lead the game was tested with (30 ms spare over a 40 ms floor): the default since "
+                         "8 Dec 2026, kept so older commands work")
++    t.add_argument("--realtime", action="store_true",
++                   help="real-time priority for GNU Radio's threads (Linux: SCHED_FIFO, which needs rtprio in "
++                        "/etc/security/limits.conf or sudo; macOS: not available) and a 1 ms Python thread "
++                        "switch, so the transmit chain and the last-moment car updates wait less for the CPU. "
++                        "(The native engine's two threads ask for it anyway: macOS always gives it, Linux where "
++                        "allowed)")
++    t.add_argument("--native-io", action="store_true",
++                   help="the native radio engine (C++, wavelink/native/engine.cpp) drives the ANTSDR through "
++                        "libiio instead of GNU Radio's Pluto blocks: small device buffers (TX 3 x 2 ms instead of "
++                        "5 x 16 ms) and car updates put straight into the next one. Build it once per PC with "
++                        "'python3 -m wavelink build-native'; without a compiler or libiio 0.x the station runs "
++                        "GNU Radio's blocks as before. Nothing on the radio changes")
++    t.add_argument("--native-tx-buffer", type=int, default=None, metavar="SAMPLES",
++                   help="native engine: samples per TX device buffer (default 8192: 2 ms at 4 MS/s)")
++    t.add_argument("--native-kbuf", type=int, default=None, metavar="N",
++                   help="native engine: TX device buffers queued (default 3). Raise it if the dashboard shows "
++                        "TX underruns")
++    t.add_argument("--native-ahead", type=float, default=None, metavar="MS",
++                   help="native engine: how far the flowgraph may run ahead of the device (default 30 ms; it "
++                        "grows by itself while the flowgraph loses bursts by falling behind)")
+     t.add_argument("--game-mode", default="on", choices=["on", "off"],
+                    help="TD-CDMA, while a Slot Rush race is on (the lead's setting): slots of a header + one "
+                         "car update and no 100 ms minimum cycle, so each car updates once per cycle (2 stations: "
+@@ -184,13 +204,52 @@ def open_grc(path: str, params: dict, recompile: bool = True):
+     return open_flowgraph(path, params, recompile=recompile)
+ 
+ 
++def enable_realtime() -> str:
++    """--realtime: threads made from now on (GNU Radio's, the radio's) get real-time priority where the OS
++    allows it; Python switches threads every 1 ms instead of 5 (a thread waiting for the GIL - the one
++    that builds car updates at the last moment - gets it sooner).  Returns a line for the console."""
++    sys.setswitchinterval(0.001)
++    try:
++        from gnuradio import gr
++    except ImportError:
++        gr = None
++    if gr is not None:
++        r = gr.enable_realtime_scheduling()
++        if r == gr.RT_OK:
++            return "real-time scheduling on (GNU Radio and radio threads), 1 ms thread switch"
++        why = {getattr(gr, "RT_NO_PRIVS", None): "no permission (Linux: add '<user> - rtprio 99' to "
++               "/etc/security/limits.conf and log in again, or run with sudo)",
++               getattr(gr, "RT_NOT_IMPLEMENTED", None): "not available on this OS"}.get(r, f"code {r}")
++        return f"real-time scheduling NOT on: {why}; 1 ms thread switch only"
++    if hasattr(os, "sched_setscheduler"):
++        try:
++            os.sched_setscheduler(0, os.SCHED_FIFO, os.sched_param(40))
++            return "real-time scheduling on (SCHED_FIFO), 1 ms thread switch"
++        except OSError as e:
++            return f"real-time scheduling NOT on: {e}; 1 ms thread switch only"
++    return "real-time scheduling not available on this OS; 1 ms thread switch only"
++
++
+ def cmd_run(a):
+     from .node import Node
+     from .web.server import serve
++    if getattr(a, "realtime", False):
++        print(enable_realtime())
+     if a.phy == "grc":
+         if not 1 <= a.id <= 4:
+             raise SystemExit("the GNU Radio PHY has code lanes for node ids 1-4 (see grc/cdma_phy.grc)")
+-        if a.uri.startswith("fake:"):              # fake ANTSDR: the flowgraph's radio blocks talk to `fake-air`
++        fake = a.uri.startswith("fake:")
++        native = False
++        if getattr(a, "native_io", False):         # the native engine stands in for the Pluto blocks
++            from . import native_io
++            try:
++                print(native_io.install(tx_n=a.native_tx_buffer, k_tx=a.native_kbuf, ahead_ms=a.native_ahead,
++                                        fake_slot=a.id if fake else None))
++                native = True
++            except Exception as e:
++                print(f"--native-io: the native radio engine can't run here ({e}); using GNU Radio's radio "
++                      f"blocks", file=sys.stderr)
++        if fake and not native:                    # fake ANTSDR: the flowgraph's radio blocks talk to `fake-air`
+             from . import fake_antsdr
+             fake_antsdr.install(default_slot=a.id)
+         codes = resolve_codes(a)
+@@ -221,6 +280,21 @@ def cmd_run(a):
+     _wait_forever(node)
+ 
+ 
++def cmd_build_native(a):
++    """Build the native radio engine for this PC (--native-io) and check that libiio loads."""
++    from . import native_io
++    try:
++        path = native_io.build(verbose=True)
++    except RuntimeError as e:
++        raise SystemExit(str(e))
++    print(f"built {path}")
++    try:
++        print(native_io.probe(fake=False))
++        print("ready: add --native-io to 'python3 -m wavelink run'")
++    except Exception as e:
++        print(f"built, but libiio 0.x doesn't load here ({e}): --native-io works with --uri fake: only")
++
++
+ def cmd_fake_air(a):
+     """The air between fake ANTSDRs (stations: run --uri fake:), see wavelink/fake_antsdr.py."""
+     from . import fake_antsdr
+@@ -533,6 +607,9 @@ def main(argv=None):
+     add_phy_args(x)
+     x.set_defaults(fn=cmd_rx)
+ 
++    bn = sub.add_parser("build-native", help="build the native radio engine (--native-io) for this PC")
++    bn.set_defaults(fn=cmd_build_native)
++
+     st = sub.add_parser("selftest", help="send 5 frames to yourself through GNU Radio")
+     add_phy_args(st)
+     st.set_defaults(fn=cmd_selftest, radio="loopback")
+diff --git a/wavelink/config.py b/wavelink/config.py
+index 6dd4e23..5e095d4 100644
+--- a/wavelink/config.py
++++ b/wavelink/config.py
+@@ -97,6 +97,9 @@ CODE_FAMILIES = ("walsh", "gold")
+ BROADCAST_ADDR = 0xFF
+ BROADCAST_CODE = 0          # code index used for broadcast / beacons
+ MAX_NODE_ID = 30            # node id N uses code index N (1..30)
++GAME_CODE = 5               # TD-CDMA game mode: car updates go on this code beside the slot header (codes are
++                            # numbered best first; no station of a network of up to 4 owns it, and the lead
++                            # doesn't use it while one with address 5 is in the plan)
+ 
+ 
+ def code_index_for(addr: int) -> int:
+diff --git a/wavelink/crypto.py b/wavelink/crypto.py
+index 020b9a6..7e3f443 100644
+--- a/wavelink/crypto.py
++++ b/wavelink/crypto.py
+@@ -6,6 +6,12 @@ are authenticated as associated data, so a ciphertext replayed to a different
+ station fails authentication.  With a key set, unencrypted envelopes are refused
+ (otherwise anyone without the key could still talk to the network).  Requires
+ the ``cryptography`` package.
++
++Game states (a car update 10-17 times a second, gone in a moment) use a shorter envelope, seal_short:
++a random 64-bit nonce (the GCM nonce is it + the sender's and receiver's address + 2 fixed bytes, so
++it can only repeat for the same sender: ~1 in 2^64 per pair of states) and the first 8 bytes of the
++16-byte tag (a forgery has to guess 64 bits).  17 bytes on air instead of 29: ~1.5 ms less per update
++at QPSK 1/2.
+ """
+ from __future__ import annotations
+ 
+@@ -17,7 +23,8 @@ try:
+ except Exception:            # pragma: no cover - optional dependency
+     AESGCM = None
+ 
+-PLAIN, SEALED = 0x01, 0x02
++PLAIN, SEALED, SEALED_SHORT = 0x01, 0x02, 0x03
++SHORT_NONCE, SHORT_TAG = 8, 8
+ 
+ 
+ class Crypto:
+@@ -30,6 +37,7 @@ class Crypto:
+             raise RuntimeError("encryption needs:  pip install cryptography")
+         key = hashlib.scrypt(passphrase.encode(), salt=b"WaveLink-chat", n=2 ** 14, r=8, p=1, dklen=32)
+         self.aead = AESGCM(key)
++        self._key = key
+         self.key_id = hashlib.sha256(key).hexdigest()[:8]     # shown in UI to compare keys
+ 
+     def seal(self, data: bytes, src: int, dst: int) -> bytes:
+@@ -38,6 +46,25 @@ class Crypto:
+         nonce = os.urandom(12)
+         return bytes([SEALED]) + nonce + self.aead.encrypt(nonce, data, bytes([src, dst]))
+ 
++    def seal_short(self, data: bytes, src: int, dst: int) -> bytes:
++        """The short envelope for game states (see the module docstring)."""
++        if not self.enabled:
++            return bytes([PLAIN]) + data
++        n8 = os.urandom(SHORT_NONCE)
++        ct = self.aead.encrypt(n8 + bytes([src & 0xFF, dst & 0xFF, 0xC4, 0x5A]), data, bytes([src, dst]))
++        return bytes([SEALED_SHORT]) + n8 + ct[:-16] + ct[-16:-16 + SHORT_TAG]
++
++    def _open_short(self, blob: bytes, src: int, dst: int) -> bytes:
++        from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
++        if len(blob) < 1 + SHORT_NONCE + SHORT_TAG:
++            raise ValueError("short envelope too short")
++        n8, ct, tag = blob[1:1 + SHORT_NONCE], blob[1 + SHORT_NONCE:-SHORT_TAG], blob[-SHORT_TAG:]
++        d = Cipher(algorithms.AES(self._key),
++                   modes.GCM(n8 + bytes([src & 0xFF, dst & 0xFF, 0xC4, 0x5A]), tag, min_tag_length=SHORT_TAG)
++                   ).decryptor()
++        d.authenticate_additional_data(bytes([src, dst]))
++        return d.update(ct) + d.finalize()
++
+     def open(self, blob: bytes, src: int, dst: int) -> tuple[bytes, bool]:
+         """Returns (plaintext, was_encrypted).  Raises ValueError on failure."""
+         if not blob:
+@@ -46,6 +73,15 @@ class Crypto:
+             if self.enabled:
+                 raise ValueError("unencrypted message refused (this station uses --key)")
+             return blob[1:], False
++        if blob[0] == SEALED_SHORT:
++            if not self.enabled:
++                raise ValueError("encrypted message but no key configured")
++            try:
++                return self._open_short(blob, src, dst), True
++            except ValueError:
++                raise
++            except Exception:
++                raise ValueError("decryption failed (wrong key?)")
+         if blob[0] == SEALED:
+             if not self.enabled:
+                 raise ValueError("encrypted message but no key configured")
+diff --git a/wavelink/games/hub.py b/wavelink/games/hub.py
+index 336713d..9472d5f 100644
+--- a/wavelink/games/hub.py
++++ b/wavelink/games/hub.py
+@@ -39,7 +39,12 @@ host copies the UNO table into every player's views, so when the host itself goe
+ next player in seat order takes over the room (and the race clock) and the game goes on.
+ 
+ Clocks.  Every other player measures its offset to the host with datagram pings and keeps
+-the sample with the shortest round trip.  Two clocks are synchronised by the same pings:
++the sample with the shortest round trip.  On TD-CDMA the pings and pongs are timed at the antennas:
++each is built just before its burst goes out and carries when that burst leaves the sender's antenna
++(the time the slot is built plus the way through the transmit chain), and the receiver takes when it
++reached its own (minus the time its receive chain took).  The waits for a slot and the radios' buffers,
++which differ between the two directions, then drop out, and the round trip is only the residue.  Two
++clocks are synchronised by the same pings:
+   * the game clock (time.monotonic): countdown, state and event timestamps, finish times;
+     the browser runs its physics in real time against it;
+   * the radio clock (radio.now()): the time slots.  On the ANTSDRs this is the same
+@@ -59,6 +64,7 @@ import threading
+ import time
+ 
+ from ..config import BROADCAST_ADDR, BROADCAST_CODE, MAX_NODE_ID
++from ..tdma import LateDgram
+ from .uno import Uno, UnoError, CARDS as UNO_CARDS
+ from . import race as R
+ from . import lyoko as L
+@@ -142,6 +148,8 @@ PING_FAST, PING_SLOW = 0.25, 2.0         # s between pings: until synchronised /
+ SYNC_SAMPLES = 3
+ 
+ LIVE_PERIOD = 5.0                        # s between host public 'live' announcements
++LIVE_PERIOD_RACE = 15.0                  # ... during a race: the car updates keep spectators' entries fresh,
++                                         # and in game mode each announcement makes the host's slot longer
+ LIVE_TTL = 10.0                          # s before a silent 'live' entry expires locally
+ SPEC_REQ_GAP = 1.5                       # s per (room, requester) rate limit on spectate_req
+ FORBIDDEN_PUB_KEYS = frozenset(
+@@ -214,8 +222,10 @@ class Clock:
+     def add(self, t1, r1, t2, r2, t3, r3, t4, r4):
+         rtt = (t4 - t1) - (t3 - t2)
+         rrtt = (r4 - r1) - (r3 - r2)
+-        if not (0 <= rtt < 5 and 0 <= rrtt < 5):
++        # (timed at the antennas the round trip is ~0 and may come out a little negative)
++        if not (-0.05 <= rtt < 5 and -0.05 <= rrtt < 5):
+             return
++        rtt, rrtt = abs(rtt), abs(rrtt)
+         self.samples.append((rtt, ((t2 - t1) + (t3 - t4)) / 2, rrtt, ((r2 - r1) + (r3 - r4)) / 2, t4))
+         self.n += 1
+ 
+@@ -262,6 +272,7 @@ class GameHub:
+         self.clocks: dict[int, Clock] = {}        # host addr -> Clock
+         self._inbox: queue.Queue = queue.Queue()
+         self._pings: dict[int, tuple] = {}        # ping id -> (host, t1)
++        self._timed_q = collections.deque()       # TD-CDMA: pings/pongs to build when their burst goes out
+         self._ping_id = random.randrange(1 << 16)
+         self.stats = collections.Counter()
+         self.listeners = []                        # test hooks: fn(event, data)
+@@ -792,12 +803,19 @@ class GameHub:
+         k = payload[0]
+         if k == D_PING and len(payload) >= PING.size:
+             t2, r2 = self.mono(), self.rnow()
++            ago = self._antenna_ago(frame)
+             _, pid, t1, r1 = PING.unpack_from(payload)
+             self.stats["pings_rx"] += 1
+             t2 += self.host_clk
+-            self._dgram(src, PONG.pack(D_PONG, pid, t1, r1, t2, r2, self.mono() + self.host_clk, self.rnow()))
++            if ago is not None:                    # (when it reached our antenna: see Clocks)
++                self._timed_q.append((src, D_PONG, (pid, t1, r1, t2 - ago, r2 - ago)))
++            else:
++                self._dgram(src, PONG.pack(D_PONG, pid, t1, r1, t2, r2, self.mono() + self.host_clk, self.rnow()))
+         elif k == D_PONG and len(payload) >= PONG.size:
+             t4, r4 = self.mono(), self.rnow()
++            ago = self._antenna_ago(frame)
++            if ago is not None:
++                t4, r4 = t4 - ago, r4 - ago
+             _, pid, t1, r1, t2, r2, t3, r3 = PONG.unpack_from(payload)
+             p = self._pings.pop(pid, None)
+             if p and p[0] == src:
+@@ -1652,11 +1670,46 @@ class GameHub:
+             if "finish" in self.rt[rid]:
+                 self._record_finish(rid, o["s"], o["ft"])
+ 
++    def _antenna_ago(self, frame) -> float | None:
++        """TD-CDMA: how long ago a received burst reached our antenna (our receive chain's part of its way),
++        or None (then a ping is timed as it is handled, as before)."""
++        if not self.tdcdma:
++            return None
++        return self._rx_delay(frame)
++
++    def _timed_dgrams(self) -> list:
++        """Pings and pongs as late datagrams: built when their burst goes out, with the time it leaves the
++        antenna (see Clocks)."""
++        out = []
++        for item in list(self._timed_q):
++            dst, kind, data = item
++
++            def build(ctx, item=item, dst=dst, kind=kind, data=data):
++                lead = self._lead_of(ctx) or 0.0
++                t, r = self.mono() + lead, self.rnow() + lead
++                if kind == D_PING:
++                    pkt = PING.pack(D_PING, data, t, r)
++                else:
++                    pid, t1, r1, t2, r2 = data
++                    pkt = PONG.pack(D_PONG, pid, t1, r1, t2, r2, t + self.host_clk, r)
++
++                def sent():
++                    try:
++                        self._timed_q.remove(item)
++                    except ValueError:
++                        pass
++                    self.stats["pings_tx" if kind == D_PING else "pongs_tx"] += 1
++                c = self.node.crypto
++                fn = getattr(c, "seal_short", c.seal)
++                return fn(pkt, self.addr, dst), sent
++            out.append((dst, LateDgram(build, len(self._seal_state(bytes(PONG.size))))))
++        return out
++
+     def _slot_datagrams(self):
+         """TD-CDMA slot source: the newest state (with its events) for each real-time game we play in,
+         asked for each time one of our slots is built (link-layer thread: no hub lock here).  The
+         events' repeat counts and the sequence number advance only if the packet goes out (commit)."""
+-        out = []
++        out = self._timed_dgrams() if self._timed_q else []
+         now = self.mono()
+         lead_s = self._slot_lead()
+         for rid, rt in list(self.rt.items()):
+@@ -1675,28 +1728,10 @@ class GameHub:
+                     st = rt["state"]
+                     if st is None or now - rt["state_at"] > 1.5:
+                         continue                             # browser not posting (tab closed?)
+-                    # newest events first (they have all their repeats left), at most SLOT_EVENTS: a
+-                    # game-mode slot fits one car update with that many
+-                    items = sorted(rt["events"], key=lambda it: -it[1])[:R.SLOT_EVENTS]
+-                    seq = (rt["seq"] + 1) & 0xFF
+-                    lat = None
+-                    if lead_s is not None and clock is not None and _is_num(st.get("t")):
+-                        lat = (max(0.0, clock * 1000.0 - st["t"]), lead_s * 1000.0)
+-                    pkt = R.pack_state(bytes.fromhex(rid), rt["seat"], seq, st, [it[0] for it in items], lat)
+-
+-                def commit(rt=rt, items=items, seq=seq, lat=lat):
+-                    with rt["plock"]:
+-                        for it in items:
+-                            it[1] -= 1
+-                        rt["events"] = collections.deque(it for it in rt["events"] if it[1] > 0)
+-                        rt["seq"] = seq
+-                    rt["tx"] = rt.get("tx", 0) + 1
+-                    rt["P"] = self.node.mac.tdma.cycle_s or rt.get("P")
+-                    self.stats["race_tx"] += 1
+-                    if lat is not None:
+-                        rt.setdefault("txlat", collections.deque(maxlen=2000)).append(
+-                            (self.mono(), lat[0] / 1e3, lat[1] / 1e3))
+-                out.append((BROADCAST_ADDR, self.node.crypto.seal(pkt, self.addr, BROADCAST_ADDR), commit))
++                # the car update is built from the newest state when the radio is about to send it
++                # (LateDgram: a radio that can't wait builds it now, with this slot's timing)
++                out.append((BROADCAST_ADDR, LateDgram(lambda ctx, rid=rid: self._race_build(rid, ctx),
++                                                      self._car_payload_len(), game=True)))
+                 continue
+ 
+             # Code Lyoko TD-CDMA slot builder (~34B player state + <= 1 Hz Co-op monster reconciliation)
+@@ -1742,6 +1777,75 @@ class GameHub:
+                 out.append((BROADCAST_ADDR, self.node.crypto.seal(mon_pkt, self.addr, BROADCAST_ADDR), commit_mon))
+         return out
+ 
++    def _race_build(self, rid: str, ctx: dict):
++        """Our car update for a burst about to be sent (ctx: its start sample k and the transmit sample count
++        tx_now, see tdma.LateDgram): the newest state with its events.  Returns (sealed payload, commit) or
++        None.  The events' repeat counts and the sequence number advance only if it goes out (commit).
++        Radio threads call this: no hub lock here."""
++        rt, room = self.rt.get(rid), self.rooms.get(rid)
++        if not rt or not room or rt.get("seat") is None or "plock" not in rt:
++            return None
++        now = self.mono()
++        if room["state"] != "playing" and not (room["state"] == "over" and rt.get("over_at")
++                                               and now - rt["over_at"] < 2.0):
++            return None
++        clock = (self.host_now(rid) - room["t0"]) if "t0" in room else None
++        lead_s = self._lead_of(ctx)
++        with rt["plock"]:
++            st = rt["state"]
++            if st is None or now - rt["state_at"] > 1.5:
++                return None
++            # newest events first (they have all their repeats left), at most SLOT_EVENTS: a game-mode
++            # slot fits one car update with that many
++            items = sorted(rt["events"], key=lambda it: -it[1])[:R.SLOT_EVENTS]
++            seq = (rt["seq"] + 1) & 0xFF
++            lat = None
++            if lead_s is not None and clock is not None and _is_num(st.get("t")):
++                lat = (max(0.0, clock * 1000.0 - st["t"]), lead_s * 1000.0)
++            pkt = R.pack_state(bytes.fromhex(rid), rt["seat"], seq, st, [it[0] for it in items], lat)
++
++        def commit():
++            with rt["plock"]:
++                for it in items:
++                    it[1] -= 1
++                rt["events"] = collections.deque(it for it in rt["events"] if it[1] > 0)
++                rt["seq"] = seq
++            rt["tx"] = rt.get("tx", 0) + 1
++            rt["P"] = self.node.mac.tdma.cycle_s or rt.get("P")
++            self.stats["race_tx"] += 1
++            if lat is not None:
++                rt.setdefault("txlat", collections.deque(maxlen=2000)).append(
++                    (self.mono(), lat[0] / 1e3, lat[1] / 1e3))
++        return self._seal_state(pkt), commit
++
++    def _seal_state(self, pkt: bytes) -> bytes:
++        """A game state's envelope: the short one (crypto.seal_short) where this build has it."""
++        c = self.node.crypto
++        fn = getattr(c, "seal_short", None)
++        return fn(pkt, self.addr, BROADCAST_ADDR) if fn is not None else c.seal(pkt, self.addr, BROADCAST_ADDR)
++
++    def _lead_of(self, ctx: dict | None) -> float | None:
++        """How long a burst starting at ctx['k'] takes from now (ctx['tx_now']) to leave the antenna: the
++        time until the transmit chain makes it, plus the chain's buffers."""
++        if not ctx:
++            return None
++        lead = (ctx["k"] - ctx["tx_now"]) / ctx["fs"]
++        tb = getattr(self.node.radio, "tx_buffered_s", None)
++        if tb is not None:
++            try:
++                lead += tb()
++            except Exception:
++                pass
++        return max(0.0, lead)
++
++    def _car_payload_len(self) -> int:
++        """Bytes of our longest car update, sealed (SLOT_EVENTS events and the latency trailer)."""
++        n = R.HEAD.size + R.SLOT_EVENTS * R.EVENT.size + R.LAT.size
++        key = (n, self.node.crypto.enabled)
++        if getattr(self, "_car_len_key", None) != key:
++            self._car_len_key, self._car_len_val = key, len(self._seal_state(bytes(n)))
++        return self._car_len_val
++
+     def _game_flags(self) -> int:
+         """For the game section of our TD-CDMA slot header (game mode): GAME_RACE (1) while we race, GAME_OTHER
+         (2) while we play a real-time game whose packets don't fit a game-mode slot (Code Lyoko), else 0."""
+@@ -1772,8 +1876,7 @@ class GameHub:
+         """The longest car update a game-mode slot must fit: SLOT_EVENTS events and the latency trailer,
+         sealed, behind the datagram's MAC header."""
+         from ..mac import HDR
+-        n = R.HEAD.size + R.SLOT_EVENTS * R.EVENT.size + R.LAT.size
+-        return HDR.size + len(self.node.crypto.seal(bytes(n), self.addr, BROADCAST_ADDR))
++        return HDR.size + self._car_payload_len()
+ 
+     def _slot_lead(self) -> float | None:
+         """For the slot being built: how long its first burst on the broadcast code takes to leave the
+@@ -2520,7 +2623,8 @@ class GameHub:
+                 r["r"]
+                 for r in self.rooms.values()
+                 if r["h"] == self.addr and r["state"] in ("playing", "over")
+-                and now - self.rt.get(r["r"], {}).get("last_live_tx", 0.0) >= LIVE_PERIOD
++                and now - self.rt.get(r["r"], {}).get("last_live_tx", 0.0)
++                >= (LIVE_PERIOD_RACE if r["g"] == "race" and r["state"] == "playing" else LIVE_PERIOD)
+             ]
+         for rid in due_hosts:
+             self._broadcast_live(rid, periodic=True)
+@@ -2901,8 +3005,13 @@ class GameHub:
+             if len(self._pings) > 64:
+                 for k in list(self._pings)[:-32]:
+                     del self._pings[k]
+-            self._dgram(h, PING.pack(D_PING, self._ping_id, t1, self.rnow()))
+-            self.stats["pings_tx"] += 1
++            if self.tdcdma:                        # (built when its burst goes out: timed at the antenna)
++                for it in [x for x in self._timed_q if x[0] == h and x[1] == D_PING]:
++                    self._timed_q.remove(it)       # (an older one not out yet: this one replaces it)
++                self._timed_q.append((h, D_PING, self._ping_id))
++            else:
++                self._dgram(h, PING.pack(D_PING, self._ping_id, t1, self.rnow()))
++                self.stats["pings_tx"] += 1
+             if c.synced and not room["sync"].get(self.addr):
+                 room["sync"][self.addr] = True
+                 self._send(h, dict(t="sync", r=room["r"], rtt=round(c.rtt or 0, 4)))
+diff --git a/wavelink/grc_phy.py b/wavelink/grc_phy.py
+index f2aa5fb..4a9bdd5 100644
+--- a/wavelink/grc_phy.py
++++ b/wavelink/grc_phy.py
+@@ -20,6 +20,7 @@ from __future__ import annotations
+ 
+ import collections
+ import contextlib
++import heapq
+ import importlib.util
+ import os
+ import shutil
+@@ -27,13 +28,15 @@ import subprocess
+ import sys
+ import threading
+ import time
++import zlib
+ from dataclasses import dataclass, field
+ 
+ import numpy as np
+ 
+ from .config import PhyConfig, BROADCAST_CODE, code_index_for
+ from . import ldpc
+-from .modem import (Modulator, Demodulator, BITS_PER_SYM, frame_symbols, split_mcs)
++from .modem import (Modulator, Demodulator, BITS_PER_SYM, SYMBOL_TABLE, frame_symbols, split_mcs)
++from .codes import spreading_codes
+ from .radio_base import TxMixer
+ 
+ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+@@ -142,6 +145,224 @@ class FramerCore:
+         return idx
+ 
+ 
++class LateTx:
++    """Bursts built at the last moment (a racing car's state, tdma.LateDgram): the link layer keeps room in
++    its slot, and this thread asks for the bytes just before the Burst Combiner gets to the burst's start
++    chip, encodes them in numpy exactly as the flowgraph does (CRC-32, LDPC Encoder, Framer, Chunks to
++    Symbols, Repeat x code: see tests/test_grc_cores.py) and puts the chips straight into the combiner.
++    The burst skips the flowgraph's encoder chain and the TX lead that covers its transit: its state is
++    that much younger when it goes on air.
++
++    When: as soon as the combiner is within one of its output chunks (it makes 8192 chips at a time) plus
++    `margin` of the start chip.  The margin follows what the last 5 s needed (this thread waking late,
++    building and encoding while the combiner moved on) plus SAFETY, never below FLOOR, and shrinks by DOWN
++    a second; a burst that missed its chip anyway is not sent (its events go out with the next one) and
++    adds BUMP.
++
++    With the native radio engine (--native-io) the burst skips the rest of the flowgraph too: its chips go
++    through the flowgraph's RRC interpolator and TX scale here, in numpy (the same filter, sample for
++    sample), and straight into the engine's next device buffer, so it is built about one device buffer
++    plus `margin` before it goes on air."""
++    START, FLOOR, CEIL, SAFETY, BUMP, DOWN, WINDOW = 0.02, 0.006, 0.06, 0.004, 0.01, 0.001, 5.0
++
++    def __init__(self, radio):
++        self.radio = radio
++        self.cv = threading.Condition()
++        self.jobs: list = []                   # heap: (start chip, seq, code, mod, gain_db, build)
++        self._seq = 0
++        self.margin = self.START
++        self._need = collections.deque()       # (when, margin this burst needed)
++        self._down_t = time.monotonic()
++        self.counters = collections.Counter()
++        self.ahead = collections.deque(maxlen=256)   # ms between the push and the burst's start chip
++        self.build_ms = collections.deque(maxlen=256)
++        self._thread = None
++        self._stop = False
++        self._enc = None
++        self._shape = None                     # (flowgraph, RRC taps, TX scale, sps) for the native engine
++        self.last_error = None
++
++    def add(self, chip: int, code: int, mod: str, gain_db: float, build):
++        with self.cv:
++            heapq.heappush(self.jobs, (int(chip), self._seq, int(code), mod, float(gain_db), build))
++            self._seq += 1
++            if self._thread is None or not self._thread.is_alive():
++                self._stop = False
++                self._thread = threading.Thread(target=self._run, name=f"late-tx{self.radio.addr}", daemon=True)
++                self._thread.start()
++            self.cv.notify()
++
++    def clear(self):
++        """A new flowgraph: the queued bursts' chips belong to the old one."""
++        with self.cv:
++            self.counters["dropped"] += len(self.jobs)
++            self.jobs = []
++
++    def stop(self):
++        with self.cv:
++            self._stop = True
++            self.jobs = []
++            self.cv.notify()
++
++    def encode(self, body: bytes, code: int, mod: str) -> np.ndarray:
++        """A MAC frame -> the chips the flowgraph's code lane would make of it."""
++        if self._enc is None:
++            cfg = self.radio.cfg
++            self._enc = (LdpcEncoderCore(cfg), FramerCore(cfg), spreading_codes(cfg))
++        enc, framer, codes = self._enc
++        frame = body + zlib.crc32(body).to_bytes(4, "little")      # (the flowgraph's CRC32 block)
++        bits, m, rate = enc.encode(frame, mod)
++        idx = framer.indices(bits, len(frame), code, m, rate)
++        return (SYMBOL_TABLE[idx][:, None] * codes[code][None, :]).ravel().astype(np.complex64)
++
++    def shaping(self, gain_db: float = 0.0) -> tuple:
++        """(RRC taps, sps, gain): how the flowgraph's transmit chain turns a burst's chips into samples - its
++        gain on the burst (combiner), RRC interpolator (Interpolating FIR Filter, sps, rrc_taps: the zero-
++        stuffed chips convolved with the taps, sample for sample the block's output) and TX scale (Multiply
++        Const).  Read from the running flowgraph's variables."""
++        fg = self.radio.fg
++        if self._shape is None or self._shape[0] is not fg:
++            tb = getattr(fg, "tb", None)
++            taps, scale = getattr(tb, "rrc_taps", None), getattr(tb, "tx_scale", None)
++            if taps is None or scale is None:
++                raise RuntimeError("the flowgraph has no rrc_taps / tx_scale variables to shape bursts with")
++            self._shape = (fg, np.asarray(taps, np.float32), float(scale), int(self.radio.cfg.sps))
++        _, taps, scale, sps = self._shape
++        return taps, sps, scale * 10 ** (min(0.0, float(gain_db)) / 20)
++
++    def shape(self, chips: np.ndarray, gain_db: float = 0.0) -> np.ndarray:
++        """Chips -> the transmit samples the flowgraph would make of them (numpy; the engine does the same
++        in C++, see wl_tx_late_chips)."""
++        taps, sps, g = self.shaping(gain_db)
++        u = np.zeros(len(chips) * sps, np.complex64)
++        u[::sps] = chips
++        return np.convolve(u, taps * np.float32(g)).astype(np.complex64, copy=False)
++
++    def _run(self):
++        while True:
++            with self.cv:
++                if self._stop:
++                    return
++                if not self.jobs:
++                    self.cv.wait(0.1)
++                    continue
++                chip = self.jobs[0][0]
++            try:
++                core = self.radio.reg["combiner"]
++                eng = self.radio.native
++            except Exception:
++                time.sleep(0.01)
++                continue
++            if eng is not None:                # native engine: samples, up to its next device buffer
++                rate = self.radio.cfg.samp_rate
++                ahead = chip * self.radio.cfg.sps - eng.tx_position()
++                thr = eng.tx_n + self.margin * rate
++            else:                              # combiner: chips, up to its next output chunk
++                rate = core.chip_rate
++                ahead = chip - core.mixer.sample_count
++                thr = core.max_read + self.margin * rate
++            if ahead > thr:
++                with self.cv:                  # (a new, earlier burst wakes us)
++                    self.cv.wait(min(0.02, max(0.0005, (ahead - thr) / rate)))
++                continue
++            with self.cv:
++                if not self.jobs or self.jobs[0][0] != chip:
++                    continue
++                job = heapq.heappop(self.jobs)
++            try:
++                if eng is not None:
++                    self._send_native(eng, job, thr)
++                else:
++                    self._send(core, job, thr)
++            except Exception as e:             # (never let the thread die)
++                self.counters["errors"] += 1
++                self.last_error = repr(e)
++
++    def _send(self, core, job, thr: float):
++        chip, _, code, mod, gain_db, build = job
++        rate = core.chip_rate
++        m = core.mixer
++        if chip <= m.sample_count:
++            self.counters["late"] += 1
++            self.margin = min(self.CEIL, self.margin + self.BUMP)
++            return
++        t0 = time.perf_counter()
++        r = build(m.sample_count * self.radio.cfg.sps + self.radio._b.tx_off)
++        if r is None:
++            self.counters["empty"] += 1
++            return
++        body, on_sent = r
++        chips = self.encode(body, code, mod)
++        left = chip - m.sample_count
++        ok = core.push_late(code, chips, gain_db, chip)
++        self.build_ms.append(round((time.perf_counter() - t0) * 1e3, 2))
++        if not ok:
++            self.counters["late"] += 1
++            self.margin = min(self.CEIL, self.margin + self.BUMP)
++            return
++        self._made_it(left, rate, thr, core.max_read, on_sent)
++
++    def _send_native(self, eng, job, thr: float):
++        """The burst as samples, straight into the native engine (see the class docstring)."""
++        chip, _, code, mod, gain_db, build = job
++        cfg = self.radio.cfg
++        rate, at = cfg.samp_rate, chip * cfg.sps
++        if at < eng.tx_position():
++            self.counters["late"] += 1
++            self.margin = min(self.CEIL, self.margin + self.BUMP)
++            return
++        t0 = time.perf_counter()
++        r = build(self.radio.tx_count())
++        if r is None:
++            self.counters["empty"] += 1
++            return
++        body, on_sent = r
++        chips = self.encode(body, code, mod)
++        taps, sps, g = self.shaping(gain_db)
++        left = at - eng.tx_position()
++        ok = eng.tx_late_chips(at, chips, taps, sps, g)      # (shaped in C++, without the GIL)
++        self.build_ms.append(round((time.perf_counter() - t0) * 1e3, 2))
++        if not ok:
++            self.counters["late"] += 1
++            self.margin = min(self.CEIL, self.margin + self.BUMP)
++            return
++        self.counters["native"] += 1
++        self._made_it(left, rate, thr, eng.tx_n, on_sent)
++
++    def _made_it(self, left: float, rate: float, thr: float, chunk: float, on_sent):
++        """A burst made it, `left` units (chips or samples, `rate` a second) before the point of no return."""
++        now = time.monotonic()
++        self.counters["sent"] += 1
++        self.ahead.append(round(left / rate * 1e3, 1))
++        if on_sent is not None:
++            on_sent()
++        # the margin this burst needed: what was used of the threshold, less the chunk it allows for
++        need = (thr - left - chunk) / rate + self.SAFETY
++        q = self._need
++        q.append((now, need))
++        while q and now - q[0][0] > self.WINDOW:
++            q.popleft()
++        want = min(self.CEIL, max(self.FLOOR, max(n for _, n in q)))
++        if want > self.margin:
++            self.margin = want
++        else:
++            self.margin = max(want, self.margin - self.DOWN * (now - self._down_t))
++        self._down_t = now
++
++    def status(self) -> dict:
++        a = sorted(self.ahead)
++        b = sorted(self.build_ms)
++        out = dict(self.counters)
++        out.update(margin_ms=round(self.margin * 1e3, 1), queued=len(self.jobs))
++        if a:
++            out.update(ahead_min_ms=a[0], ahead_med_ms=a[len(a) // 2])
++        if b:
++            out.update(build_med_ms=b[len(b) // 2], build_max_ms=b[-1])
++        if self.last_error:
++            out["last_error"] = self.last_error
++        return out
++
++
+ class TxLead:
+     """TD-CDMA transmit lead: how far ahead of the Burst Combiner's output a slot is handed to the flowgraph.
+ 
+@@ -233,6 +454,7 @@ class CombinerCore:
+         self.slack = collections.deque(maxlen=64)     # chips between arrival and start of timed bursts
+         self.arrivals = collections.deque(maxlen=1024)  # (start chip, code, chips made then): see TxLead
+         self.min_slack_s = None
++        self.max_read = 0                              # most chips made in one go (the block's output chunks)
+ 
+     def push(self, code: int, chips: np.ndarray, gain_db: float = 0.0, at: int | None = None):
+         """gain_db: the burst's power relative to full power (transmit power control; from the
+@@ -251,6 +473,22 @@ class CombinerCore:
+             self.timed += 1
+         self.bursts += 1
+ 
++    def push_late(self, code: int, chips: np.ndarray, gain_db: float, at: int) -> bool:
++        """A burst built at the last moment (LateTx): queued to start at chip `at` if the combiner hasn't made
++        that chip yet (checked and queued at once: read_into can't slip in between), else not sent - False.
++        Kept out of `late`, `slack` and `arrivals`: those steer the TX lead of the flowgraph's bursts."""
++        x = np.asarray(chips, dtype=np.complex64)
++        if gain_db:
++            x = x * np.float32(10 ** (min(0.0, float(gain_db)) / 20))
++        m = self.mixer
++        with m.lock:
++            if int(at) <= m.sample_count:
++                return False
++            m.timed.append([x, int(at)])
++        self.bursts += 1
++        self.timed += 1
++        return True
++
+     def lead_margin_s(self) -> float | None:
+         """Smallest recent time (s) between a timed burst reaching the combiner and its start chip
+         (negative: it came too late).  The link layer hands bursts over earlier when this gets small."""
+@@ -259,12 +497,18 @@ class CombinerCore:
+     def read_into(self, out: np.ndarray):
+         """Fill the block's output buffer; idle fast path writes zeros directly."""
+         m = self.mixer
+-        if m.idle():
++        n = len(out)
++        if n > self.max_read:
++            self.max_read = n
++        with m.lock:                                   # (push_late checks the count under the same lock)
++            idle = m.idle()
++            if idle:
++                m.sample_count += n
++        if idle:
+             out[:] = 0
+-            m.sample_count += len(out)
+-            self._account(len(out))
++            self._account(n)
+         else:
+-            out[:] = self.read(len(out))
++            out[:] = self.read(n)
+ 
+     def _account(self, n: int):
+         now = self.clock()
+@@ -505,10 +749,11 @@ RETRY_S = 3.0              # a radio that can't be reached yet: try again after
+ class _Bind:
+     """The interface blocks of the flowgraph in use, and where its sample counts begin in the station's own
+     sample counts, which carry on across a restarted flowgraph (whose counts start at 0 again)."""
+-    __slots__ = ("fg", "reg", "tx_off", "rx_off")
++    __slots__ = ("fg", "reg", "tx_off", "rx_off", "native")
+ 
+     def __init__(self, fg, reg, tx_off: int = 0, rx_off: int = 0):
+         self.fg, self.reg, self.tx_off, self.rx_off = fg, reg, int(tx_off), int(rx_off)
++        self.native = None                     # the native radio engine of this flowgraph (--native-io)
+ 
+ 
+ class GrcPhyRadio:
+@@ -543,6 +788,7 @@ class GrcPhyRadio:
+         self.lead = TxLead()
+         self._lead_checked = time.monotonic()
+         self._sent = collections.OrderedDict()     # (start chip, code) -> (combiner chips made then, bytes)
++        self._late = None                          # LateTx: bursts built at the last moment (send_late)
+         # fake ANTSDRs (--uri fake:): timers run on the air's sample clock, which may be slower than
+         # real time when the PC can't run all its stations at full speed (see fake_antsdr.py)
+         self._clock = time.monotonic
+@@ -583,14 +829,24 @@ class GrcPhyRadio:
+     def fg(self) -> GrcFlowgraph:
+         return self._b.fg
+ 
++    @property
++    def native(self):
++        """The native radio engine the flowgraph's radio blocks use (--native-io), or None (gr-iio)."""
++        return self._b.native
++
+     def _bind_blocks(self, b: _Bind):
+         """Hook the app into a flowgraph's interface blocks."""
++        nat = sys.modules.get("wavelink.native_io")
++        if nat is not None and nat.installed() and b.fg is not None and not self.simulated:
++            b.native = nat.engine_for(getattr(getattr(b.fg, "tb", None), "uri", None)) or nat.engine_for()
+         b.reg["mac_rx"].handler = self._rx_pdu
+         if self._fake is not None:
+             b.reg["combiner"].clock = self._fake.radio_time
+             b.reg["combiner"]._t0 = None
+         if self._detect_fn is not None:
+             self._apply_detect_filter(b)
++        if getattr(self, "_rx_extra", None):
++            self._apply_rx_codes(b)
+ 
+     # ---------------------------------------------------------------- link-layer API
+     def now(self) -> float:
+@@ -690,14 +946,26 @@ class GrcPhyRadio:
+         if self.simulated:
+             return 0.0
+         try:
+-            return self.reg["combiner"].ahead_chips() * self.cfg.sps / self.cfg.samp_rate
++            return self._tx_ahead() / self.cfg.samp_rate
+         except Exception:
+             return 0.0
+ 
++    def _tx_ahead(self) -> float:
++        """Transmit samples the combiner has made that are not on the antenna yet.  Native engine: the
++        engine knows where the DAC is; gr-iio: the combiner's lead over the sample clock."""
++        b = self._b
++        core = b.reg["combiner"]
++        if b.native is not None:
++            return max(0.0, float(core.mixer.sample_count * self.cfg.sps - b.native.tx_played()))
++        return core.ahead_chips() * self.cfg.sps
++
+     def rx_queued_s(self) -> float:
+         """Receive samples waiting for the despreader, in seconds (latency measurements)."""
+         try:
+-            return self.reg["despreader"].q_samples / self.cfg.samp_rate
++            n = self.reg["despreader"].q_samples
++            if self._b.native is not None:
++                n += self._b.native.rx_waiting()
++            return n / self.cfg.samp_rate
+         except Exception:
+             return 0.0
+ 
+@@ -714,8 +982,12 @@ class GrcPhyRadio:
+         caught up, and the guess came out seconds off - newcomers then never heard their probes.)"""
+         if self.simulated:
+             return int(self.cfg.rrc_span * self.cfg.sps)
+-        ahead = self.reg["combiner"].ahead_chips() * self.cfg.sps
+-        return int(self.rx_count() - self.tx_count() + ahead + self.reg["despreader"].q_samples + 16384)
++        ahead = self._tx_ahead()
++        waiting = self.reg["despreader"].q_samples
++        if self._b.native is not None:                 # (its receive ring, and half a small device buffer)
++            return int(self.rx_count() - self.tx_count() + ahead + waiting + self._b.native.rx_waiting()
++                       + self._b.native.rx_n // 2)
++        return int(self.rx_count() - self.tx_count() + ahead + waiting + 16384)
+ 
+     def _burst_chips(self, n_bytes: int, mod: str) -> int:
+         nsym = frame_symbols(self.cfg, n_bytes + PHY_CRC_LEN, mod)
+@@ -746,6 +1018,25 @@ class GrcPhyRadio:
+     def late_bursts(self) -> int:
+         return self._late_base + self._b.reg["combiner"].mixer.late
+ 
++    def set_extra_rx_codes(self, codes):
++        """Search these codes too, besides ours and the broadcast code (game mode: GAME_CODE)."""
++        self._rx_extra = [int(c) for c in codes]
++        self._apply_rx_codes(self._b)
++
++    def _apply_rx_codes(self, b):
++        base = [code_index_for(self.addr), BROADCAST_CODE]
++        b.reg["despreader"].demod.set_codes(base + [c for c in getattr(self, "_rx_extra", ()) if c not in base])
++
++    def send_late(self, code_idx: int, mod: str, start: int, gain_db: float, build):
++        """A burst to start at transmit sample `start` whose bytes are made at the last moment (LateTx):
++        build(tx_now) returns (MAC frame, on_sent) or None.  Nothing is returned: the burst may still miss
++        its chip (LateTx counts it), and on_sent tells when it made it."""
++        b = self._b
++        chip = (int(start) - b.tx_off) // self.cfg.sps
++        if self._late is None:
++            self._late = LateTx(self)
++        self._late.add(chip, int(code_idx), mod, float(gain_db), build)
++
+     def blank_rx(self, start: int, end: int):
+         b = self._b
+         b.reg["despreader"].demod.blank(int(start) - b.rx_off, int(end) - b.rx_off)
+@@ -777,7 +1068,19 @@ class GrcPhyRadio:
+         the despreader drops when the PC falls behind don't count: it skips them and keeps its sample count
+         right, so the offset stays.  Counting them made a slow PC recalibrate, search everywhere, fall further
+         behind and drop more.)"""
+-        return self._under_base + self._swaps + self._b.reg["combiner"].underruns
++        return self._under_base + self._swaps + self._slips(self._b)
++
++    @staticmethod
++    def _slips(b: _Bind) -> int:
++        """Timing slips of one flowgraph's radio.  Native engine: the device's own (the DAC ran dry, the
++        ADC lost samples); a flowgraph falling behind the engine loses samples but no timing.  gr-iio: the
++        combiner falling behind the sample clock (its buffers ran dry)."""
++        if b.native is not None:
++            try:
++                return b.native.slips()
++            except Exception:
++                return 0
++        return b.reg["combiner"].underruns
+ 
+     def tx_backlog(self, code_idx: int) -> float:
+         return max(0.0, self.busy_until[code_idx] - self.now())
+@@ -823,6 +1126,8 @@ class GrcPhyRadio:
+ 
+     def stop(self):
+         self._watching = False
++        if self._late is not None:
++            self._late.stop()
+         self.fg.stop()
+ 
+     # ---------------------------------------------------------------- radio watchdog
+@@ -909,7 +1214,7 @@ class GrcPhyRadio:
+                                   daemon=True)
+             th.start()
+             th.join(8.0)                       # (its radio blocks let go of the radio first, if they will)
+-        self._under_base += old.reg["combiner"].underruns
++        self._under_base += self._slips(old)
+         self._late_base += old.reg["combiner"].mixer.late
+         self._frames_base += old.reg["despreader"].counters["frames"]
+         # (a flowgraph started again that never streamed: the attempts carry on from there)
+@@ -930,6 +1235,8 @@ class GrcPhyRadio:
+                     self._swaps += 1
+                     self.lead.new_flowgraph()
+                     self._sent.clear()
++                    if self._late is not None:
++                        self._late.clear()
+                     self.busy_until.clear()
+                     self._bind_blocks(b)
+                 fg.start()
+@@ -967,7 +1274,7 @@ class GrcPhyRadio:
+         out = dict(d.demod.stats)
+         out.update(d.counters)
+         out.update(self.counters)
+-        out["tx_underruns"] = self._under_base + c.underruns
++        out["tx_underruns"] = self._under_base + self._slips(b)
+         out["tx_active_codes"] = c.mixer.active_codes()
+         out["tx_late"] = self.late_bursts()
+         out["tx_timed"] = c.timed
+@@ -984,6 +1291,13 @@ class GrcPhyRadio:
+                 out[key] = round(t * 1e3, 1)
+         out["tx_buffered_ms"] = round(self.tx_buffered_s() * 1e3, 1)
+         out["rx_queued_ms"] = round(self.rx_queued_s() * 1e3, 1)
++        if self._late is not None:
++            out["late_tx"] = self._late.status()
++        if b.native is not None:
++            try:
++                out["native_io"] = b.native.stats()
++            except Exception as e:
++                out["native_io"] = dict(error=repr(e))
+         if m is not None:
+             out["tx_margin_ms"] = round(m * 1e3, 1)
+         dec = b.reg.get("ldpc_decoder")
+diff --git a/wavelink/modem.py b/wavelink/modem.py
+index 0eecdb2..71a2721 100644
+--- a/wavelink/modem.py
++++ b/wavelink/modem.py
+@@ -380,7 +380,8 @@ class Demodulator:
+     def set_codes(self, code_indices: list[int]):
+         old = {s.code_idx: s for s in self.states}
+         start = self.buf_start + self.buf.size
+-        self.states = [old.get(c) or _CodeState(c, search_pos=start) for c in code_indices]
++        # (a new code's state starts here: its exclusion too - sample indices may be negative)
++        self.states = [old.get(c) or _CodeState(c, search_pos=start, excl_until=start) for c in code_indices]
+ 
+     def set_start_index(self, index: int):
+         """Number the samples from `index` on (before any have been processed): a receiver's sample
+diff --git a/wavelink/native/engine.cpp b/wavelink/native/engine.cpp
+new file mode 100644
+index 0000000..ae4e3f9
+--- /dev/null
++++ b/wavelink/native/engine.cpp
+@@ -0,0 +1,976 @@
++// WaveLink native radio engine: the ANTSDR's sample streams in C++, for the TD-CDMA game latency.
++//
++// The GNU Radio flowgraph still encodes and decodes; its two radio blocks are replaced by stand-ins
++// (wavelink/native_io.py) that hand their samples to this engine through a C ABI (ctypes):
++//
++//   flowgraph TX output --wl_tx_write--> bulk ring --+
++//                                                    +--> TX thread: one device buffer at a time --> libiio push
++//   late bursts (a car update built at the last      |    (sum of the bulk samples and the late bursts that fall
++//   moment, already filtered) --wl_tx_late---------->+     into it), real-time priority where the OS allows it
++//
++//   libiio refill --> RX thread --> RX ring (~1 s) --wl_rx_read--> flowgraph RX input
++//
++// Why: with GNU Radio's Pluto blocks a burst waits behind libiio's 4 kernel buffers + 1 of the transmit buffer
++// size (65536 samples: ~82 ms at 4 MS/s), because the flowgraph's Python blocks can stall for tens of ms and the
++// queue must cover that.  Here the device queue can be small (a few ms), because the thread that feeds it never
++// waits for Python: when the flowgraph is late the engine sends zeros in its place and keeps every sample on its
++// own index (the TX -> RX timing stays put), and the bursts that matter most skip the flowgraph altogether.
++// The receive side never blocks on Python either: a slow flowgraph lags in the RX ring instead of losing
++// buffers on the device (RX overflows); if it ever falls a whole ring behind, it gets zeros in place of the
++// lost samples, so its sample count (the TD-CDMA timing) stays right.
++//
++// The flowgraph may run up to `bulk target` samples ahead of the device.  The engine watches how much of
++// that lead the flowgraph's stalls eat (its Python blocks wait for the GIL) and keeps the target at the most
++// eaten in the last 10 s plus 10 ms spare: up at once, down 2 ms a second; a burst lost anyway (the
++// flowgraph fell further behind) adds 10 ms.  Between the configured floor and 120 ms.  Timing slips (the DAC running dry, the ADC losing samples: the device's status
++// register, or the fake air's counters) are counted: the TD-CDMA layer measures its TX -> RX offset again.
++//
++// Backends: "ip:..." / "usb:..." (libiio 0.x, loaded at run time, with libad9361 for the 'Auto' filter, as
++// gr-iio does), and "fakeshm:<path>" (a slot of the fake ANTSDR air, wavelink/fake_antsdr.py, for tests).
++// Build: python3 -m wavelink build-native   (c++ -O2 -std=c++17 -shared -fPIC -pthread)
++
++#include <atomic>
++#include <chrono>
++#include <cmath>
++#include <condition_variable>
++#include <cstdint>
++#include <cstdio>
++#include <cstring>
++#include <mutex>
++#include <string>
++#include <thread>
++#include <vector>
++
++#include <dlfcn.h>
++#include <errno.h>
++#include <fcntl.h>
++#include <pthread.h>
++#include <sched.h>
++#include <sys/mman.h>
++#include <sys/stat.h>
++#include <time.h>
++#include <unistd.h>
++
++#ifdef __APPLE__
++#include <mach/mach.h>
++#include <mach/mach_time.h>
++#include <mach/thread_policy.h>
++#endif
++
++#define WL_API extern "C" __attribute__((visibility("default")))
++
++namespace {
++
++int64_t mono_ns() {
++    struct timespec ts;
++    clock_gettime(CLOCK_MONOTONIC, &ts);
++    return int64_t(ts.tv_sec) * 1000000000LL + ts.tv_nsec;
++}
++
++void sleep_s(double s) {
++    if (s <= 0) return;
++    std::this_thread::sleep_for(std::chrono::duration<double>(s));
++}
++
++// ------------------------------------------------------------------ libiio 0.x (dlopen: no headers needed)
++struct iio_context;
++struct iio_device;
++struct iio_channel;
++struct iio_buffer;
++
++struct Iio {
++    void* lib = nullptr;
++    void* ad = nullptr;
++    iio_context* (*create_context_from_uri)(const char*) = nullptr;
++    void (*context_destroy)(iio_context*) = nullptr;
++    int (*context_set_timeout)(iio_context*, unsigned int) = nullptr;
++    iio_device* (*context_find_device)(const iio_context*, const char*) = nullptr;
++    iio_channel* (*device_find_channel)(const iio_device*, const char*, bool) = nullptr;
++    void (*channel_enable)(iio_channel*) = nullptr;
++    int (*channel_attr_write_longlong)(const iio_channel*, const char*, long long) = nullptr;
++    int (*channel_attr_write_bool)(const iio_channel*, const char*, bool) = nullptr;
++    ssize_t (*channel_attr_write)(const iio_channel*, const char*, const char*) = nullptr;
++    ssize_t (*channel_attr_read)(const iio_channel*, const char*, char*, size_t) = nullptr;
++    int (*device_set_kernel_buffers_count)(const iio_device*, unsigned int) = nullptr;
++    iio_buffer* (*device_create_buffer)(const iio_device*, size_t, bool) = nullptr;
++    void (*buffer_destroy)(iio_buffer*) = nullptr;
++    ssize_t (*buffer_push)(iio_buffer*) = nullptr;
++    ssize_t (*buffer_refill)(iio_buffer*) = nullptr;
++    void* (*buffer_start)(const iio_buffer*) = nullptr;
++    void* (*buffer_end)(const iio_buffer*) = nullptr;
++    ptrdiff_t (*buffer_step)(const iio_buffer*) = nullptr;
++    void* (*buffer_first)(const iio_buffer*, const iio_channel*) = nullptr;
++    void (*strerror)(int, char*, size_t) = nullptr;
++    int (*reg_read)(iio_device*, uint32_t, uint32_t*) = nullptr;
++    int (*reg_write)(iio_device*, uint32_t, uint32_t) = nullptr;
++    int (*set_bb_rate)(iio_device*, unsigned long) = nullptr;     // libad9361
++};
++
++template <typename F>
++bool sym(void* lib, const char* name, F& out) {
++    out = reinterpret_cast<F>(dlsym(lib, name));
++    return out != nullptr;
++}
++
++std::string load_iio(Iio& io, const char* libiio, const char* libad) {
++    io.lib = dlopen(libiio, RTLD_NOW | RTLD_GLOBAL);
++    if (!io.lib) return std::string("cannot load libiio (") + libiio + "): " + dlerror();
++    bool ok = sym(io.lib, "iio_create_context_from_uri", io.create_context_from_uri) &&
++              sym(io.lib, "iio_context_destroy", io.context_destroy) &&
++              sym(io.lib, "iio_context_set_timeout", io.context_set_timeout) &&
++              sym(io.lib, "iio_context_find_device", io.context_find_device) &&
++              sym(io.lib, "iio_device_find_channel", io.device_find_channel) &&
++              sym(io.lib, "iio_channel_enable", io.channel_enable) &&
++              sym(io.lib, "iio_channel_attr_write_longlong", io.channel_attr_write_longlong) &&
++              sym(io.lib, "iio_channel_attr_write_bool", io.channel_attr_write_bool) &&
++              sym(io.lib, "iio_channel_attr_write", io.channel_attr_write) &&
++              sym(io.lib, "iio_channel_attr_read", io.channel_attr_read) &&
++              sym(io.lib, "iio_device_set_kernel_buffers_count", io.device_set_kernel_buffers_count) &&
++              sym(io.lib, "iio_device_create_buffer", io.device_create_buffer) &&
++              sym(io.lib, "iio_buffer_destroy", io.buffer_destroy) &&
++              sym(io.lib, "iio_buffer_push", io.buffer_push) &&
++              sym(io.lib, "iio_buffer_refill", io.buffer_refill) &&
++              sym(io.lib, "iio_buffer_start", io.buffer_start) &&
++              sym(io.lib, "iio_buffer_end", io.buffer_end) &&
++              sym(io.lib, "iio_buffer_step", io.buffer_step) &&
++              sym(io.lib, "iio_buffer_first", io.buffer_first) &&
++              sym(io.lib, "iio_strerror", io.strerror);
++    if (!ok) return "libiio has no libiio 0.x API (the engine needs libiio 0.x, as gr-iio)";
++    sym(io.lib, "iio_device_reg_read", io.reg_read);
++    sym(io.lib, "iio_device_reg_write", io.reg_write);
++    if (libad && *libad) {
++        io.ad = dlopen(libad, RTLD_NOW | RTLD_GLOBAL);
++        if (io.ad) sym(io.ad, "ad9361_set_bb_rate", io.set_bb_rate);
++    }
++    return "";
++}
++
++// ------------------------------------------------------------------ fake air slot (wavelink/fake_antsdr.py)
++enum {
++    H_MAGIC, H_VER, H_RING, H_TXW, H_TXR, H_RXW, H_RXR, H_GEN, H_ACK, H_BEAT, H_AIRBEAT, H_TXATT,
++    H_RXGAIN, H_FREQ, H_RATE, H_TXB, H_RXB, H_RXON, H_UNDER, H_UNDER_S, H_OVER, H_OVER_S, H_PID,
++    H_AIRCLK, H_CLIP_TX, H_AIRWALL, H_SPEED, H_BLOCK, H_UNPLUG
++};
++const int SHM_HDR = 64;
++
++inline int64_t ld(int64_t* p) { return __atomic_load_n(p, __ATOMIC_ACQUIRE); }
++inline void st(int64_t* p, int64_t v) { __atomic_store_n(p, v, __ATOMIC_RELEASE); }
++
++// rings of R complex samples (interleaved float I/Q), indexed by absolute sample number: block copies
++inline void ring_get(const float* ring, int64_t R, int64_t idx, int64_t n, float* dst) {
++    if (n <= 0) return;
++    int64_t i = idx % R, k = std::min<int64_t>(n, R - i);
++    std::memcpy(dst, ring + 2 * i, size_t(k) * 8);
++    if (k < n) std::memcpy(dst + 2 * k, ring, size_t(n - k) * 8);
++}
++inline void ring_put(float* ring, int64_t R, int64_t idx, int64_t n, const float* src) {
++    if (n <= 0) return;
++    int64_t i = idx % R, k = std::min<int64_t>(n, R - i);
++    std::memcpy(ring + 2 * i, src, size_t(k) * 8);
++    if (k < n) std::memcpy(ring, src + 2 * k, size_t(n - k) * 8);
++}
++
++void name_thread(const char* name) {
++#ifdef __APPLE__
++    pthread_setname_np(name);
++#else
++    pthread_setname_np(pthread_self(), name);
++#endif
++}
++
++// ------------------------------------------------------------------ the engine
++enum Stat {
++    S_TX_BUFFERS, S_RX_BUFFERS, S_TX_GAP_SAMPLES, S_TX_GAPS, S_BULK_DROPPED, S_LATE_QUEUED, S_LATE_MISSED,
++    S_LATE_MIXED, S_RX_OVERFLOWS, S_RX_LOST_SAMPLES, S_TX_ERRORS, S_RX_ERRORS, S_TX_CLIPPED, S_RT_TX, S_RT_RX,
++    S_TX_PUSH_MAX_US, S_RX_REFILL_MAX_US, S_BULK_LOST, S_TX_UNDERRUNS, S_RX_DEV_OVERFLOWS, S_BULK_TARGET,
++    S_TX_PLAYED, S_REG_OK, S_LOCK_WAIT_MAX_US, S_TX_QUEUE_MIN, S_TX_GAP_MAX_US, S_N
++};
++
++struct Late {
++    int64_t at;
++    std::vector<float> iq;                     // interleaved I/Q
++};
++
++struct Engine {
++    // configuration
++    std::string uri;
++    double fs = 4e6;
++    int txN = 8192, rxN = 8192, kTx = 2, kRx = 4, prio = 0;
++    std::atomic<int64_t> bulk_target{0};       // samples the flowgraph may run ahead (see the top)
++    int64_t bulk_floor = 0, bulk_max = 0;
++    std::atomic<int64_t> last_loss_ns{0};
++    int64_t used_max[10] = {0};                // most of the lead the flowgraph's stalls ate, per second
++    int64_t used_sec = 0;
++    std::atomic<int64_t> first_write_ns{0};    // the flowgraph's first samples (its start-up doesn't count)
++    bool shm = false;
++    std::string err;
++    // libiio
++    Iio io;
++    iio_context* ctx = nullptr;                // settings and the TX stream
++    iio_context* ctx_rx = nullptr;             // the RX stream: its own connection, as gr-iio's Source has
++    iio_device *phy = nullptr, *txd = nullptr, *rxd = nullptr;
++    iio_device* rxd_cfg = nullptr;             // the RX core on the settings connection (decimation)
++    iio_channel *ti = nullptr, *tq = nullptr, *ri = nullptr, *rq = nullptr;
++    iio_buffer *txb = nullptr, *rxb = nullptr;
++    // fake air slot
++    int64_t* hdr = nullptr;
++    float* shm_tx = nullptr;
++    float* shm_rx = nullptr;
++    int64_t shm_ring = 0;
++    size_t shm_size = 0;
++    void* shm_base = nullptr;
++    // bulk TX ring (samples from the flowgraph, each on its absolute index)
++    std::vector<float> bulk;
++    int64_t BR = 0;
++    std::atomic<int64_t> bulk_w{0};            // next index the flowgraph writes
++    std::atomic<int64_t> fill_end{0};          // samples before this are (being) assembled into device buffers
++    std::mutex bulk_mu;
++    std::condition_variable bulk_cv;
++    // late bursts
++    std::mutex late_mu;
++    std::vector<Late> late;
++    // RX ring
++    std::vector<float> rxr;
++    int64_t RR = 0;
++    std::atomic<int64_t> rx_w{0};
++    int64_t rx_r = 0;
++    int64_t rx_zero = 0;                       // zeros the reader gets in place of samples lost (ring overflow)
++    // the DAC's play position (libiio: estimated from the pushes; fake air: its read index)
++    std::atomic<int64_t> pushed{0};
++    std::atomic<int64_t> last_push_ns{0};
++    std::mutex rx_mu;
++    std::condition_variable rx_cv;
++    // threads
++    std::thread txt, rxt;
++    std::atomic<bool> run{false};
++    std::atomic<int64_t> stats[S_N];
++
++    Engine() {
++        for (auto& s : stats) s.store(0);
++    }
++};
++
++void set_err(Engine* e, const std::string& m) {
++    e->err = m;
++}
++
++std::string iio_err(Engine* e, int code) {
++    char buf[256] = {0};
++    if (e->io.strerror) e->io.strerror(code < 0 ? -code : code, buf, sizeof buf);
++    return buf;
++}
++
++bool rt_thread(int prio, double period_s) {
++    (void)period_s;
++    if (prio <= 0) return false;
++#ifdef __APPLE__
++    // Mach time-constraint policy (what audio threads use): this thread needs ~1/4 of every period
++    mach_timebase_info_data_t tb;
++    mach_timebase_info(&tb);
++    double ns2abs = double(tb.denom) / double(tb.numer);
++    thread_time_constraint_policy_data_t pol;
++    pol.period = uint32_t(period_s * 1e9 * ns2abs);
++    pol.computation = uint32_t(period_s * 0.25e9 * ns2abs);
++    pol.constraint = uint32_t(period_s * 0.9e9 * ns2abs);
++    pol.preemptible = 1;
++    return thread_policy_set(mach_thread_self(), THREAD_TIME_CONSTRAINT_POLICY, (thread_policy_t)&pol,
++                             THREAD_TIME_CONSTRAINT_POLICY_COUNT) == KERN_SUCCESS;
++#else
++    struct sched_param sp;
++    sp.sched_priority = prio;
++    return pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp) == 0;
++#endif
++}
++
++// ---- device buffers ----------------------------------------------------------------------------
++// TX: assemble [S, S+N) from the bulk ring and the late bursts, interleaved float I/Q in `out`
++void assemble(Engine* e, int64_t S, int N, float* out) {
++    int64_t w = e->bulk_w.load(std::memory_order_acquire);
++    int64_t lo = std::max<int64_t>(S, w - e->BR + e->txN);   // (older than the ring holds: gone)
++    int64_t hi = std::min<int64_t>(S + N, w);
++    if (lo > S) std::memset(out, 0, size_t(2 * (std::min<int64_t>(lo, S + N) - S)) * sizeof(float));
++    if (hi > lo) ring_get(e->bulk.data(), e->BR, lo, hi - lo, out + 2 * (lo - S));
++    if (hi < S + N) {
++        int64_t from = std::max<int64_t>(hi, S);
++        std::memset(out + 2 * (from - S), 0, size_t(2 * (S + N - from)) * sizeof(float));
++        if (S + N - from > 0) {
++            e->stats[S_TX_GAP_SAMPLES] += S + N - from;
++            e->stats[S_TX_GAPS] += 1;
++        }
++    }
++    // late bursts: fill_end moves under the same lock as wl_tx_late checks it
++    int64_t tl = mono_ns();
++    std::lock_guard<std::mutex> g(e->late_mu);
++    int64_t wait_us = (mono_ns() - tl) / 1000;
++    if (wait_us > e->stats[S_LOCK_WAIT_MAX_US]) e->stats[S_LOCK_WAIT_MAX_US] = wait_us;
++    e->fill_end.store(S + N, std::memory_order_release);
++    std::vector<Late> keep;
++    for (auto& b : e->late) {
++        int64_t n = int64_t(b.iq.size() / 2);
++        int64_t a = std::max(b.at, S), z = std::min(b.at + n, S + N);
++        for (int64_t i = a; i < z; ++i) {
++            out[2 * (i - S)] += b.iq[2 * (i - b.at)];
++            out[2 * (i - S) + 1] += b.iq[2 * (i - b.at) + 1];
++        }
++        if (b.at >= S && b.at < S + N) e->stats[S_LATE_MIXED] += 1;
++        if (b.at + n > S + N) keep.push_back(std::move(b));
++    }
++    e->late.swap(keep);
++}
++
++// The DMA status register (ADI AXI cores, through libiio's debug register access, as gr-iio checks it):
++// TX core bit 0 = the DAC ran dry (underflow), RX core bit 2 = the ADC overflowed.  Write 1 to clear.
++// Returns 1 if the bit was set (and clears it), 0 if not, -1 if the register can't be read.
++int status_bit(Engine* e, iio_device* d, uint32_t bit) {
++    if (!e->io.reg_read || !e->io.reg_write || !d) return -1;
++    uint32_t v = 0;
++    if (e->io.reg_read(d, 0x80000088, &v) < 0) return -1;
++    if (!(v & bit)) return 0;
++    e->io.reg_write(d, 0x80000088, v);
++    return 1;
++}
++
++// Follows the flowgraph's lag (see the top).  slack: how far ahead of the buffer just assembled the
++// flowgraph's samples reached (negative: it was behind).
++void bulk_follow(Engine* e, int64_t now, int64_t slack, int64_t& last) {
++    int64_t f = e->first_write_ns.load();
++    if (!f || now - f < 2000000000LL) return;
++    int64_t target = e->bulk_target.load();
++    int64_t used = target + e->txN - slack;    // (the writer keeps target + one buffer when it can)
++    int64_t sec = now / 1000000000LL;
++    if (sec != e->used_sec) {
++        for (int64_t k = e->used_sec + 1; k <= sec && k <= e->used_sec + 10; ++k) e->used_max[k % 10] = 0;
++        e->used_sec = sec;
++    }
++    int64_t& m = e->used_max[sec % 10];
++    if (used > m) m = used;
++    int64_t worst = 0;
++    for (int64_t v : e->used_max) worst = std::max(worst, v);
++    int64_t want = std::min(e->bulk_max, std::max(e->bulk_floor, worst + int64_t(0.01 * e->fs)));
++    if (want > target) {
++        e->bulk_target.store(want);
++    } else if (now - last >= 100000000) {      // down 2 ms a second, in steps
++        double dt = std::min(1.0, (now - last) * 1e-9);
++        last = now;
++        if (now - e->last_loss_ns.load() > 5000000000LL && target > want)
++            e->bulk_target.store(std::max(want, target - int64_t(0.002 * dt * e->fs)));
++        return;
++    }
++    if (now - last >= 100000000) last = now;
++}
++
++void tx_loop(Engine* e) {
++    name_thread("wavelink-tx");
++    e->stats[S_RT_TX] = rt_thread(e->prio, e->txN / e->fs) ? 1 : 0;
++    const int N = e->txN;
++    std::vector<float> tmp(2 * N);
++    int64_t S = 0;
++    int64_t last_beat = 0, last_decay = mono_ns(), last_reg = 0;
++    int64_t t_start = 0;                       // (libiio) when the DAC started, for the underrun estimate
++    int64_t last_write = 0;                    // (fake air) when the last buffer went into its ring
++    int reg_ok = -1;                           // (libiio) the status register can be read: 1, can't: 0
++    while (e->run.load()) {
++        assemble(e, S, N, tmp.data());
++        bulk_follow(e, mono_ns(), e->bulk_w.load() - (S + N), last_decay);
++        int clipped = 0;
++        if (e->shm) {
++            int64_t* h = e->hdr;
++            // a DMA keeps k_tx - 1 buffers queued while it plays one; the fake air takes whole blocks
++            // (16384 samples) at once, so it needs that much more for the same margin
++            int64_t blk = ld(&h[H_BLOCK]);
++            int64_t limit = int64_t(e->kTx - 1) * N + std::max<int64_t>(0, blk - N);
++            while (e->run.load()) {            // the DAC plays the queue at the sample rate
++                int64_t queued = ld(&h[H_TXW]) - ld(&h[H_TXR]);
++                // the air is a process too: when it runs late it plays the blocks it owes back to back,
++                // faster than any DAC.  A DAC would have played them by now, so they are queued as if it had
++                // (no samples go out earlier: the air still plays them in order, on its own clock)
++                double sp = ld(&h[H_SPEED]) * 1e-6;
++                double owed = (mono_ns() - ld(&h[H_AIRWALL])) * 1e-9 * e->fs * (sp > 0 ? sp : 1.0) - blk;
++                int64_t lag = std::min<int64_t>(int64_t(0.25 * e->fs), std::max<int64_t>(0, int64_t(owed)));
++                if (queued <= limit + lag) break;
++                // (at most 0.5 ms: an air that ran late takes its blocks back to back to catch up, faster
++                // than any DAC, and the queue must be topped up between them)
++                sleep_s(std::min(0.0005, std::max(0.0002, double(queued - limit) / e->fs)));
++            }
++            int64_t w = ld(&h[H_TXW]);
++            {
++                int64_t q = w - ld(&h[H_TXR]);
++                if (e->stats[S_TX_BUFFERS] > 100 && (e->stats[S_TX_QUEUE_MIN] == 0 || q < e->stats[S_TX_QUEUE_MIN]))
++                    e->stats[S_TX_QUEUE_MIN] = std::max<int64_t>(1, q);
++                int64_t tn = mono_ns();
++                if (last_write && e->stats[S_TX_BUFFERS] > 100) {
++                    int64_t gap = (tn - last_write) / 1000;
++                    if (gap > e->stats[S_TX_GAP_MAX_US]) e->stats[S_TX_GAP_MAX_US] = gap;
++                }
++                last_write = tn;
++            }
++            for (int i = 0; i < 2 * N; ++i) {      // fc32 -> the DAC: full scale 1.0
++                float v = tmp[i];
++                if (v > 1.f || v < -1.f) {
++                    clipped = 1;
++                    tmp[i] = v > 1.f ? 1.f : -1.f;
++                }
++            }
++            ring_put(e->shm_tx, e->shm_ring, w, N, tmp.data());
++            st(&h[H_TXW], w + N);
++            if (clipped) st(&h[H_CLIP_TX], ld(&h[H_CLIP_TX]) + 1);
++            int64_t now = mono_ns();
++            if (now - last_beat > 50000000) {
++                st(&h[H_BEAT], now);
++                last_beat = now;
++            }
++            e->stats[S_TX_UNDERRUNS] = ld(&h[H_UNDER]);
++            e->stats[S_RX_DEV_OVERFLOWS] = ld(&h[H_OVER]);
++            e->stats[S_TX_PLAYED] = ld(&h[H_TXR]);
++            e->pushed.store(w + N);
++            e->last_push_ns.store(now);
++        } else {
++            // fc32 -> int16 as gr-iio does (x 32768, saturating)
++            char* p_i = static_cast<char*>(e->io.buffer_first(e->txb, e->ti));
++            char* p_q = static_cast<char*>(e->io.buffer_first(e->txb, e->tq));
++            ptrdiff_t step = e->io.buffer_step(e->txb);
++            for (int i = 0; i < N; ++i) {
++                float re = tmp[2 * i] * 32768.f, im = tmp[2 * i + 1] * 32768.f;
++                if (re > 32767.f || re < -32768.f || im > 32767.f || im < -32768.f) {
++                    clipped = 1;
++                    re = std::fmax(-32768.f, std::fmin(32767.f, re));
++                    im = std::fmax(-32768.f, std::fmin(32767.f, im));
++                }
++                *reinterpret_cast<int16_t*>(p_i + i * step) = int16_t(std::lrint(re));
++                *reinterpret_cast<int16_t*>(p_q + i * step) = int16_t(std::lrint(im));
++            }
++            int64_t t0 = mono_ns();
++            int64_t P = e->pushed.load();
++            if (reg_ok != 1 && t_start) {          // (no status register: the DAC ran dry if it has played
++                double played = (t0 - t_start) * 1e-9 * e->fs;    // more than we gave it)
++                if (played > double(P) + 0.5 * N) {
++                    e->stats[S_TX_UNDERRUNS] += 1;
++                    t_start = t0 - int64_t(double(P) / e->fs * 1e9);
++                }
++            }
++            ssize_t r = e->io.buffer_push(e->txb);   // waits for a free kernel buffer: the DAC's pace
++            int64_t t1 = mono_ns();
++            int64_t us = (t1 - t0) / 1000;
++            if (us > e->stats[S_TX_PUSH_MAX_US]) e->stats[S_TX_PUSH_MAX_US] = us;
++            if (r >= 0) {
++                if (!t_start) t_start = t0;          // (the first buffer starts the DAC)
++                e->pushed.store(P + N);
++                e->last_push_ns.store(t1);
++                // the estimate follows the DAC's clock: it has played at least all but the queue
++                double lo = double(P + N - int64_t(e->kTx + 1) * N);
++                if ((t1 - t_start) * 1e-9 * e->fs < lo) t_start = t1 - int64_t(lo / e->fs * 1e9);
++                if (t1 - last_reg > 100000000) {     // the status register, 10 times a second
++                    last_reg = t1;
++                    int b = status_bit(e, e->txd, 1);
++                    if (reg_ok == -1) {
++                        reg_ok = b >= 0 ? 1 : 0;     // (the first read only clears an old flag)
++                        e->stats[S_REG_OK] = reg_ok;
++                    } else if (b == 1) {
++                        e->stats[S_TX_UNDERRUNS] += 1;
++                    }
++                }
++            }
++            if (r < 0) {
++                e->stats[S_TX_ERRORS] += 1;
++                if (e->stats[S_TX_ERRORS] > 20) {
++                    set_err(e, "TX push failed: " + iio_err(e, int(r)));
++                    e->run.store(false);
++                    break;
++                }
++                sleep_s(0.01);
++            }
++        }
++        if (clipped) e->stats[S_TX_CLIPPED] += 1;
++        e->stats[S_TX_BUFFERS] += 1;
++        S += N;
++        e->stats[S_BULK_TARGET] = e->bulk_target.load();
++        {
++            std::lock_guard<std::mutex> g(e->bulk_mu);
++        }
++        e->bulk_cv.notify_all();
++    }
++}
++
++void rx_loop(Engine* e) {
++    name_thread("wavelink-rx");
++    e->stats[S_RT_RX] = rt_thread(e->prio, e->rxN / e->fs) ? 1 : 0;
++    const int N = e->rxN;
++    std::vector<float> tmp(2 * N);
++    int64_t last_beat = 0, last_reg = 0;
++    int reg_ok = -1;
++    while (e->run.load()) {
++        if (e->shm) {
++            int64_t* h = e->hdr;
++            int64_t avail;
++            while (e->run.load()) {            // the ADC fills buffers at the sample rate
++                avail = ld(&h[H_RXW]) - ld(&h[H_RXR]);
++                if (avail >= N) break;
++                sleep_s(std::max(0.0003, double(N - avail) / e->fs));
++            }
++            if (!e->run.load()) break;
++            int64_t r = ld(&h[H_RXR]);
++            ring_get(e->shm_rx, e->shm_ring, r, N, tmp.data());
++            st(&h[H_RXR], r + N);
++            int64_t now = mono_ns();
++            if (now - last_beat > 50000000) {
++                st(&h[H_BEAT], now);
++                last_beat = now;
++            }
++        } else {
++            int64_t t0 = mono_ns();
++            ssize_t r = e->io.buffer_refill(e->rxb);
++            int64_t us = (mono_ns() - t0) / 1000;
++            if (us > e->stats[S_RX_REFILL_MAX_US]) e->stats[S_RX_REFILL_MAX_US] = us;
++            if (r < 0) {
++                e->stats[S_RX_ERRORS] += 1;
++                if (e->stats[S_RX_ERRORS] > 20) {
++                    set_err(e, "RX refill failed: " + iio_err(e, int(r)));
++                    e->run.store(false);
++                    break;
++                }
++                sleep_s(0.01);
++                continue;
++            }
++            int64_t t1 = mono_ns();
++            if (reg_ok != 0 && t1 - last_reg > 100000000) {     // the ADC's overflow flag, 10 times a second
++                last_reg = t1;
++                int b = status_bit(e, e->rxd, 4);
++                if (reg_ok == -1) reg_ok = b >= 0 ? 1 : 0;
++                else if (b == 1) e->stats[S_RX_DEV_OVERFLOWS] += 1;
++            }
++            const char* p_i = static_cast<const char*>(e->io.buffer_first(e->rxb, e->ri));
++            const char* p_q = static_cast<const char*>(e->io.buffer_first(e->rxb, e->rq));
++            ptrdiff_t step = e->io.buffer_step(e->rxb);
++            for (int i = 0; i < N; ++i) {           // int16 -> fc32 as gr-iio does (/ 2048)
++                tmp[2 * i] = float(*reinterpret_cast<const int16_t*>(p_i + i * step)) / 2048.f;
++                tmp[2 * i + 1] = float(*reinterpret_cast<const int16_t*>(p_q + i * step)) / 2048.f;
++            }
++        }
++        {
++            std::lock_guard<std::mutex> g(e->rx_mu);
++            int64_t w = e->rx_w.load(std::memory_order_relaxed);
++            ring_put(e->rxr.data(), e->RR, w, N, tmp.data());
++            e->rx_w.store(w + N, std::memory_order_release);
++        }
++        e->rx_cv.notify_all();
++        e->stats[S_RX_BUFFERS] += 1;
++    }
++    e->rx_cv.notify_all();
++}
++
++// ---- libiio device setup -------------------------------------------------------------------
++iio_channel* chan(Engine* e, iio_device* d, const char* name, bool out) {
++    return d ? e->io.device_find_channel(d, name, out) : nullptr;
++}
++
++int attr_ll(Engine* e, iio_device* d, const char* ch, bool out, const char* attr, long long v) {
++    iio_channel* c = chan(e, d, ch, out);
++    if (!c) return -ENOENT;
++    return e->io.channel_attr_write_longlong(c, attr, v);
++}
++
++int attr_s(Engine* e, iio_device* d, const char* ch, bool out, const char* attr, const char* v) {
++    iio_channel* c = chan(e, d, ch, out);
++    if (!c) return -ENOENT;
++    ssize_t r = e->io.channel_attr_write(c, attr, v);
++    return r < 0 ? int(r) : 0;
++}
++
++// (gr-iio's handle_decimation_interpolation for rates above 520333 S/s: the FPGA's x8 filter off, i.e. the
++// streaming device's sampling_frequency at the highest available value)
++void no_decimation(Engine* e, iio_device* d, bool out) {
++    iio_channel* c = chan(e, d, "voltage0", out);
++    if (!c) return;
++    char buf[256] = {0};
++    if (e->io.channel_attr_read(c, "sampling_frequency_available", buf, sizeof buf) <= 0) return;
++    long long best = 0;
++    char* p = buf;
++    while (*p) {
++        char* q;
++        long long v = strtoll(p, &q, 10);
++        if (q == p) break;
++        if (v > best) best = v;
++        p = q;
++        while (*p == ' ' || *p == '\n') ++p;
++    }
++    if (best > 0) e->io.channel_attr_write_longlong(c, "sampling_frequency", best);
++}
++
++}  // namespace
++
++// =============================================================================== C ABI
++WL_API const char* wl_version() {
++    return "wavelink-native 2";
++}
++
++// Can libiio (0.x) be loaded from this path?  0: yes; -1: no (err says why).  Opens no radio.
++WL_API int wl_probe(const char* libiio, char* err, int errlen) {
++    Iio io;
++    std::string m = load_iio(io, libiio ? libiio : "libiio.so.0", nullptr);
++    if (m.empty()) return 0;
++    if (err && errlen > 0) snprintf(err, size_t(errlen), "%s", m.c_str());
++    return -1;
++}
++
++// uri: "ip:192.168.1.10" (libiio) or "fakeshm:/dev/shm/wavelink-air-1"; libiio / libad9361: library paths
++// (libiio backend).  tx_n / rx_n: samples per device buffer; k_tx / k_rx: kernel buffers; bulk_target:
++// samples the flowgraph may run ahead of the TX thread; prio: real-time priority (0: none).
++WL_API void* wl_open(const char* uri, const char* libiio, const char* libad, double fs, int tx_n, int rx_n,
++                     int k_tx, int k_rx, long long bulk_target, int prio, char* err, int errlen) {
++    Engine* e = new Engine();
++    e->uri = uri ? uri : "";
++    e->fs = fs;
++    e->txN = tx_n;
++    e->rxN = rx_n;
++    e->kTx = std::max(1, k_tx);
++    e->kRx = std::max(1, k_rx);
++    e->prio = prio;
++    e->bulk_floor = std::max<int64_t>(0, bulk_target);
++    e->bulk_max = std::max<int64_t>(e->bulk_floor, int64_t(0.12 * fs));
++    e->bulk_target.store(e->bulk_floor);
++    e->BR = std::max<int64_t>(e->bulk_max + 8LL * tx_n, 1 << 18);
++    e->bulk.assign(size_t(2 * e->BR), 0.f);
++    e->RR = std::max<int64_t>(int64_t(fs * 1.0), 1 << 20);      // ~1 s of receive samples
++    e->rxr.assign(size_t(2 * e->RR), 0.f);
++    std::string m;
++    if (e->uri.rfind("fakeshm:", 0) == 0) {
++        e->shm = true;
++        std::string path = e->uri.substr(8);
++        int fd = open(path.c_str(), O_RDWR);
++        if (fd < 0) {
++            m = "fakeshm: cannot open " + path;
++        } else {
++            struct stat sb;
++            fstat(fd, &sb);
++            e->shm_size = size_t(sb.st_size);
++            e->shm_base = mmap(nullptr, e->shm_size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
++            close(fd);
++            if (e->shm_base == MAP_FAILED) {
++                e->shm_base = nullptr;
++                m = "fakeshm: mmap failed";
++            } else {
++                e->hdr = static_cast<int64_t*>(e->shm_base);
++                e->shm_ring = e->hdr[H_RING];
++                e->shm_tx = reinterpret_cast<float*>(static_cast<char*>(e->shm_base) + SHM_HDR * 8);
++                e->shm_rx = reinterpret_cast<float*>(static_cast<char*>(e->shm_base) + SHM_HDR * 8 + e->shm_ring * 8);
++            }
++        }
++    } else {
++        m = load_iio(e->io, libiio ? libiio : "libiio.so.0", libad);
++        if (m.empty()) {
++            e->ctx = e->io.create_context_from_uri(e->uri.c_str());
++            e->ctx_rx = e->ctx ? e->io.create_context_from_uri(e->uri.c_str()) : nullptr;
++            if (!e->ctx || !e->ctx_rx) {
++                m = "Unable to create context for " + e->uri;
++            } else {
++                e->io.context_set_timeout(e->ctx, 5000);
++                e->io.context_set_timeout(e->ctx_rx, 5000);
++                e->phy = e->io.context_find_device(e->ctx, "ad9361-phy");
++                e->txd = e->io.context_find_device(e->ctx, "cf-ad9361-dds-core-lpc");
++                e->rxd = e->io.context_find_device(e->ctx_rx, "cf-ad9361-lpc");
++                e->rxd_cfg = e->io.context_find_device(e->ctx, "cf-ad9361-lpc");
++                if (!e->phy || !e->txd || !e->rxd || !e->rxd_cfg)
++                    m = "not an AD9361 radio (ad9361-phy / cf-ad9361-* missing)";
++            }
++        }
++    }
++    if (!m.empty()) {
++        if (err && errlen > 0) snprintf(err, size_t(errlen), "%s", m.c_str());
++        if (e->ctx_rx) e->io.context_destroy(e->ctx_rx);
++        if (e->ctx) e->io.context_destroy(e->ctx);
++        if (e->shm_base) munmap(e->shm_base, e->shm_size);
++        delete e;
++        return nullptr;
++    }
++    return e;
++}
++
++// device settings, as gr-iio's Pluto blocks make them: rx_lo, tx_lo (Hz), rate (S/s; svalue "Auto": libad9361's
++// filter for it), tx_bw, rx_bw (Hz), rx_gain_mode (svalue), rx_gain (dB), tx_atten (dB), quadrature, rfdc,
++// bbdc (0/1).  The fake air keeps the ones it models.  Returns 0 or a negative errno.
++WL_API int wl_config(void* h, const char* key, double v, const char* sv) {
++    Engine* e = static_cast<Engine*>(h);
++    std::string k = key;
++    if (e->shm) {
++        int64_t* hd = e->hdr;
++        if (k == "rx_lo" || k == "tx_lo") st(&hd[H_FREQ], int64_t(v));
++        else if (k == "rate") st(&hd[H_RATE], int64_t(v));
++        else if (k == "tx_atten") st(&hd[H_TXATT], int64_t(std::lround(v * 1000)));
++        else if (k == "rx_gain") st(&hd[H_RXGAIN], int64_t(std::lround(v * 1000)));
++        return 0;
++    }
++    if (k == "rx_lo") return attr_ll(e, e->phy, "altvoltage0", true, "frequency", (long long)v);
++    if (k == "tx_lo") return attr_ll(e, e->phy, "altvoltage1", true, "frequency", (long long)v);
++    if (k == "rate") {
++        no_decimation(e, e->rxd_cfg, false);
++        no_decimation(e, e->txd, true);
++        if (sv && std::string(sv) == "Auto" && e->io.set_bb_rate) return e->io.set_bb_rate(e->phy, (unsigned long)v);
++        int r = attr_ll(e, e->phy, "voltage0", false, "sampling_frequency", (long long)v);
++        if (r == 0) r = attr_ll(e, e->phy, "voltage0", true, "sampling_frequency", (long long)v);
++        return r;
++    }
++    if (k == "tx_bw") return attr_ll(e, e->phy, "voltage0", true, "rf_bandwidth", (long long)v);
++    if (k == "rx_bw") return attr_ll(e, e->phy, "voltage0", false, "rf_bandwidth", (long long)v);
++    if (k == "rx_gain_mode") return attr_s(e, e->phy, "voltage0", false, "gain_control_mode", sv ? sv : "manual");
++    if (k == "rx_gain") {                      // (dB as text, as gr-iio writes it; manual gain mode only)
++        char buf[64];
++        snprintf(buf, sizeof buf, "%.2f", v);
++        return attr_s(e, e->phy, "voltage0", false, "hardwaregain", buf);
++    }
++    if (k == "tx_atten") {
++        iio_channel* c = chan(e, e->phy, "voltage0", true);
++        if (!c) return -ENOENT;
++        char buf[64];
++        snprintf(buf, sizeof buf, "%.2f", -v);
++        ssize_t r = e->io.channel_attr_write(c, "hardwaregain", buf);
++        return r < 0 ? int(r) : 0;
++    }
++    iio_channel* c = chan(e, e->phy, "voltage0", false);
++    if (!c) return -ENOENT;
++    if (k == "quadrature") return e->io.channel_attr_write_bool(c, "quadrature_tracking_en", v != 0);
++    if (k == "rfdc") return e->io.channel_attr_write_bool(c, "rf_dc_offset_tracking_en", v != 0);
++    if (k == "bbdc") return e->io.channel_attr_write_bool(c, "bb_dc_offset_tracking_en", v != 0);
++    return -EINVAL;
++}
++
++WL_API int wl_start(void* h, char* err, int errlen) {
++    Engine* e = static_cast<Engine*>(h);
++    if (e->run.load()) return 0;
++    std::string m;
++    // a fresh stream, as a new libiio buffer is: every count from 0 (the flowgraph's too)
++    e->bulk_w.store(0);
++    e->fill_end.store(0);
++    e->rx_w.store(0);
++    e->rx_r = 0;
++    e->rx_zero = 0;
++    e->pushed.store(0);
++    e->last_push_ns.store(0);
++    e->bulk_target.store(e->bulk_floor);
++    e->first_write_ns.store(0);
++    for (auto& v : e->used_max) v = 0;
++    {
++        std::lock_guard<std::mutex> g(e->late_mu);
++        e->late.clear();
++    }
++    e->err.clear();
++    if (e->shm) {
++        st(&e->hdr[H_TXB], e->txN);
++        // (the fake air keeps 4 of these for us: room for 16 of its blocks of 16384 - an air that ran late
++        // delivers the blocks it owes back to back, faster than any ADC; the engine reads them at once anyway)
++        st(&e->hdr[H_RXB], std::max<int64_t>(e->rxN, 65536));
++        st(&e->hdr[H_RXON], 1);
++    } else if (!e->txb || !e->rxb) {
++        e->ti = chan(e, e->txd, "voltage0", true);
++        e->tq = chan(e, e->txd, "voltage1", true);
++        e->ri = chan(e, e->rxd, "voltage0", false);
++        e->rq = chan(e, e->rxd, "voltage1", false);
++        if (!e->ti || !e->tq || !e->ri || !e->rq) {
++            m = "streaming channels missing";
++        } else {
++            e->io.channel_enable(e->ti);
++            e->io.channel_enable(e->tq);
++            e->io.channel_enable(e->ri);
++            e->io.channel_enable(e->rq);
++            e->io.device_set_kernel_buffers_count(e->rxd, unsigned(e->kRx));
++            e->io.device_set_kernel_buffers_count(e->txd, unsigned(e->kTx));
++            e->rxb = e->io.device_create_buffer(e->rxd, size_t(e->rxN), false);
++            e->txb = e->io.device_create_buffer(e->txd, size_t(e->txN), false);
++            if (!e->rxb || !e->txb) m = "Unable to create buffers (is another program using the radio?)";
++        }
++    }
++    if (!m.empty()) {
++        if (err && errlen > 0) snprintf(err, size_t(errlen), "%s", m.c_str());
++        return -1;
++    }
++    e->run.store(true);
++    e->rxt = std::thread(rx_loop, e);
++    e->txt = std::thread(tx_loop, e);
++    return 0;
++}
++
++WL_API void wl_stop(void* h) {
++    Engine* e = static_cast<Engine*>(h);
++    e->run.store(false);
++    e->bulk_cv.notify_all();
++    e->rx_cv.notify_all();
++    if (e->txt.joinable()) e->txt.join();
++    if (e->rxt.joinable()) e->rxt.join();
++    // (a stopped stream gives its buffers back, as gr-iio's blocks do: a restart makes fresh ones)
++    if (e->txb) e->io.buffer_destroy(e->txb);
++    if (e->rxb) e->io.buffer_destroy(e->rxb);
++    e->txb = e->rxb = nullptr;
++}
++
++WL_API void wl_close(void* h) {
++    Engine* e = static_cast<Engine*>(h);
++    wl_stop(h);
++    if (e->ctx_rx) e->io.context_destroy(e->ctx_rx);
++    if (e->ctx) e->io.context_destroy(e->ctx);
++    if (e->shm_base) munmap(e->shm_base, e->shm_size);
++    delete e;
++}
++
++// The flowgraph's transmit samples, in order (interleaved float I/Q): waits (up to timeout_s) until at least
++// min(n, min_take) fit within the bulk target ahead of the TX thread, then takes as many as fit.  Returns
++// the samples taken (the caller passes the rest again), 0 on timeout, -1 when stopped.  Samples whose time
++// has passed (the flowgraph fell behind) are kept off the air, so every other sample stays on its index.
++// (min_take: the flowgraph's block is a Python one; each call costs it the GIL, so it comes in chunks.)
++WL_API long long wl_tx_write(void* h, const float* iq, long long n, long long min_take, double timeout_s) {
++    Engine* e = static_cast<Engine*>(h);
++    if (!e->run.load()) return -1;
++    int64_t room;
++    {
++        std::unique_lock<std::mutex> g(e->bulk_mu);
++        auto until = std::chrono::steady_clock::now() + std::chrono::duration<double>(timeout_s);
++        while (true) {
++            if (!e->run.load()) return -1;
++            room = e->fill_end.load() + e->bulk_target.load() + e->txN - e->bulk_w.load();
++            if (room > 0 && room >= std::min<long long>(n, min_take)) break;
++            if (e->bulk_cv.wait_until(g, until) == std::cv_status::timeout) return 0;
++        }
++    }
++    int64_t take = std::min<int64_t>(n, room);
++    int64_t w = e->bulk_w.load();
++    if (!w && take) e->first_write_ns.store(mono_ns());
++    int64_t fe = e->fill_end.load();
++    int64_t gone = std::max<int64_t>(0, std::min<int64_t>(w + take, fe) - w);   // (too late for the DAC)
++    if (gone) {
++        e->stats[S_BULK_DROPPED] += gone;
++        bool burst = false;
++        for (int64_t i = 0; i < 2 * gone && !burst; ++i) burst = iq[i] != 0.f;
++        if (burst) {                               // a burst of the flowgraph's was lost: give it more lead
++            e->stats[S_BULK_LOST] += 1;
++            e->last_loss_ns.store(mono_ns());
++            int64_t t = e->bulk_target.load();
++            e->bulk_target.store(std::min<int64_t>(e->bulk_max, t + int64_t(0.01 * e->fs)));
++        }
++    }
++    ring_put(e->bulk.data(), e->BR, w + gone, take - gone, iq + 2 * gone);
++    e->bulk_w.store(w + take, std::memory_order_release);
++    return take;
++}
++
++// A burst (interleaved float I/Q, the flowgraph's TX scaling) to add at absolute TX sample `at`.  1: queued;
++// 0: too late (a device buffer covering `at` has been assembled already).
++WL_API int wl_tx_late(void* h, long long at, const float* iq, long long n) {
++    Engine* e = static_cast<Engine*>(h);
++    std::lock_guard<std::mutex> g(e->late_mu);
++    if (at < e->fill_end.load()) {
++        e->stats[S_LATE_MISSED] += 1;
++        return 0;
++    }
++    Late b;
++    b.at = at;
++    b.iq.assign(iq, iq + 2 * n);
++    e->late.push_back(std::move(b));
++    e->stats[S_LATE_QUEUED] += 1;
++    return 1;
++}
++
++// A burst given as chips (interleaved float I/Q): shaped here as the flowgraph's transmit chain shapes its
++// own - each chip times `gain` (the burst's power and the TX scale), zero-stuffed to sps samples a chip and
++// convolved with taps (the Interpolating FIR Filter's output, sample for sample) - and queued at transmit
++// sample `at` as wl_tx_late does.  1: queued; 0: too late.
++WL_API int wl_tx_late_chips(void* h, long long at, const float* chips, long long n, const float* taps, int ntaps,
++                            int sps, float gain) {
++    Engine* e = static_cast<Engine*>(h);
++    if (at < e->fill_end.load()) {             // (cheap check first: no work for a burst already late)
++        e->stats[S_LATE_MISSED] += 1;
++        return 0;
++    }
++    int64_t len = n * sps + ntaps - 1;
++    Late b;
++    b.at = at;
++    b.iq.assign(size_t(2 * len), 0.f);
++    float* y0 = b.iq.data();
++    for (int64_t i = 0; i < n; ++i) {
++        float re = chips[2 * i] * gain, im = chips[2 * i + 1] * gain;
++        if (re == 0.f && im == 0.f) continue;
++        float* y = y0 + 2 * (i * sps);
++        for (int t = 0; t < ntaps; ++t) {
++            y[2 * t] += taps[t] * re;
++            y[2 * t + 1] += taps[t] * im;
++        }
++    }
++    std::lock_guard<std::mutex> g(e->late_mu);
++    if (at < e->fill_end.load()) {
++        e->stats[S_LATE_MISSED] += 1;
++        return 0;
++    }
++    e->late.push_back(std::move(b));
++    e->stats[S_LATE_QUEUED] += 1;
++    return 1;
++}
++
++// The first TX sample not yet assembled into a device buffer (a late burst must start at or after it).
++WL_API long long wl_tx_position(void* h) {
++    return static_cast<Engine*>(h)->fill_end.load();
++}
++
++// Samples the flowgraph has written so far (its next index).
++WL_API long long wl_tx_written(void* h) {
++    return static_cast<Engine*>(h)->bulk_w.load();
++}
++
++// The sample the DAC plays now (fake air: exactly; libiio: estimated from the last push, which returned as
++// a kernel buffer came free: all but k_tx buffers had been played then).
++WL_API long long wl_tx_played(void* h) {
++    Engine* e = static_cast<Engine*>(h);
++    if (e->shm) return ld(&e->hdr[H_TXR]);
++    int64_t P = e->pushed.load(), t = e->last_push_ns.load();
++    if (!t) return 0;
++    int64_t at = P - int64_t(e->kTx) * e->txN + int64_t((mono_ns() - t) * 1e-9 * e->fs);
++    return std::max<int64_t>(0, std::min<int64_t>(at, P));
++}
++
++// Received samples (interleaved float I/Q): up to max, waiting up to timeout_s until min(max, min_n) are
++// there.  *first: the absolute index of the first.  A reader more than the ring (~1 s) behind loses the
++// oldest: it gets zeros in their place (rx_lost_samples), so the indices stay right.
++WL_API long long wl_rx_read(void* h, float* out, long long max, long long min_n, double timeout_s,
++                            long long* first) {
++    Engine* e = static_cast<Engine*>(h);
++    std::unique_lock<std::mutex> g(e->rx_mu);
++    auto until = std::chrono::steady_clock::now() + std::chrono::duration<double>(timeout_s);
++    int64_t want = std::max<int64_t>(1, std::min<int64_t>(max, min_n));
++    while (e->rx_w.load() - e->rx_r + e->rx_zero < want) {
++        if (!e->run.load()) return -1;
++        if (e->rx_cv.wait_until(g, until) == std::cv_status::timeout) return 0;
++    }
++    int64_t w = e->rx_w.load();
++    if (w - e->rx_r > e->RR - e->rxN) {
++        int64_t nr = w - (e->RR - e->rxN);
++        e->stats[S_RX_OVERFLOWS] += 1;
++        e->stats[S_RX_LOST_SAMPLES] += nr - e->rx_r;
++        e->rx_zero += nr - e->rx_r;
++        e->rx_r = nr;
++    }
++    if (first) *first = e->rx_r - e->rx_zero;
++    int64_t z = std::min<int64_t>(max, e->rx_zero);
++    if (z) std::memset(out, 0, size_t(2 * z) * sizeof(float));
++    e->rx_zero -= z;
++    int64_t n = std::min<int64_t>(max - z, w - e->rx_r);
++    ring_get(e->rxr.data(), e->RR, e->rx_r, n, out + 2 * z);
++    e->rx_r += n;
++    return z + n;
++}
++
++WL_API long long wl_rx_available(void* h) {
++    Engine* e = static_cast<Engine*>(h);
++    std::lock_guard<std::mutex> g(e->rx_mu);
++    return e->rx_w.load() - e->rx_r + e->rx_zero;
++}
++
++// Counters (see Stat), into out[0..n).  Returns how many there are.
++WL_API int wl_stats(void* h, long long* out, int n) {
++    Engine* e = static_cast<Engine*>(h);
++    for (int i = 0; i < n && i < S_N; ++i) out[i] = e->stats[i].load();
++    return S_N;
++}
++
++WL_API const char* wl_error(void* h) {
++    return static_cast<Engine*>(h)->err.c_str();
++}
++
++WL_API int wl_running(void* h) {
++    return static_cast<Engine*>(h)->run.load() ? 1 : 0;
++}
+diff --git a/wavelink/native_io.py b/wavelink/native_io.py
+new file mode 100644
+index 0000000..d1d3b65
+--- /dev/null
++++ b/wavelink/native_io.py
+@@ -0,0 +1,505 @@
++"""The native radio engine (wavelink/native/engine.cpp) for the GNU Radio PHY: --native-io.
++
++The flowgraph keeps encoding and decoding; its two radio blocks (gr-iio's FMCOMMS2/Pluto Sink and Source) are
++replaced by the stand-ins below, which hand their samples to the engine, and the engine drives the ANTSDR
++through libiio with small buffers, from threads of its own (real-time priority where the OS allows it).  The
++car updates built at the last moment (grc_phy.LateTx) go straight into the engine's next device buffer.  See
++engine.cpp for why.  Nothing on the radio changes: the same libiio calls gr-iio makes, at run time only.
++
++    python3 -m wavelink build-native                 (once per PC: needs a C++ compiler)
++    python3 -m wavelink run ... --native-io          (every other option as before)
++
++The engine is optional: without --native-io, or when it can't be built or libiio can't be loaded, the station
++runs gr-iio's blocks as before.  The same stand-ins work with the fake ANTSDRs (--uri fake:), through the
++fake air's shared memory, which is how the tests run them.
++"""
++from __future__ import annotations
++
++import collections
++import ctypes
++import ctypes.util
++import glob
++import os
++import shutil
++import subprocess
++import sys
++import threading
++import types
++
++import numpy as np
++
++HERE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "native")
++SRC = os.path.join(HERE, "engine.cpp")
++LIB = os.path.join(HERE, "libwavelink_native" + (".dylib" if sys.platform == "darwin" else ".so"))
++
++# engine defaults (--native-tx-buffer, --native-kbuf, --native-ahead)
++TX_N, RX_N, K_TX, K_RX, AHEAD_MS = 8192, 8192, 3, 4, 30.0
++# samples per call of the stand-in blocks: they are Python blocks, and each call costs the flowgraph the GIL
++# (at 8192 they took 0.2 cores between them).  The sink's chunks only set how the flowgraph's own bursts
++# queue (the car updates skip them); the source's add 2 ms on average to receiving, as gr-iio's 32768-sample
++# buffers added 4.
++SINK_CHUNK, SOURCE_CHUNK = 32768, 16384
++
++STATS = ("tx_buffers", "rx_buffers", "tx_gap_samples", "tx_gaps", "bulk_dropped", "late_queued", "late_missed",
++         "late_mixed", "rx_overflows", "rx_lost_samples", "tx_errors", "rx_errors", "tx_clipped", "rt_tx", "rt_rx",
++         "tx_push_max_us", "rx_refill_max_us", "bulk_lost", "tx_underruns", "rx_dev_overflows", "bulk_target",
++         "tx_played", "reg_ok", "lock_wait_max_us", "tx_queue_min", "tx_gap_max_us")
++
++_lib = None
++# the engine's two threads ask for real-time priority (they are tiny and always block or sleep): macOS gives
++# it to anyone (the time-constraint policy of audio threads), Linux where allowed (rtprio / root), else none
++RT_PRIO = 50
++_settings = dict(tx_n=TX_N, rx_n=RX_N, k_tx=K_TX, k_rx=K_RX, ahead_ms=AHEAD_MS, prio=RT_PRIO)
++_engines: dict[str, "Engine"] = {}             # uri -> the engine of the newest flowgraph
++_made: dict[str, collections.Counter] = {}     # uri -> radio blocks made, by kind (flowgraph generations)
++_lock = threading.Lock()
++
++
++# ============================================================================ build and load
++def compiler() -> str | None:
++    return os.environ.get("CXX") or shutil.which("c++") or shutil.which("clang++") or shutil.which("g++")
++
++
++def build(verbose: bool = True) -> str:
++    """Compile engine.cpp into the library next to it.  Returns the library's path; raises with the
++    compiler's message on failure."""
++    cxx = compiler()
++    if not cxx:
++        hint = ("macOS: run  xcode-select --install  (Apple's command line tools)" if sys.platform == "darwin"
++                else "Ubuntu: sudo apt install g++")
++        raise RuntimeError(f"no C++ compiler found ({hint})")
++    cmd = [cxx, "-dynamiclib" if sys.platform == "darwin" else "-shared", "-O2", "-std=c++17", "-fPIC",
++           "-pthread", "-fvisibility=hidden", "-o", LIB + ".tmp", SRC]
++    if sys.platform != "darwin":
++        cmd.append("-ldl")
++    if verbose:
++        print(" ".join(cmd))
++    r = subprocess.run(cmd, capture_output=True, text=True)
++    if r.returncode != 0:
++        raise RuntimeError(f"the native engine did not build:\n{(r.stderr or r.stdout).strip()}")
++    os.replace(LIB + ".tmp", LIB)                  # (a running station keeps the old one it has loaded)
++    return LIB
++
++
++def load():
++    """The engine library (ctypes), building it first if it is missing or older than engine.cpp."""
++    global _lib
++    if _lib is not None:
++        return _lib
++    if not os.path.exists(LIB) or os.path.getmtime(LIB) < os.path.getmtime(SRC):
++        build(verbose=False)
++    lib = ctypes.CDLL(LIB)
++    fp = ctypes.POINTER(ctypes.c_float)
++    vp, ll, cp, i, d = ctypes.c_void_p, ctypes.c_longlong, ctypes.c_char_p, ctypes.c_int, ctypes.c_double
++    sig = {
++        "wl_version": (cp, []),
++        "wl_probe": (i, [cp, cp, i]),
++        "wl_open": (vp, [cp, cp, cp, d, i, i, i, i, ll, i, cp, i]),
++        "wl_config": (i, [vp, cp, d, cp]),
++        "wl_start": (i, [vp, cp, i]),
++        "wl_stop": (None, [vp]),
++        "wl_close": (None, [vp]),
++        "wl_tx_write": (ll, [vp, fp, ll, ll, d]),
++        "wl_tx_late": (i, [vp, ll, fp, ll]),
++        "wl_tx_late_chips": (i, [vp, ll, fp, ll, fp, i, i, ctypes.c_float]),
++        "wl_tx_position": (ll, [vp]),
++        "wl_tx_written": (ll, [vp]),
++        "wl_tx_played": (ll, [vp]),
++        "wl_rx_read": (ll, [vp, fp, ll, ll, d, ctypes.POINTER(ll)]),
++        "wl_rx_available": (ll, [vp]),
++        "wl_stats": (i, [vp, ctypes.POINTER(ll), i]),
++        "wl_error": (cp, [vp]),
++        "wl_running": (i, [vp]),
++    }
++    for name, (res, args) in sig.items():
++        f = getattr(lib, name)
++        f.restype, f.argtypes = res, args
++    _lib = lib
++    return lib
++
++
++def find_lib(names: list[str]) -> str:
++    """A shared library by name: next to this Python (conda / radioconda), then the system's."""
++    for p in dict.fromkeys([sys.prefix, os.path.dirname(os.path.dirname(sys.executable)),
++                            os.environ.get("CONDA_PREFIX") or sys.prefix]):
++        for n in names:
++            for c in sorted(glob.glob(os.path.join(p, "lib", n))):
++                return c
++    for n in names:
++        f = ctypes.util.find_library(n[3:].split(".")[0])
++        if f:
++            return f
++    if sys.platform == "darwin" and os.path.exists("/Library/Frameworks/iio.framework/iio"):
++        return "/Library/Frameworks/iio.framework/iio"
++    return names[0]
++
++
++def libiio_path() -> str:
++    return find_lib(["libiio.so.0", "libiio.0.dylib", "libiio.dylib", "libiio.so"])
++
++
++def libad9361_path() -> str:
++    return find_lib(["libad9361.so.0", "libad9361.0.dylib", "libad9361.dylib", "libad9361.so"])
++
++
++def probe(fake: bool = False) -> str:
++    """Check that the engine runs here: builds it if needed, and (for a real radio) loads libiio 0.x.
++    Returns a line for the console; raises with the reason when it can't."""
++    lib = load()
++    if fake:
++        return f"native radio engine ({lib.wl_version().decode()}) on the fake air"
++    err = ctypes.create_string_buffer(512)
++    path = libiio_path()
++    if lib.wl_probe(path.encode(), err, 512) != 0:
++        raise RuntimeError(err.value.decode())
++    return f"native radio engine ({lib.wl_version().decode()}), libiio {path}, libad9361 {libad9361_path()}"
++
++
++def _fptr(x: np.ndarray):
++    return x.ctypes.data_as(ctypes.POINTER(ctypes.c_float))
++
++
++# ============================================================================ one engine per flowgraph
++class Engine:
++    """The native engine of one radio for one flowgraph (its sink and source stand-ins share it)."""
++
++    def __init__(self, uri: str, fs: float):
++        lib = load()
++        self.lib = lib
++        self.uri, self.fs = uri, float(fs)
++        self.fake = uri.startswith("fake:")
++        s = _settings
++        self.tx_n, self.rx_n = int(s["tx_n"]), int(s["rx_n"])
++        self.k_tx, self.k_rx = int(s["k_tx"]), int(s["k_rx"])
++        self.ahead = int(float(s["ahead_ms"]) * 1e-3 * self.fs)
++        self.link = None
++        if self.fake:                                   # (attaches to the fake air: fresh rings)
++            from . import fake_antsdr
++            self.link = fake_antsdr._StationLink.get(uri)
++            if self.link.epoch:                         # (an engine of an earlier flowgraph had it)
++                self.link._attach()
++            self.link.epoch += 1
++            self.link.fs = int(self.fs)
++            target = "fakeshm:" + fake_antsdr.shm_path(self.link.air, self.link.slot)
++        else:
++            target = uri
++        err = ctypes.create_string_buffer(512)
++        h = lib.wl_open(target.encode(), libiio_path().encode(), libad9361_path().encode(), self.fs,
++                        self.tx_n, self.rx_n, self.k_tx, self.k_rx, self.ahead, int(s["prio"]), err, 512)
++        if not h:
++            raise RuntimeError(f"native engine: {err.value.decode() or 'cannot open ' + uri}")
++        self.h = h
++        self.started = False
++        self.blocks = 0
++        self.config_errors: dict[str, int] = {}
++        self._rate = None
++        self._mu = threading.Condition()
++        self._users = 0
++        self._first = ctypes.c_longlong(0)
++
++    # ---- calls into the engine: counted, so that close() never frees it under a caller
++    def _enter(self):
++        with self._mu:
++            if self.h is None:
++                return None
++            self._users += 1
++            return self.h
++
++    def _leave(self):
++        with self._mu:
++            self._users -= 1
++            if not self._users:
++                self._mu.notify_all()
++
++    def _call(self, name: str, *args, default=None):
++        h = self._enter()
++        if h is None:
++            return default
++        try:
++            return getattr(self.lib, name)(h, *args)
++        finally:
++            self._leave()
++
++    def config(self, key: str, value: float = 0.0, svalue: str = ""):
++        if key == "rate":                           # (sink and source both set it: the radio needs it once)
++            if self._rate == (value, svalue):
++                return
++            self._rate = (value, svalue)
++        r = self._call("wl_config", key.encode(), float(value), svalue.encode(), default=0)
++        if r:
++            self.config_errors[key] = int(r)
++            print(f"native engine: setting {key} {svalue or value} failed ({r})", file=sys.stderr)
++
++    def start(self):
++        with self._mu:
++            if self.started or self.h is None:
++                return
++            self.started = True
++        err = ctypes.create_string_buffer(512)
++        if self._call("wl_start", err, 512, default=-1) != 0:
++            raise RuntimeError(f"native engine: {err.value.decode()}")
++
++    def stop(self):
++        with self._mu:
++            if not self.started:
++                return
++            self.started = False
++        self._call("wl_stop")
++
++    def close(self):
++        """Stop and free the engine (an older flowgraph's): waits for calls still inside it."""
++        with self._mu:
++            h, self.h = self.h, None
++        if h is None:
++            return
++        self.lib.wl_stop(h)                         # (wakes the callers: they return -1)
++        with self._mu:
++            self._mu.wait_for(lambda: not self._users, timeout=10.0)
++            if self._users:                         # (one is stuck in the driver: leak it rather than crash)
++                return
++        self.lib.wl_close(h)
++
++    # ---- samples
++    def tx_write(self, x: np.ndarray, min_take: int = 1, timeout: float = 0.2) -> int:
++        x = np.ascontiguousarray(x, dtype=np.complex64)
++        return int(self._call("wl_tx_write", _fptr(x), x.size, int(min_take), timeout, default=-1))
++
++    def rx_read(self, out: np.ndarray, min_n: int = 1, timeout: float = 0.05) -> int:
++        return int(self._call("wl_rx_read", _fptr(out), out.size, int(min_n), timeout, ctypes.byref(self._first),
++                              default=-1))
++
++    def tx_late(self, at: int, x: np.ndarray) -> bool:
++        x = np.ascontiguousarray(x, dtype=np.complex64)
++        return bool(self._call("wl_tx_late", int(at), _fptr(x), x.size, default=0))
++
++    def tx_late_chips(self, at: int, chips: np.ndarray, taps: np.ndarray, sps: int, gain: float) -> bool:
++        """A burst as chips, shaped in the engine as the flowgraph's transmit chain does (see engine.cpp)."""
++        chips = np.ascontiguousarray(chips, dtype=np.complex64)
++        taps = np.ascontiguousarray(taps, dtype=np.float32)
++        return bool(self._call("wl_tx_late_chips", int(at), _fptr(chips), chips.size, _fptr(taps), taps.size,
++                               int(sps), float(gain), default=0))
++
++    def tx_position(self) -> int:
++        """The first transmit sample not yet given to the device (a late burst must start at or after it)."""
++        return int(self._call("wl_tx_position", default=0))
++
++    def tx_played(self) -> int:
++        """The transmit sample on the antenna now (estimated on a real radio)."""
++        return int(self._call("wl_tx_played", default=0))
++
++    def rx_waiting(self) -> int:
++        return int(self._call("wl_rx_available", default=0))
++
++    def running(self) -> bool:
++        return bool(self._call("wl_running", default=0))
++
++    def error(self) -> str:
++        r = self._call("wl_error", default=b"")
++        return (r or b"").decode()
++
++    def counters(self) -> dict:
++        arr = (ctypes.c_longlong * 64)()
++        n = self._call("wl_stats", arr, 64, default=0)
++        return {name: int(arr[i]) for i, name in enumerate(STATS[:n])}
++
++    def slips(self) -> int:
++        """Timing slips at the device: the DAC ran dry, the ADC lost samples."""
++        c = self.counters()
++        return c.get("tx_underruns", 0) + c.get("rx_dev_overflows", 0)
++
++    def stats(self) -> dict:
++        out = self.counters()
++        fs = self.fs
++        out.update(tx_n=self.tx_n, rx_n=self.rx_n, k_tx=self.k_tx, k_rx=self.k_rx,
++                   ahead_ms=round(self.ahead / fs * 1e3, 1),
++                   bulk_target_ms=round(out.get("bulk_target", 0) / fs * 1e3, 1),
++                   tx_queue_ms=round((self.tx_position() - self.tx_played()) / fs * 1e3, 1),
++                   rx_waiting_ms=round(self.rx_waiting() / fs * 1e3, 1))
++        out.pop("bulk_target", None)
++        out.pop("tx_played", None)
++        if self.config_errors:
++            out["config_errors"] = dict(self.config_errors)
++        e = self.error()
++        if e:
++            out["error"] = e
++        return out
++
++
++def _new_block(uri: str, kind: str) -> int:
++    """A radio block of this kind is being made: its flowgraph's generation (the first sink or source of a
++    newer flowgraph - the radio watchdog starting the radio again - gets a new engine, as gr-iio's blocks
++    get a new libiio context)."""
++    with _lock:
++        made = _made.setdefault(uri, collections.Counter())
++        made[kind] += 1
++        return made[kind]
++
++
++def engine(uri: str, fs: float, gen: int) -> Engine:
++    """The engine of flowgraph generation `gen` on this radio.  A newer generation stops the older engine
++    first (its threads, its device buffers: the radio is free for the new one, and two never feed one fake
++    slot), then frees it in the background."""
++    with _lock:
++        e = _engines.get(uri)
++        if e is not None and getattr(e, "gen", 0) >= gen:
++            return e
++        old = e
++        if old is not None:
++            old.stop()
++        e = Engine(uri, fs)
++        e.gen = gen
++        _engines[uri] = e
++    if old is not None:
++        threading.Thread(target=old.close, name="native-close", daemon=True).start()
++    return e
++
++
++def engine_for(uri: str | None = None) -> Engine | None:
++    """The engine of the newest flowgraph on this radio (uri None: the only one there is)."""
++    with _lock:
++        if uri is not None:
++            return _engines.get(uri)
++        return next(iter(_engines.values())) if len(_engines) == 1 else None
++
++
++# ============================================================================ the flowgraph's stand-ins
++def _make_blocks():
++    from gnuradio import gr
++
++    class _Radio:
++        def _setup(self, uri, kind):
++            self.uri = uri
++            self.fs = 4e6
++            self.e = None
++            self._pending = []                      # settings made before the sample rate is known
++            self.gen = _new_block(uri, kind)
++
++        def _eng(self) -> Engine:
++            if self.e is None:
++                self.e = engine(self.uri, self.fs, self.gen)
++                self.e.blocks += 1
++                for k, v, sv in self._pending:
++                    self.e.config(k, v, sv)
++                self._pending = []
++            return self.e
++
++        def _set(self, key, value=0.0, svalue=""):
++            if self.e is None:
++                self._pending.append((key, value, svalue))
++            else:
++                self.e.config(key, value, svalue)
++
++        def set_len_tag_key(self, key=""):
++            pass
++
++        def set_samplerate(self, samplerate):
++            self.fs = float(samplerate)
++            self._eng()
++
++        def set_filter_params(self, filter_source="Auto", *args):
++            self._eng().config("rate", self.fs, str(filter_source))
++
++        def start(self):
++            self._eng().start()
++            return True
++
++        def stop(self):
++            if self.e is not None:
++                self.e.stop()
++            return True
++
++    class fmcomms2_sink_fc32(_Radio, gr.sync_block):
++        """Stand-in for gr-iio's FMCOMMS2/Pluto Sink: the flowgraph's samples go to the native engine."""
++
++        def __init__(self, uri, ch_en=(True, True), buffer_size=32768, cyclic=False):
++            gr.sync_block.__init__(self, name="native_fmcomms2_sink", in_sig=[np.complex64], out_sig=None)
++            self._setup(uri, "sink")
++            self.set_output_multiple(SINK_CHUNK)
++
++        def set_bandwidth(self, bandwidth):
++            self._set("tx_bw", float(bandwidth))
++
++        def set_frequency(self, frequency):
++            self._set("tx_lo", float(frequency))
++
++        def set_attenuation(self, chan, attenuation):
++            if int(chan) == 0:
++                self._set("tx_atten", float(attenuation))
++
++        def work(self, input_items, output_items):
++            return self._eng().tx_write(input_items[0], SINK_CHUNK)
++
++    class fmcomms2_source_fc32(_Radio, gr.sync_block):
++        """Stand-in for gr-iio's FMCOMMS2/Pluto Source: samples from the native engine's receive ring."""
++
++        def __init__(self, uri, ch_en=(True, True), buffer_size=32768):
++            gr.sync_block.__init__(self, name="native_fmcomms2_source", in_sig=None, out_sig=[np.complex64])
++            self._setup(uri, "source")
++            self.set_output_multiple(SOURCE_CHUNK)
++
++        def set_frequency(self, frequency):
++            self._set("rx_lo", float(frequency))
++
++        def set_bandwidth(self, bandwidth):
++            self._set("rx_bw", float(bandwidth))
++
++        def set_gain_mode(self, chan, mode):
++            if int(chan) == 0:
++                self._set("rx_gain_mode", 0.0, str(mode))
++
++        def set_gain(self, chan, gain):
++            if int(chan) == 0:
++                self._set("rx_gain", float(gain))
++
++        def set_quadrature(self, on):
++            self._set("quadrature", 1.0 if on else 0.0)
++
++        def set_rfdc(self, on):
++            self._set("rfdc", 1.0 if on else 0.0)
++
++        def set_bbdc(self, on):
++            self._set("bbdc", 1.0 if on else 0.0)
++
++        def work(self, input_items, output_items):
++            out = output_items[0]
++            n = len(out) - len(out) % SOURCE_CHUNK
++            return self._eng().rx_read(out[:n] if n else out, SOURCE_CHUNK)
++
++    return fmcomms2_sink_fc32, fmcomms2_source_fc32
++
++
++def install(tx_n: int | None = None, rx_n: int | None = None, k_tx: int | None = None, k_rx: int | None = None,
++            ahead_ms: float | None = None, prio: int | None = None, fake_slot: int | None = None) -> str:
++    """Make `from gnuradio import iio` give the native stand-ins (before the flowgraph is loaded).  With the
++    fake ANTSDRs (fake_slot: this station's slot) they plug into the fake air instead of libiio.  Raises,
++    changing nothing, when the engine can't run here; returns a line for the console."""
++    import gnuradio
++    for k, v in (("tx_n", tx_n), ("rx_n", rx_n), ("k_tx", k_tx), ("k_rx", k_rx), ("ahead_ms", ahead_ms),
++                 ("prio", prio)):
++        if v is not None:
++            _settings[k] = v
++    line = probe(fake=fake_slot is not None)
++    sink, source = _make_blocks()
++    mod = types.ModuleType("gnuradio.iio")
++    mod.__doc__ = "WaveLink native radio engine (stand-ins for gr-iio's FMCOMMS2/Pluto blocks)"
++    mod.fmcomms2_sink_fc32 = sink
++    mod.fmcomms2_source_fc32 = source
++    mod.pluto_sink = sink
++    mod.pluto_source = source
++    mod.NATIVE = True
++    if fake_slot is not None:                       # (fake ANTSDRs: the air's clock is the radio clock)
++        from . import fake_antsdr
++        fake_antsdr._DEFAULT_SLOT[0] = int(fake_slot)
++        mod.FAKE = True
++        mod.get_pluto_uri = lambda: "fake:"
++    else:
++        mod.get_pluto_uri = lambda: "ip:192.168.1.10"
++    sys.modules["gnuradio.iio"] = mod
++    gnuradio.iio = mod
++    s = _settings
++    return (f"{line}: TX buffers {s['k_tx']} x {s['tx_n']}, RX buffers {s['k_rx']} x {s['rx_n']}, "
++            f"flowgraph ahead {s['ahead_ms']:g} ms" + ("" if s["prio"] else ", no real-time priority"))
++
++
++def installed() -> bool:
++    return bool(getattr(sys.modules.get("gnuradio.iio"), "NATIVE", False))
+diff --git a/wavelink/radio_base.py b/wavelink/radio_base.py
+index b2f9042..1ceb9e4 100644
+--- a/wavelink/radio_base.py
++++ b/wavelink/radio_base.py
+@@ -203,6 +203,7 @@ class RadioBase:
+         self.mixer = TxMixer(cfg)
+         self.on_frame = lambda f: None
+         self.on_reject = lambda reason, code: None
++        self._rx_base = [code_index_for(node_addr), BROADCAST_CODE]
+         self.demod = Demodulator(cfg, [code_index_for(node_addr), BROADCAST_CODE],
+                                  on_frame=self._frame, on_reject=self._reject)
+         self._spec_lock = threading.Lock()
+@@ -295,6 +296,10 @@ class RadioBase:
+         """fn(code, receive index) -> True: the link layer knows this burst already (don't decode it)."""
+         self.demod.detect_filter = fn
+ 
++    def set_extra_rx_codes(self, codes):
++        """Search these codes too, besides ours and the broadcast code (game mode: GAME_CODE)."""
++        self.demod.set_codes(self._rx_base + [int(c) for c in codes if int(c) not in self._rx_base])
++
+     def set_search_windows(self, windows, until: int = 0):
+         """Slot-aware search (see Demodulator.set_windows); None: search everywhere."""
+         self.demod.set_windows(windows, until)
+diff --git a/wavelink/tdma.py b/wavelink/tdma.py
+index 348fef5..936399b 100644
+--- a/wavelink/tdma.py
++++ b/wavelink/tdma.py
+@@ -66,7 +66,7 @@ import random
+ import struct
+ from dataclasses import dataclass
+ 
+-from .config import BROADCAST_ADDR, BROADCAST_CODE, code_index_for
++from .config import BROADCAST_ADDR, BROADCAST_CODE, GAME_CODE, code_index_for
+ 
+ TICK_S = 0.00025                 # unit of the slot plan
+ GUARD_S = 0.0005                 # gap between slots
+@@ -125,10 +125,20 @@ SEC_PLAN, SEC_NEXT, SEC_ACK, SEC_LINK, SEC_TFB, SEC_DUP, SEC_JREQ = 1, 2, 3, 4,
+ SEC_GAME = 8                             # 1 byte: the sender's game flags (older stations skip it)
+ GAME_RACE, GAME_OTHER, GAME_PLAN = 1, 2, 4   # racing / a real-time game needing normal slots / (the lead)
+                                              # the plan in force is a game-mode plan
++GAME_CODE_OK, GAME_ON_CODE = 8, 16       # we can receive GAME_CODE (every station says so) / (the lead) car
++                                         # updates go on GAME_CODE, beside the header, and every station
++                                         # receives it
++GAME_QAM_OK, GAME_QAM = 32, 64           # our broadcasts reach every station at 16-QAM 1/2 (a racer says so) /
++                                         # (the lead) car updates go at 16-QAM 1/2: half the airtime of QPSK
++GAME_QAM_MCS = "16qam-1/2"
++GAME_QAM_ON, GAME_QAM_STAY = "16qam-2/3", "16qam-1/2"   # every link good for this to switch to it / to keep it
+ GAME_HOLD_S = 1.5                        # a station races this long after its last game section
+ GAME_GATHER_S = 0.4                      # (lead) a race seen: wait this long for every racer's game section
+ GAME_HDR_BYTES = 40                      # a game-mode slot's room for the header (MAC header, FIX, game,
+                                          # timing feedback, link table); the lead's adds its plan
++GAME_MSG_MS = 12                         # game mode: a slot whose owner has short messages queued (a live
++                                         # announcement, the lobby, chat: <= 2 fragments) grows this much
++                                         # until they are out; files wait for the race to end
+ 
+ FIX = struct.Struct(">IHBBBH")           # tx_sample, nonce, status, want_ms, lead, lead_seen
+ REC = struct.Struct(">BBHHHHbB")         # sender, acker, msg_id, count, base, trigger, snr, nbm
+@@ -140,6 +150,29 @@ JREQ = struct.Struct(">BHB")             # station, nonce, want (ms): a join req
+ NO_TRIGGER = 0xFFFF
+ 
+ 
++class LateDgram:
++    """A datagram built at the last moment (a racing car's state): the slot keeps room for `size` payload
++    bytes, and build(ctx) makes the payload when the radio is about to need it (a radio that can't wait,
++    at once).  ctx: dict(k=the burst's start sample, tx_now=the transmit sample count then, fs).
++    build returns (payload, on_sent) or None (nothing to send then); on_sent() runs once the burst is in
++    the transmit stream.  game: a game state (game mode may put it on GAME_CODE beside the header)."""
++    __slots__ = ("build", "size", "game")
++
++    def __init__(self, build, size: int, game: bool = False):
++        self.build, self.size, self.game = build, int(size), bool(game)
++
++
++class _Late:
++    """A slot's placeholder for a LateDgram: len() is the room kept for it (MAC header + payload)."""
++    __slots__ = ("dst", "lb", "n")
++
++    def __init__(self, dst: int, lb: LateDgram, n: int):
++        self.dst, self.lb, self.n = dst, lb, n
++
++    def __len__(self):
++        return self.n
++
++
+ # ============================================================================ plan and timeline
+ @dataclass(frozen=True)
+ class Plan:
+@@ -352,6 +385,11 @@ class Tdma:
+         self.game_mode = False               # the plan in force is a game-mode plan
+         self.allow_game_mode = True          # (lead) --game-mode off: never
+         self._game_t = None                  # (lead) since when a race is seen
++        self.game_code_on = False            # game mode: car updates on GAME_CODE beside the header
++        self.game_qam = False                # game mode: car updates at GAME_QAM_MCS
++        self._qam_ok = False                 # our links would carry them at GAME_QAM_MCS
++        self._game_msg: dict[int, float] = {}  # (lead) station -> when it last wanted room for short messages
++        self._game_listen = False            # our receiver searches GAME_CODE too
+         self.want_ms = IDLE_MS
+         self._want_hi_t = 0.0
+         self._grow_t = None                  # (lead) since when a slot has wanted to grow
+@@ -601,7 +639,7 @@ class Tdma:
+             n = int(fn()) if callable(fn) else 0
+         except Exception:
+             n = 0
+-        return self._blen(n, self.mac.control_mcs()) if n else 0
++        return self._blen(n, self._game_mcs()) if n else 0
+ 
+     def _game_lens(self, now: float):
+         """Game mode (lead): while a station of the plan races (its game section, or our own game hub) and
+@@ -621,13 +659,24 @@ class Tdma:
+             flags[a] = flags.get(a, 0) | GAME_RACE
+         if (not self.allow_game_mode or not any(f & GAME_RACE for f in flags.values())
+                 or any(f & GAME_OTHER for f in flags.values())):
+-            self.game_mode, self._game_t = False, None
++            self.game_mode, self._game_t, self.game_code_on = False, None, False
++            self._set_game_listen(False)
+             return None
+         if self._game_t is None:
+             self._game_t = now
+         if not self.game_mode and now - self._game_t < GAME_GATHER_S:
+             return None                            # (one plan change for all the racers, not one each)
+         self.game_mode = True
++        # car updates beside the header on GAME_CODE: if every station of the plan can receive it and none
++        # owns it (a station that can't: they go after the header on the broadcast code, as before)
++        caps = {a: f for a, (f, t) in self.games.items() if now - t < 5.0}
++        self.game_code_on = (self._can_listen() and GAME_CODE not in self.members
++                             and all(caps.get(a, 0) & GAME_CODE_OK for a in self.members))
++        self._set_game_listen(self.game_code_on)
++        # car updates at 16-QAM 1/2: if every racer's broadcasts reach every station well enough
++        racers = [a for a, f in flags.items() if f & GAME_RACE]
++        self.game_qam = bool(racers) and all((self._qam_check() if a == self.addr else caps.get(a, 0) & GAME_QAM_OK)
++                                             for a in racers)
+         hmcs = self.mac.control_mcs()
+         # (a racer's car update: the same length on every station - the hub's longest one, sealed)
+         car = self._car_len() or self._blen(100, hmcs)
+@@ -637,12 +686,64 @@ class Tdma:
+             race = flags.get(a, 0) & GAME_RACE
+             # (the lead's header carries its plan, and the next one while a change is announced: a lead
+             #  that doesn't race has room for both, or its header would run past its slot; a racing
+-            #  lead's car update makes way for it instead - only while a station joins or leaves)
+-            room = GAME_HDR_BYTES + (plan * (1 if race else 2) if a == self.addr else 0)
+-            ms = (self._blen(room, hmcs) + (car if race else 0)) / self.fs * 1e3 + GUARD_S * 1e3 + 1.0
++            #  lead's car update makes way for it instead - only while a station joins or leaves.  With
++            #  the car beside the header, the header has room for both)
++            # (room for both plans: the MAC header, FIX and game section (20 bytes), PLAN and NEXT; without NEXT
++            #  that leaves the room of one plan for ACK records, timing feedback and the link table)
++            two = not race or self.game_code_on
++            room = (20 + 2 * plan if two else GAME_HDR_BYTES + plan) if a == self.addr else GAME_HDR_BYTES
++            hdr = self._blen(room, hmcs)
++            if race:
++                body = max(hdr, car) if self.game_code_on else hdr + car
++            else:
++                body = hdr
++            ms = body / self.fs * 1e3 + GUARD_S * 1e3 + 1.0
++            # short messages queued (the owner's wish is beyond this slot, see _build_slot): GAME_MSG_MS more
++            # until SHRINK_S after it last wished so
++            wish = self.want_ms if a == self.addr else (self.members.get(a) or {}).get("want") or 0
++            if wish > ms + 1.0:
++                self._game_msg[a] = now
++            if now - self._game_msg.get(a, -1e9) < SHRINK_S:
++                ms += GAME_MSG_MS
+             out[a] = int(math.ceil(ms * 1e-3 / TICK_S))
+         return out
+ 
++    def _qam_check(self) -> bool:
++        """Our broadcasts (at the power of a two-code slot) reach every station of the plan at 16-QAM 1/2:
++        all of them good for GAME_QAM_ON to start, for GAME_QAM_STAY to keep it."""
++        mac = self.mac
++        lad = mac.ladder
++        need = GAME_QAM_STAY if self._qam_ok else GAME_QAM_ON
++        if need not in lad or GAME_QAM_MCS not in lad:
++            self._qam_ok = False
++            return False
++        mem = [a for a in self.members_now() if a != self.addr]
++        bo = self._slot_bo(2)
++        ok = bool(mem) and all(mac._level(a, bo) >= lad.index(need) for a in mem)
++        self._qam_ok = ok
++        return ok
++
++    def _game_mcs(self) -> str:
++        """The modulation-coding of our car updates: 16-QAM 1/2 while the lead's game mode says so."""
++        return GAME_QAM_MCS if (self.game_mode and self.game_qam) else self.mac.control_mcs()
++
++    def _can_listen(self) -> bool:
++        """Our receiver can search GAME_CODE as well (and it isn't our own code)."""
++        return self.addr != GAME_CODE and callable(getattr(self.radio, "set_extra_rx_codes", None))
++
++    def _set_game_listen(self, on: bool):
++        """Search GAME_CODE too while the game mode in force puts car updates there (the receiver's
++        correlators cost CPU time per code, so not otherwise)."""
++        on = bool(on) and self._can_listen()
++        if on == self._game_listen:
++            return
++        self._game_listen = on
++        try:
++            self.radio.set_extra_rx_codes([GAME_CODE] if on else [])
++            self.stats["game_listen_changes"] += 1
++        except Exception as e:
++            self.mac.log("receive codes error", repr(e))
++
+     @staticmethod
+     def _settle(want: int, cur: int | None, hi_t: float, now: float) -> tuple:
+         """A slot's length (ticks) in the next plan, and when its owner last wanted (about) as much:
+@@ -817,6 +918,8 @@ class Tdma:
+ 
+     # ------------------------------------------------------------------ slot assembly
+     def _emit(self, k: int, code: int, body: bytes, mcs: str, bo: int) -> int | None:
++        if isinstance(body, _Late):
++            return self._emit_late(k, code, body, mcs, bo)
+         body = bytearray(body)
+         body[1] = (body[1] & 0x07) | (min(31, int(bo)) << 3)
+         sealed = self.mac._seal(bytes(body))
+@@ -826,6 +929,47 @@ class Tdma:
+             self.stats["late"] += 1
+         return end
+ 
++    def _emit_late(self, k: int, code: int, late: _Late, mcs: str, bo: int) -> int | None:
++        """A LateDgram's burst: the radio asks for the bytes just before it needs them (send_late), or a
++        radio that can't wait gets them now."""
++        from .mac import HDR, T_DGRAM, PRIO_CONTROL
++        mac = self.mac
++        gain = -float(bo) if bo else 0.0
++
++        def build(tx_now):
++            try:
++                r = late.lb.build(dict(k=int(k), tx_now=int(tx_now), fs=self.fs))
++            except Exception as e:
++                mac.log("late datagram error", repr(e))
++                return None
++            if not r:
++                return None
++            payload, on_sent = r
++            body = bytearray(HDR.pack(T_DGRAM, PRIO_CONTROL, late.dst, self.addr, 0) + payload)
++            body[1] = (body[1] & 0x07) | (min(31, int(bo)) << 3)
++
++            def sent():
++                mac.stats["dgram_tx"] += 1
++                if on_sent is not None:
++                    on_sent()
++            return mac._seal(bytes(body)), sent
++
++        send_late = getattr(self.radio, "send_late", None)
++        if send_late is None:
++            r = build(self.radio.tx_count())
++            if r is None:
++                return None
++            sealed, sent = r
++            end = self.radio.send_at(code, sealed, mcs, int(k), gain_db=gain)
++            if end is None:
++                self.stats["late"] += 1
++            else:
++                sent()
++            return end
++        send_late(code, mcs, int(k), gain, build)
++        self.stats["late_built"] += 1
++        return None
++
+     def _slot_bo(self, ncodes: int) -> int:
+         """One power for the whole slot, equal on every code: what the station that needs most power
+         needs (everyone must decode the header), and with more than two codes 10 log10(codes / 2)
+@@ -856,7 +1000,8 @@ class Tdma:
+             self._own_hdr.append((k0 + self.D, k0))
+         hmcs = mac.control_mcs()
+         # (racing: the header leaves room for our car update - in a game-mode slot there is no more)
+-        reserve = self._car_len() if self._own_game_flags() & GAME_RACE else 0
++        reserve = (self._car_len() if self._own_game_flags() & GAME_RACE and self._game_code() == BROADCAST_CODE
++                   else 0)                         # (on GAME_CODE the car update goes beside the header)
+         hdr = self._header_body(n, k0, budget=self._max_body(max(0, k_end - k0 - reserve), hmcs))
+         h_len = self._blen(len(hdr), hmcs)
+         # (slot sources' first burst on the broadcast code starts right after the header: with the
+@@ -892,7 +1037,13 @@ class Tdma:
+         used = max(cursor.values()) - k0
+         # airtime to ask for in the next header: a data slot while work is left (big enough for at
+         # least one more of the frames that did not fit), else what this slot used
+-        if more:
++        if self.game_mode:
++            # game mode: fixed slots - a wish beyond this one means short messages are waiting (a live
++            # announcement, the lobby, chat), and the lead adds GAME_MSG_MS; files wait for the race to end
++            short = more and any(m.has_work() and len(m.frags) <= 2 and m.state.value in ("queued", "sending")
++                                 for msgs in list(mac.out.values()) for m in msgs)
++            self.want_ms = int(math.ceil(used / self.fs * 1e3 + GUARD_S * 1e3 + 1.0 + (GAME_MSG_MS if short else 0)))
++        elif more:
+             self.want_ms = int(min(MAX_SLOT_MS, math.ceil(need_ms + GUARD_S * 1e3 + 0.6)))
+         else:
+             self.want_ms = max(IDLE_MS, int(math.ceil(used / self.fs * 1e3 + GUARD_S * 1e3 + 1.0)))
+@@ -923,6 +1074,10 @@ class Tdma:
+             try:
+                 for item in fn() or ():
+                     dst, payload = item[0], item[1]
++                    if isinstance(payload, LateDgram):   # (built when the radio needs it)
++                        code = self._game_code() if payload.game else code_index_for(dst)
++                        work[code].append(self._late_maker(dst, payload))
++                        continue
+                     commit = item[2] if len(item) > 2 else None
+                     work[code_index_for(dst)].append(self._dgram_maker(dst, payload, None, commit))
+             except Exception as e:
+@@ -971,6 +1126,27 @@ class Tdma:
+             return [(body, mcs)], 0, 0
+         return make
+ 
++    def _late_maker(self, dst: int, lb: LateDgram):
++        """A LateDgram at the most robust rate (a game state: the game mode's, see _game_mcs): room for its
++        longest payload now, the bytes later."""
++        mac = self.mac
++
++        def make(bo, cur, k_end, now, tx_now):
++            from .mac import HDR
++            mcs = self._game_mcs() if lb.game else mac.control_mcs()
++            n = HDR.size + lb.size
++            ln = self._blen(n, mcs)
++            if cur + ln > k_end:
++                mac.stats["dgram_no_room"] += 1
++                return [], ln, 0
++            return [(_Late(dst, lb, n), mcs)], 0, 0
++        return make
++
++    def _game_code(self) -> int:
++        """The code a game state goes on: GAME_CODE beside the header while the lead's game mode says so,
++        else the broadcast code (after the header)."""
++        return GAME_CODE if (self.game_mode and self.game_code_on) else BROADCAST_CODE
++
+     def _beacon_maker(self):
+         mac = self.mac
+ 
+@@ -1114,6 +1290,14 @@ class Tdma:
+             self.stats["plan_relayed"] += 1
+         gf = (self._own_game_flags() & (GAME_RACE | GAME_OTHER)) | (GAME_PLAN if self.role == LEAD
+                                                                     and self.game_mode else 0)
++        if self._can_listen():
++            gf |= GAME_CODE_OK
++        if self.role == LEAD and self.game_mode and self.game_code_on:
++            gf |= GAME_ON_CODE
++        if self.role == LEAD and self.game_mode and self.game_qam:
++            gf |= GAME_QAM
++        if gf & GAME_RACE and self.game_mode and self._qam_check():
++            gf |= GAME_QAM_OK
+         if gf and not join:                        # (game mode: tells the lead we race; the lead: its plan)
+             secs += _sec(SEC_GAME, bytes([gf]))
+         opt = []                                   # optional sections, most important first
+@@ -1256,6 +1440,9 @@ class Tdma:
+                 self.stats["bad_sections"] += 1
+         if self.role != LEAD and src == self.lead_id:
+             self.game_mode = bool(game & GAME_PLAN)    # (members: what the lead says)
++            self.game_code_on = bool(game & GAME_ON_CODE)
++            self.game_qam = bool(game & GAME_QAM)
++            self._set_game_listen(self.game_mode and self.game_code_on)
+         n_full = plan_cur[0] if plan_cur else self._full_cycle(msg_id)
+         seen_full = None
+         if n_full is not None:                     # (lead_seen: a cycle number up to the header's own)
+diff --git a/wavelink/web/server.py b/wavelink/web/server.py
+index 50d74aa..2660e39 100644
+--- a/wavelink/web/server.py
++++ b/wavelink/web/server.py
+@@ -80,6 +80,10 @@ def host_allowed(host: str | None) -> bool:
+ def make_handler(node):
+     class H(BaseHTTPRequestHandler):
+         protocol_version = "HTTP/1.1"
++        # TCP_NODELAY: a response is two writes (headers, body) and an event stream many small ones; with
++        # Nagle's algorithm each waited for the browser's delayed ACK of the one before (~40 ms): the race
++        # page's posts and every car update pushed to the page sat that long on localhost.
++        disable_nagle_algorithm = True
+ 
+         def log_message(self, *a):
+             pass
+diff --git a/wavelink/web/static/race.js b/wavelink/web/static/race.js
+index b95c70a..4d15095 100644
+--- a/wavelink/web/static/race.js
++++ b/wavelink/web/static/race.js
+@@ -2,8 +2,9 @@
+ /* Slot Rush: top-down combat racing across 5 RF-themed biomes.
+ 
+    Every station drives its own car here (physics at 120 steps per second) and posts the car's
+-   state to its station 20 times a second; the station broadcasts the newest state in its own
+-   time slot (games/hub.py).  The other cars arrive as 'race' events and are drawn where their
++   state to its station with every frame (up to 60 times a second: the station builds each car update
++   from the newest state just before it goes on air, so a fresher state is a younger update); the
++   station broadcasts the newest state in its own time slot (games/hub.py).  The other cars arrive as 'race' events and are drawn where their
+    last state says they are now (dead reckoning, blended over 0.1 s).  Hits are decided by the
+    victim's station: it simulates incoming missiles against its own exact position, checks
+    mines when it drives over them and EMPs against where it was when they went off.
+@@ -145,7 +146,7 @@ const RACE = {
+     left: false, right: false, gas: false, brake: false, autoGas: false,
+     steerPid: null, gasPids: new Set(), brakePids: new Set(),
+   },
+-  raf: 0, last: 0, acc: 0, postT: 0, posting: false, outEv: [], eid: 0, missiles: [], mines: [], fx: [],
++  raf: 0, last: 0, acc: 0, postT: 0, POST_MS: 15, posting: false, outEv: [], eid: 0, missiles: [], mines: [], fx: [],
+   rain: [], splash: [], tiles: new Map(), hudT: 0, msgs: [], results: null, syncT: 0, laps: 3, seatN: 2,
+   biome: 0, B: BIOMES[0], BIOMES, spec: false, specCam: null, quiet: false,
+   cam: { x: 0, y: 0, z: 1 }, hist: [], seen: new Map(), mini: null, lastPos: 0,
+@@ -2139,7 +2140,7 @@ RACE.remoteEvent = function (c, e) {
+   }
+ };
+ 
+-// ====================================================================== network: post my state 20 times a second
++// ====================================================================== network: post my state with every frame (<= 60/s)
+ RACE.post = function () {
+   const c = RACE.me;
+   if (RACE.posting || !RACE.rid) return;
+@@ -2191,7 +2192,7 @@ RACE.frame = function (now) {
+   const tg = RACE.tg();
+   RACE.placeRemotes(tg);
+   RACE.moveMissiles(tg);
+-  if (now - RACE.postT >= 50) { RACE.postT = now; RACE.post(); }
++  if (now - RACE.postT >= RACE.POST_MS) { RACE.postT = now; RACE.post(); }
+   if (!GC.open) { RACE.keys.clear(); RACE.syncTouchOverlay(); SFX.engineStop(); return; }
+   RACE.syncTouchOverlay();
+   RACE.sounds(tg);

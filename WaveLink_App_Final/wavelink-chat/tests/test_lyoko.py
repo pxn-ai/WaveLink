@@ -34,7 +34,6 @@ from wavelink.node import Node
 from wavelink.radio_sim import SimAir
 from wavelink.web.server import serve
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RESULTS = []
 
 
@@ -270,7 +269,6 @@ def part2_rf_air():
 async def _browser_checks(base_a, base_b, base_c, alice, bob, carol):
     from playwright.async_api import async_playwright
 
-    odd_glb_path = os.path.join(ROOT, "wavelink", "web", "static", "models", "lyoko", "odd.glb")
     ext_requests = []
     bad_http = []
     page_errors = []
@@ -401,14 +399,39 @@ async def _browser_checks(base_a, base_b, base_c, alice, bob, carol):
                   follow_0 == 0 and follow_free == -1 and carol.hub.stats.get("lyoko_tx", 0) == 0,
                   {"follow_0": follow_0, "follow_free": follow_free, "carol_tx": carol.hub.stats.get("lyoko_tx", 0)})
 
-            # Hybrid .glb loader check: procedural when absent, then live .glb when dropped in
-            absent_res = await da.evaluate("LYOKO.loadModel('odd', { forceProbe: true }).then(r => ({ source: r.source, hasRoot: !!r.root }))")
-            with open(odd_glb_path, "wb") as f:
-                f.write(build_minimal_glb())
+            # Ensure that a missing source or a broken attachment cannot silently
+            # replace one of the bundled warriors or monsters with a procedural rig.
+            assets = await da.evaluate("""async () => {
+              const result = {};
+              for (const def of [...LY_CHARS, ...LY_MON_DEFS]) {
+                const m = await LYOKO.loadModel(def.slug);
+                const held = [];
+                m.root?.traverse(part => {
+                  if (part.userData.equipment && part.parent?.isBone) held.push(part.name);
+                });
+                result[def.slug] = { source: m.source, clips: Object.keys(m.actions), held };
+                disposeLyokoObject(m.root, LYOKO.state);
+              }
+              return result;
+            }""")
+            check("five animated warriors and four monster models load from bundled assets",
+                  len(assets) == 9 and all(a["source"] == "glb" for a in assets.values())
+                  and all(set(assets[name]["clips"]) == {"idle", "run", "jump", "attack"}
+                          for name in ("odd", "aelita", "yumi", "ulrich", "william"))
+                  and [len(assets[name]["held"]) for name in ("yumi", "ulrich", "william")] == [2, 2, 1])
+
+            # Probe a test-only name without changing any installed artwork.
+            probe_url = "**/static/models/lyoko/loaderprobe.glb"
+            absent_res = await da.evaluate("LYOKO.loadModel('loaderprobe', { forceProbe: true }).then(r => ({ source: r.source, hasRoot: !!r.root }))")
+            fixture = build_minimal_glb()
+            await da.route(probe_url, lambda route: route.fulfill(
+                status=200, content_type="model/gltf-binary",
+                body=b"" if route.request.method == "HEAD" else fixture,
+            ))
             try:
                 glb_res = await da.evaluate("""(async () => {
                   LYOKO.clearModelCache();
-                  const r = await LYOKO.loadModel('odd', { forceProbe: true });
+                  const r = await LYOKO.loadModel('loaderprobe', { forceProbe: true });
                   let hasShadow = false;
                   r.root?.traverse((n) => { if (n.isMesh && n.castShadow) hasShadow = true; });
                   const b = r.root ? new THREE.Box3().setFromObject(r.root) : null;
@@ -416,8 +439,7 @@ async def _browser_checks(base_a, base_b, base_c, alice, bob, carol):
                   return { source: r.source, children: r.root ? r.root.children.length : 0, hasShadow, height: +h.toFixed(2) };
                 })()""")
             finally:
-                if os.path.exists(odd_glb_path):
-                    os.remove(odd_glb_path)
+                await da.unroute(probe_url)
             check("hybrid loader falls back to procedural when .glb absent and loads/scales valid .glb override with shadows",
                   absent_res["source"] == "procedural" and absent_res["hasRoot"]
                   and glb_res["source"] == "glb" and glb_res["children"] >= 1

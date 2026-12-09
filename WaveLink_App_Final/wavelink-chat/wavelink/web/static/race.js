@@ -2,8 +2,9 @@
 /* Slot Rush: top-down combat racing across 5 RF-themed biomes.
 
    Every station drives its own car here (physics at 120 steps per second) and posts the car's
-   state to its station 20 times a second; the station broadcasts the newest state in its own
-   time slot (games/hub.py).  The other cars arrive as 'race' events and are drawn where their
+   state to its station with every frame (up to 60 times a second: the station builds each car update
+   from the newest state just before it goes on air, so a fresher state is a younger update); the
+   station broadcasts the newest state in its own time slot (games/hub.py).  The other cars arrive as 'race' events and are drawn where their
    last state says they are now (dead reckoning, blended over 0.1 s).  Hits are decided by the
    victim's station: it simulates incoming missiles against its own exact position, checks
    mines when it drives over them and EMPs against where it was when they went off.
@@ -145,7 +146,7 @@ const RACE = {
     left: false, right: false, gas: false, brake: false, autoGas: false,
     steerPid: null, gasPids: new Set(), brakePids: new Set(),
   },
-  raf: 0, last: 0, acc: 0, postT: 0, posting: false, outEv: [], eid: 0, missiles: [], mines: [], fx: [],
+  raf: 0, last: 0, acc: 0, postT: 0, POST_MS: 15, posting: false, outEv: [], eid: 0, missiles: [], mines: [], fx: [],
   rain: [], splash: [], tiles: new Map(), hudT: 0, msgs: [], results: null, syncT: 0, laps: 3, seatN: 2,
   biome: 0, B: BIOMES[0], BIOMES, spec: false, specCam: null, quiet: false,
   cam: { x: 0, y: 0, z: 1 }, hist: [], seen: new Map(), mini: null, lastPos: 0,
@@ -2139,7 +2140,7 @@ RACE.remoteEvent = function (c, e) {
   }
 };
 
-// ====================================================================== network: post my state 20 times a second
+// ====================================================================== network: post my state with every frame (<= 60/s)
 RACE.post = function () {
   const c = RACE.me;
   if (RACE.posting || !RACE.rid) return;
@@ -2191,7 +2192,7 @@ RACE.frame = function (now) {
   const tg = RACE.tg();
   RACE.placeRemotes(tg);
   RACE.moveMissiles(tg);
-  if (now - RACE.postT >= 50) { RACE.postT = now; RACE.post(); }
+  if (now - RACE.postT >= RACE.POST_MS) { RACE.postT = now; RACE.post(); }
   if (!GC.open) { RACE.keys.clear(); RACE.syncTouchOverlay(); SFX.engineStop(); return; }
   RACE.syncTouchOverlay();
   RACE.sounds(tg);
