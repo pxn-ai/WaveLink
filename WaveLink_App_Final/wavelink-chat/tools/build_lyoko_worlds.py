@@ -139,10 +139,42 @@ def prepare(slug, name, site, scale, exclude):
         chosen = pts[np.argmin(cost)].round(3).tolist()
         used.append(chosen)
         return chosen
-    pads = [nearby(x,z) for x,z in [(0,10),(3,10),(-3,10),(0,13)]]
-    items = [nearby(x,z) for x,z in [(-6,5),(7,5),(-6,-4),(0,-8),(7,-4)]]
+    # Choose a broad landing site away from the tower. Measure clearance against
+    # both ledges and upright geometry, then keep the squad and patrol on one floor.
+    solid_grid = np.zeros(grid.shape, dtype=bool)
+    for tri in (np.asarray(solid)-origin)*scale:
+        bounds = np.round(tri[:,[0,2]] / 1.5-low).astype(int)
+        lo = np.maximum(0,bounds.min(0)); hi = np.minimum(np.array(grid.shape)-1,bounds.max(0))
+        if np.any(hi<lo):
+            continue
+        section = np.s_[lo[0]:hi[0]+1,lo[1]:hi[1]+1]
+        h = grid[section]
+        solid_grid[section] |= (h+.3<tri[:,1].max()) & (h+2.6>tri[:,1].min())
+    walk = mask & ~solid_grid
+    spaces = distance_transform_edt(np.pad(walk,1))[1:-1,1:-1][mask]
+    distance = np.hypot(pts[:,0],pts[:,2])
+    candidates = np.flatnonzero((distance>55) & (spaces>=2))
+    if not len(candidates):
+        raise ValueError(f"No remote landing area in {slug}")
+    anchor = pts[candidates[np.argmax(np.minimum(spaces[candidates],12)*2
+                                      - np.abs(distance[candidates]-85)*.1)]]
+    walk &= np.abs(grid-anchor[1]) < 3.5
+    areas,_ = label(walk)
+    anchor_cell = np.rint(anchor[[0,2]]/1.5-low).astype(int)
+    connected = areas[tuple(indices.T)] == areas[tuple(anchor_cell)]
+    valid = connected & (spaces>=1)
+    def arrival(dx,dz):
+        cost = (pts[:,0]-anchor[0]-dx)**2+(pts[:,2]-anchor[2]-dz)**2
+        cost += 6*(pts[:,1]-anchor[1])**2 + 3*np.maximum(0,2-spaces)**2
+        for old in used:
+            cost += 1500*np.maximum(0,3.1-np.hypot(pts[:,0]-old[0],pts[:,2]-old[2]))**2
+        point = pts[np.argmin(np.where(valid,cost,np.inf))].round(3).tolist()
+        used.append(point)
+        return point
+    pads = [arrival(dx,dz) for dx,dz in [(-2,0),(2,0),(-2,3.5),(2,3.5)]]
+    items = [arrival(dx,dz) for dx,dz in [(-5,-4),(0,-5),(5,-4),(7,3),(-7,3)]]
+    mons = [arrival(19*np.sin(a),19*np.cos(a)) for a in np.arange(10)*np.pi/5]
     used.clear()
-    mons = [nearby(22*np.sin(a),22*np.cos(a)) for a in np.arange(8)*np.pi/4]
     portals = [nearby(6,11)]
     # Each distinct island gets an arrival point. Large landmasses get several.
     regions, count = label(mask)

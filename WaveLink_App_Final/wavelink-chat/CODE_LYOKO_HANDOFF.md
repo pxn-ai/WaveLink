@@ -1,6 +1,6 @@
 # WaveLink Code Lyoko handoff
 
-Updated 10 December 2026. The working copy is on branch `lyoko`, based on `698d162`. The full-sector, tower, powers and riding changes are local to this checkout. Open this copy to continue.
+Updated 10 December 2026. The new encounter and vehicle changes are in the working copy on branch `lyoko`, based on `a58e434`.
 
 ## What is playable
 
@@ -22,12 +22,34 @@ Updated 10 December 2026. The working copy is on branch `lyoko`, based on `698d1
 
 Mounts activate on contact with their owner's pad. **G** dismounts. **Space** climbs and **Shift** descends in flight. Touch players use **Up**, **Down** and **Dismount**. **WASD** moves, **click** attacks, **E** activates a power and **V** switches shoulders. When Aelita is on the co-op team, she enters the code. A team without Aelita can request her help at the terminal, including in a solo mission. The cooldowns, relay and connected Carthage layout are gameplay adaptations.
 
+## Landing sites and enemies
+
+All four seats start on the same landing site with their vehicles parked at full size. From the first seat, the horizontal distances to the tower are 63 m in Forest, 95 m in Desert, 98 m in Ice, 71 m in Mountain and 81 m in Carthage. The first patrol starts moving on the first simulation frame. Monsters target the nearest living warrior outside the tower. Ground patrols route around obstacles and flying monsters circle the team. A stranded ground patrol can revirtualize across a surface-sector gap after the team transfers.
+
+| Monster | What to watch for in play |
+| --- | --- |
+| Kankrelat | Scurries in a pack, slides while braking on ice and charges the underslung bolt. Other Kankrelats can take friendly fire. |
+| Blok | Turns its turret between laser bursts, a cyan freeze beam and fire rings. Jump onto its cube or shoot its control eye. |
+| Hornet | Buzzes in a circling flight, curls its abdomen for a stinger or venom shot and dives at a marked position. Venom can pool on the ground. |
+| Krab | Strafes, fires forward, stomps nearby and fires downward at a warrior underneath. Leg hits can stagger it and the dorsal eye is exposed from above. |
+| Tarantula | Rears to fire paired foreleg volleys, which wear down Odd’s shield. Also charges on all fours. |
+| Megatank | Rolls and crushes with its shell closed. The open core is vulnerable before a horizontal or vertical sweep. Jump over the horizontal wave or sidestep the vertical wave. Both cross cover. |
+| Creeper | Carthage guard that uses the floor, walls and covered passages. It can pause on a wall to shoot from its jaws. |
+| Manta | Carthage flyer that banks, fires from below its head and releases slow homing mines. Its dorsal eye is vulnerable from above. |
+
+The six surface species appear across five waves. Carthage uses Creepers and Mantas. Mountain has an airborne opening wave, Ice Bloks favor freezing and Desert Megatanks favor broad sweeps. Attack damage, windup times, cooldowns and wave sizes are gameplay tuning. The host announces each attack through the existing event channel. Clients reconstruct the attack locally and the targeted station determines damage.
+
+The monster specification and the supplied WebP stills in `models/` guided attack design and vehicle geometry. The Overboard loads the supplied GLB. The Overbike and Overwing are authored from the supplied vehicle and riding views. The master episode references are the official uploads and the episode guide. A frame-by-frame timing comparison with the animation remains open. [New Order](https://www.youtube.com/watch?v=pF1NtY1OfUE) · [Skidbladnir](https://www.youtube.com/watch?v=3FkGt5YcskM) · [Episode 70 guide](https://en.codelyoko-leguide.fr/en/70)
+
 ## Where to make changes
 
 | File | Responsibility |
 | --- | --- |
 | [lyoko-world.js](wavelink/web/static/lyoko-world.js) | Whole-map loading, surface and wall queries, tower room and lift, Carthage layout, riding clips, Manta and power targeting |
 | [lyoko.js](wavelink/web/static/lyoko.js) | Player movement, camera and body heading, combat, mounted state, multiplayer events and HUD |
+| [lyoko-encounters.js](wavelink/web/static/lyoko-encounters.js) | Wave rosters, navigation, target selection, attack timing, combat geometry, weak spots and articulated poses |
+| [lyoko-vehicles.js](wavelink/web/static/lyoko-vehicles.js) | Parked and mounted vehicle meshes |
+| [build_lyoko_encounter_models.py](tools/build_lyoko_encounter_models.py) | Prepares the articulated monster assets and copies the supplied Overboard |
 | [build_lyoko_worlds.py](tools/build_lyoko_worlds.py) | Builds runtime sector assets, collision triangles, spawn and transfer sites, and the exterior tower from the supplied GLBs |
 | [Model credits](wavelink/web/static/models/lyoko/README.txt) | Runtime filenames, authors, adaptations and source links |
 | [lyoko.py](wavelink/games/lyoko.py) and [hub.py](wavelink/games/hub.py) | RF codec, pickup ownership, room sync and spectators |
@@ -41,6 +63,7 @@ Run from the app directory. The simulator uses its own temporary chat data.
 cd '/Volumes/Pasan_s_SSD/Documents/University Work/Semester_3/CDP/WaveLink/WaveLink_App_Final/wavelink-chat'
 PY=/Volumes/Pasan_s_SSD/radioconda/bin/python3
 node tests/lyoko-gameplay.cjs
+node tests/lyoko-rigs.cjs
 "$PY" -m tests.test_lyoko
 ```
 
@@ -55,13 +78,16 @@ Rebuild assets only when changing a source model or the terrain preparation. The
 
 ```sh
 "$PY" tools/build_lyoko_worlds.py
+"$PY" tools/build_lyoko_encounter_models.py
 node tests/lyoko-gameplay.cjs
 ```
 
 ## Verification and remaining checks
 
-- **Visual review on the Mac.** Launched a Desert mission through the actual Game Center. Reviewed rendered views of all five sectors, the four mounted warriors, the tower interior, the Carthage labyrinth and the Heart of Lyoko. Fixed two issues found in that review, the demonstration terrain covering the Desert floor and the invisible cloned Manta.
+- **December encounter checks.** The gameplay suite checks opening movement in all five sectors, all vehicle ownership combinations, windups, directed bursts, critical hits, freeze and poison, cover, dodges, Creeper ceiling traversal and cast authority. The rig suite loads all thirteen warrior and enemy GLBs using the bundled Three.js loader and checks deck contact, grips, animation attachments and mount selection.
+- **December visual review.** Inspected static renders made from the posed game meshes, including all four riders and eight enemy types. Corrected a fallback Blok, contact between riders and vehicles, the Overbike’s fairing and charge indicators. Automatic browser approval reached a usage limit before the updated game could be visually checked live. To finish that check, launch Carthage, watch the first Creeper climb the western passage, then ride in a surface sector and check turning and firing from the moving camera.
+- **Earlier sector and tower visual review on the Mac.** Launched a Desert mission through the actual Game Center. Reviewed rendered views of all five sectors, the four mounted warriors, the tower interior, the Carthage labyrinth and the Heart of Lyoko. Fixed two issues found in that review, the demonstration terrain covering the Desert floor and the invisible cloned Manta.
 - **Gameplay regression checks.** All five sector checks passed. They cover spawn and pickup support, island transfers, tower entry, lift travel, PvP capture, co-op terminal completion and exit. The suite also checks every warrior against every vehicle, touch-controlled ascent and descent, dismounting and the five equipped powers.
-- **RF simulation.** All 16 codec and three-station checks passed, including pickup sync, spectators, co-op reconciliation and rematches.
+- **RF simulation.** All 18 codec and three-station checks passed, including host attack announcements, Manta reconciliation, pickup sync, spectators and rematches.
 - **Browser coverage still open.** The installed standalone Playwright Chromium stopped at macOS Mach-port registration before running its desktop and mobile suite. Rerun the integration suite in a context where Chromium can launch. Physical iPhone Safari frame rate and touch ergonomics are still unmeasured.
 - **Season 4 visual comparison.** The supplied assets and the authored Carthage are interpretations. A shot-by-shot comparison with a named Season 4 scene remains open. Match camera position, angle and lighting before comparing silhouettes, scale and palette. [Episode 67, Double Take](https://www.youtube.com/watch?v=e9lRMc_ZAPw) · [Season 4 galleries](https://www.codelyoko.fr/galeries/saison4.cl)

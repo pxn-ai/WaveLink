@@ -18,6 +18,14 @@ Supported filenames:
     blok.glb
     hornet.glb
     megatank.glb
+    krab.glb
+    tarantula.glb
+    creeper.glb
+    manta.glb
+
+  Vehicles shipped as GLBs:
+    overboard.glb
+    black-manta.glb
 
 Conventions:
   - Right-handed Y-up coordinate space, facing +Z.
@@ -56,16 +64,29 @@ https://sketchfab.com/3d-models/code-lyoko-tower-45d5311611d44ac4a3c3d106f16640c
 Kankrelat by lolo_ivens. WaveLink aligned the model and animated the legs.
 https://sketchfab.com/3d-models/kankrelat-aedb0e997f3649fe85babbccfeba1ce7
 
-Blok by AJ-05. WaveLink scales the model for the arena.
+Blok by AJ-05. WaveLink separated the four legs and the rotating turret.
 https://sketchfab.com/3d-models/blok-84607458b0a444da8817c2c47de2d735
 
 “Code Lyoko Quest for Infinity (Megatank)” by jackzerobear159. WaveLink
-scales the model and animates its rolling motion.
+separated the core and two shell halves and animates the opening and roll.
 https://sketchfab.com/3d-models/code-lyoko-quest-for-infinity-megatank-0ec9bbeb0e884c3ca112fad4c8397289
 
 Manta by lolo_ivens. WaveLink darkens the material for William's Black Manta
 and animates the wingtips of the supplied mesh.
 https://sketchfab.com/3d-models/manta-080040b1b7fc4152853f20ed162d13cb
+
+The Krab and Creeper were supplied by jackzerobear159. WaveLink articulated
+the Krab legs and added Creeper tail and claw movement.
+https://sketchfab.com/3d-models/code-lyoko-quest-for-infinity-krab-111f0c636214444aa886323fff50d660
+https://sketchfab.com/3d-models/creeper-68994b52b33a4064a796f39d94de2860
+
+Tarantula by lolo_ivens. WaveLink separated the foreleg cannons and hind legs.
+The blue Manta uses a separate wing deformation from William's mount.
+https://sketchfab.com/3d-models/tarantula-91d1b09f0728451bab846e9dc066a8e4
+
+Overboard by jackzerobear159. The game normalizes the deck to riding scale.
+The Overbike and Overwing are WaveLink meshes based on the supplied stills.
+https://sketchfab.com/3d-models/overboard-ebe7ed6951844ebeaefcc27a4b9abba5
 
 The supplied models listed above identify CC BY 4.0 in their metadata.
 https://creativecommons.org/licenses/by/4.0/

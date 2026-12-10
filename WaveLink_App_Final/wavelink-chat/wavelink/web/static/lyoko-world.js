@@ -45,12 +45,13 @@ function surfaceHeight(terrain, x, y, z) {
 
 // Intersect a finite displacement with actual steep faces. The bucket walk also
 // handles a camera boom crossing a cell boundary. Coordinates in the asset are cm.
-function sectorWallHit(terrain, from, to) {
-  const a=terrain.walls, dx=to.x-from.x, dy=to.y-from.y, dz=to.z-from.z;
+function sectorWallHit(terrain, from, to, floors=false) {
+  const cells=floors?terrain.cells:terrain.wallCells;
+  const a=floors?terrain.coords:terrain.walls, dx=to.x-from.x, dy=to.y-from.y, dz=to.z-from.z;
   let limit=1;
   for (let x=Math.floor(Math.min(from.x,to.x)/8);x<=Math.floor(Math.max(from.x,to.x)/8);x++) {
     for(let z=Math.floor(Math.min(from.z,to.z)/8);z<=Math.floor(Math.max(from.z,to.z)/8);z++) {
-      for(const i of terrain.wallCells.get(x+","+z)||[]) {
+      for(const i of cells.get(x+","+z)||[]) {
         const ax=a[i]/100,ay=a[i+1]/100,az=a[i+2]/100;
         const ux=a[i+3]/100-ax,uy=a[i+4]/100-ay,uz=a[i+5]/100-az;
         const vx=a[i+6]/100-ax,vy=a[i+7]/100-ay,vz=a[i+8]/100-az;
@@ -318,11 +319,11 @@ function riderClip(kind) {
   pose("chest",standing?.11:bike?.32:.24,standing?-.45:0);
   pose("head",standing?-.08:-.18,standing?-.45:0);
   for (const [side,sign] of [["L",1],["R",-1]]) {
-    pose("thigh"+side,standing?-.43:bike?-1.18:-.83,0,sign*(standing?.28:.24));
-    pose("shin"+side,standing?.80:bike?1.63:1.32);
+    pose("thigh"+side,standing?-.43:bike?-1.18:kind===2?-.29:-.83,0,sign*(standing?.28:.24));
+    pose("shin"+side,standing?.80:bike?1.63:kind===2?.57:1.32);
     pose("foot"+side,standing?-.37:-.38);
-    pose("upperArm"+side,standing?-.25:bike?-1.08:-.64,0,sign*(standing?.8:.25));
-    pose("forearm"+side,standing?-.28:bike?-.47:-.58);
+    pose("upperArm"+side,standing?-.25:bike?-1.08:kind===2?-.40:-.64,0,sign*(standing?.8:kind===2?.08:bike?.13:.25));
+    pose("forearm"+side,standing?-.28:bike?-.47:kind===2?-.66:-.58);
   }
   return new THREE.AnimationClip("Ride",1,tracks);
 }
@@ -470,6 +471,19 @@ function buildCarthageMap(st) {
     const line=new T.Mesh(new T.BoxGeometry(sx+.035,.09,sz+.035),trim);
     line.position.set(x,base+height*.67,z);world.add(line);
   }
+  st.ceilings=[];
+  function ceiling(x,z,sx,sz,y) {
+    const slab={minX:x-sx/2,maxX:x+sx/2,minZ:z-sz/2,maxZ:z+sz/2,minY:y,maxY:y+.45,kind:"ceiling"};
+    st.ceilings.push(slab);
+    st.colliders.push(slab);
+    if (!world) return;
+    const panel=new T.Mesh(new T.BoxGeometry(sx,.45,sz),shell);
+    panel.name="Maintenance ceiling"; panel.position.set(x,y+.225,z);world.add(panel);
+    for (const dz of [-sz*.32,0,sz*.32]) {
+      const strip=new T.Mesh(new T.BoxGeometry(sx*.83,.035,.10),trim);
+      strip.position.set(x,y-.018,z+dz);world.add(strip);
+    }
+  }
   function chamber(name,x,z,r) {
     if (!world) return;
     const group=new T.Group();group.name=name;group.position.set(x,3,z);world.add(group);
@@ -499,6 +513,7 @@ function buildCarthageMap(st) {
   wall(62,-19.8,38,.8); wall(62,19.8,38,.8);
   for (const x of [43.3,80.7]) {wall(x,-12,.8,15);wall(x,12,.8,15);}
   wall(52,-7,1,25);wall(61,7,1,25);wall(70,-7,1,25);
+  ceiling(60,-8,20,12,6.8);
   path("Interface incline",79,0,101,0,6,0,7);
   floor("Celestial dome interface",circle(110,0,12),7); chamber("Interface dome",110,0,16);
   path("North passage",0,-19,0,-52,8,0,-3);
@@ -506,11 +521,14 @@ function buildCarthageMap(st) {
   path("Maintenance bridge",0,-67,-49,-67,5,-3,-3);
   floor("Maintenance junction",circle(-51,-67,8),-3);
   path("West return", -51,-67,-51,-9,6,-3,0);
+  wall(-54.2,-49,.65,13,-3,7.5);wall(-47.8,-49,.65,13,-3,7.5);
+  ceiling(-51,-49,7,13,4.45);
   floor("West vault",circle(-51,0,12),0);
   path("Arena return", -50,0,-18,0,7,0);
-  st.spawnPads=[[0,11],[3,12],[-3,12],[0,15]].map(([x,z])=>({x,y:0,z,yaw:Math.atan2(x,z),pitch:.08}));
-  st.pickups=[[-7,6],[7,6],[-7,-5],[0,-9],[7,-5]].map(([x,z],id)=>({x,y:0,z,id,kind:id,cd:0}));
-  st.monSpawns=[[19,0],[-19,0],[0,-23],[0,24],[13,-13],[-13,13]];
+  const landingHeight=(x,z)=>groundHeightAt(st,x,Infinity,z,0,true);
+  st.spawnPads=[[-49,-64],[-53,-64],[-49,-68],[-53,-68]].map(([x,z])=>({x,y:landingHeight(x,z),z,yaw:Math.atan2(x,z),pitch:.08}));
+  st.pickups=[[-46,-67],[-51,-61],[-55,-70],[-51,-72],[-56,-66]].map(([x,z],id)=>({x,y:landingHeight(x,z),z,id,kind:id,cd:0}));
+  st.monSpawns=[[-51,-49],[-50,-46],[-32,-67],[-28,-66],[-51,-43],[-25,-68],[-49,-40],[-22,-67],[-52,-37],[-19,-67]];
   st.transfers=[];
   if (!world) return;
   const core=new T.Group();core.name="Heart of Lyoko";core.position.set(0,13,94);world.add(core);
