@@ -1,0 +1,530 @@
+// Each surface coordinate uses the same transform as its source GLB.
+const LY_MAP_FILES = ["forest", "desert", "ice", "mountain"];
+const LY_INTERIOR_Y = 220;
+const LY_LIFT_HEIGHT = 23;
+const LY_ASSET_DIR = "/static/models/lyoko/";
+
+function indexLyokoTerrain(buffer) {
+  const headerSize = new DataView(buffer).getUint32(0, true);
+  const meta = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, 4, headerSize)));
+  const data = new Int16Array(buffer, 4 + headerSize);
+  const coords=data.subarray(0,meta.floorCount*9), walls=data.subarray(meta.floorCount*9);
+  return {meta,coords,walls,cells:terrainCells(coords),wallCells:terrainCells(walls)};
+}
+
+function terrainCells(coords) {
+  const cells = new Map();
+  for (let i = 0; i < coords.length; i += 9) {
+    const xs = [coords[i], coords[i+3], coords[i+6]], zs = [coords[i+2], coords[i+5], coords[i+8]];
+    for (let x = Math.floor(Math.min(...xs)/800); x <= Math.floor(Math.max(...xs)/800); x++) {
+      for (let z = Math.floor(Math.min(...zs)/800); z <= Math.floor(Math.max(...zs)/800); z++) {
+        const key = x + "," + z;
+        if (!cells.has(key)) cells.set(key, []);
+        cells.get(key).push(i);
+      }
+    }
+  }
+  return cells;
+}
+
+function surfaceHeight(terrain, x, y, z) {
+  const a = terrain.coords;
+  const bucket = terrain.cells.get(Math.floor(x/8) + "," + Math.floor(z/8));
+  let best = null;
+  for (const i of bucket || []) {
+    const bx=a[i+3]-a[i], bz=a[i+5]-a[i+2], cx=a[i+6]-a[i], cz=a[i+8]-a[i+2];
+    const dx=x*100-a[i], dz=z*100-a[i+2], det=bx*cz-bz*cx;
+    if (!det) continue;
+    const u=(dx*cz-dz*cx)/det, v=(bx*dz-bz*dx)/det;
+    if (u < -0.0001 || v < -0.0001 || u+v > 1.0001) continue;
+    const h=(a[i+1]+u*(a[i+4]-a[i+1])+v*(a[i+7]-a[i+1]))/100;
+    if (h <= y+0.65 && (best === null || h > best)) best=h;
+  }
+  return best;
+}
+
+// Intersect a finite displacement with actual steep faces. The bucket walk also
+// handles a camera boom crossing a cell boundary. Coordinates in the asset are cm.
+function sectorWallHit(terrain, from, to) {
+  const a=terrain.walls, dx=to.x-from.x, dy=to.y-from.y, dz=to.z-from.z;
+  let limit=1;
+  for (let x=Math.floor(Math.min(from.x,to.x)/8);x<=Math.floor(Math.max(from.x,to.x)/8);x++) {
+    for(let z=Math.floor(Math.min(from.z,to.z)/8);z<=Math.floor(Math.max(from.z,to.z)/8);z++) {
+      for(const i of terrain.wallCells.get(x+","+z)||[]) {
+        const ax=a[i]/100,ay=a[i+1]/100,az=a[i+2]/100;
+        const ux=a[i+3]/100-ax,uy=a[i+4]/100-ay,uz=a[i+5]/100-az;
+        const vx=a[i+6]/100-ax,vy=a[i+7]/100-ay,vz=a[i+8]/100-az;
+        const px=dy*vz-dz*vy,py=dz*vx-dx*vz,pz=dx*vy-dy*vx;
+        const det=ux*px+uy*py+uz*pz;
+        if(Math.abs(det)<1e-6) continue;
+        const sx=from.x-ax,sy=from.y-ay,sz=from.z-az;
+        const u=(sx*px+sy*py+sz*pz)/det;
+        if(u<0||u>1) continue;
+        const qx=sy*uz-sz*uy,qy=sz*ux-sx*uz,qz=sx*uy-sy*ux;
+        const v=(dx*qx+dy*qy+dz*qz)/det;
+        if(v<0 || u+v>1) continue;
+        const t=(vx*qx+vy*qy+vz*qz)/det;
+        if(t>=0 && t<limit) limit=t;
+      }
+    }
+  }
+  return limit;
+}
+
+async function loadWorldObject(name) {
+  const result = await new THREE.GLTFLoader().loadAsync(LY_ASSET_DIR + name + ".glb");
+  return result.scene;
+}
+
+function sectorFootprint(st) {
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = 384;
+  const ctx = canvas.getContext("2d");
+  const scale = 190/st.mapRadius;
+  ctx.fillStyle = "#407b84";
+  const a=st.terrain.coords;
+  ctx.beginPath();
+  for (let i=0; i<a.length; i+=9) {
+    ctx.moveTo(192+a[i]*scale/100,192+a[i+2]*scale/100);
+    ctx.lineTo(192+a[i+3]*scale/100,192+a[i+5]*scale/100);
+    ctx.lineTo(192+a[i+6]*scale/100,192+a[i+8]*scale/100);
+    ctx.closePath();
+  }
+  ctx.fill();
+  return canvas;
+}
+
+async function openLyokoWorld(st, room) {
+  const slug = LY_MAP_FILES[st.sector];
+  const is3D = st.webgl;
+  const terrainPromise = slug ? fetch(LY_ASSET_DIR + slug + ".terrain").then(async r => {
+    if (!r.ok) throw Error(slug + " terrain HTTP " + r.status);
+    return indexLyokoTerrain(await r.arrayBuffer());
+  }) : Promise.resolve(null);
+  const tasks = [terrainPromise];
+  if (is3D) tasks.push(slug ? loadWorldObject(slug+"-map") : null, loadWorldObject("tower-outside"), loadWorldObject("tower-inside"));
+  const [terrain, map, tower, chamber] = await Promise.all(tasks);
+  if (LYOKO.state !== st) {
+    for (const obj of [map,tower,chamber]) disposeLyokoObject(obj);
+    return;
+  }
+  st.sectorInfo = LY_SECTORS[st.sector];
+  st.colliders=[]; st.jumpPads=[]; st.pickups=[]; st.terrainPolys=[];
+  if (is3D) {
+    st.exterior = new THREE.Group();
+    st.scene.add(st.exterior);
+  }
+  if (terrain) {
+    const m=terrain.meta;
+    st.terrain=terrain;
+    st.mapRadius=m.radius;
+    st.killY=m.kill;
+    st.spawnPads=m.pads.map(([x,y,z])=>({x,y:y+0.05,z,yaw:Math.atan2(x,z),pitch:0.08}));
+    st.monSpawns=m.monsters.map(([x,,z])=>[x,z]);
+    st.pickups=m.pickups.map(([x,y,z],id)=>({x,y,z,kind:id,id,cd:0}));
+    st.transfers=m.transfers;
+    st.footprint=sectorFootprint(st);
+    if (map) {
+      map.name = st.sectorInfo.name + " • entire supplied map";
+      const wrapper = new THREE.Group();
+      wrapper.position.fromArray(m.origin).multiplyScalar(-m.scale);
+      wrapper.scale.setScalar(m.scale);
+      wrapper.add(map);
+      st.exterior.add(wrapper);
+      st.scene.fog.density *= 0.4;
+    }
+  } else {
+    buildCarthageMap(st);
+  }
+  st.towerY=groundHeightAt(st,0,Infinity,0,0) ?? 0;
+  if (is3D) {
+    buildWayTower(st,st.exterior,mulberry32(st.seed));
+    const tw=st.towerMesh;
+    tw.grp.position.y=st.towerY;
+    tw.facade.visible=false;
+    tw.beamMesh.visible=false;
+    tower.scale.setScalar(.025);
+    const wrapper=new THREE.Group();
+    wrapper.position.set(-.7,0,7.8);
+    wrapper.add(tower);
+    tw.grp.add(wrapper);
+    tw.auraMesh.scale.set(.84,.91,.84);
+    tw.auraMesh.position.y=10.1;
+    // A transparent doorway in the roots, facing the arrival route.
+    tw.portalMat.opacity=.32;
+    tw.portalMat.depthWrite=false;
+    const door=new THREE.Mesh(new THREE.CylinderGeometry(1.88,1.96,2.7,20,1,true,-.42,.84),tw.portalMat);
+    door.position.y=1.35;
+    tw.grp.add(door);
+    buildLyokoTowerInterior(st,chamber);
+    for (const pk of st.pickups) {
+      pk.mesh=buildPickupMesh(pk.kind,st.grad);
+      pk.mesh.position.set(pk.x,pk.y+.9,pk.z);
+      st.exterior.add(pk.mesh);
+    }
+    const ring = new THREE.TorusGeometry(1.25,.09,6,36);
+    const mat = new THREE.MeshBasicMaterial({color:0x78fff1});
+    for (const [x,y,z] of st.transfers || []) {
+      const mesh=new THREE.Mesh(ring,mat);
+      mesh.rotation.x=-Math.PI/2;
+      mesh.position.set(x,y+.14,z);
+      st.exterior.add(mesh);
+    }
+  }
+  st.warriors.forEach((w,i)=>{
+    if (i === st.meSeat && room.mine) {
+      const flags=room.mine.flags;
+      if (flags!==undefined) {
+        w.inTower=!!(flags & FLAG_INTERIOR);
+        w.grounded=!!(flags & FLAG_GROUNDED);
+        w.vehicleT=!w.inTower && OWN_VEHICLE[w.charId]!=null && (flags & FLAG_VEHICLE) ? 1 : 0;
+        w.alive=!!(flags & FLAG_ALIVE);
+        if (!w.alive) w.respawnT=3;
+        if (w.inTower && w.y>LY_INTERIOR_Y+2 && w.y<LY_INTERIOR_Y+LY_LIFT_HEIGHT-.6) {
+          w.liftTo=LY_INTERIOR_Y+(room.mine.vy<0?0:LY_LIFT_HEIGHT);
+        }
+      }
+      w.yaw=room.mine.yaw ?? w.yaw;
+      w.pitch=room.mine.pitch ?? w.pitch;
+    } else if (!w.remote) Object.assign(w,st.spawnPads[i%st.spawnPads.length]);
+  });
+  spawnMonstersForWave(st,st.wave);
+  st.worldReady=true;
+  if (st.pendingMonSync || room.mon_sync) LYOKO.applyMonSync(st.pendingMonSync || room.mon_sync);
+  st.pendingMonSync=null;
+}
+
+function buildLyokoTowerInterior(st, walls) {
+  const T=THREE, room=new T.Group();
+  room.name="Way Tower interior";
+  room.position.y=LY_INTERIOR_Y;
+  // The supplied interior contains the panel geometry with plain white materials.
+  // Draw the display on each panel in its UV space and retain the dark outer shell.
+  const glyphs=document.createElement("canvas"); glyphs.width=128; glyphs.height=256;
+  const ink=glyphs.getContext("2d");
+  ink.fillStyle="#123b61"; ink.fillRect(0,0,128,256);
+  ink.font="10px monospace";
+  const rng=mulberry32(508);
+  for(let row=0;row<24;row++) for(let col=0;col<5;col++) {
+    ink.fillStyle=rng()>.6?"#6ec6e5":"#3480af";
+    ink.fillText(rng()>.5?"01":"10",col*25+3,row*11);
+  }
+  const dataTex=new T.CanvasTexture(glyphs);dataTex.wrapS=dataTex.wrapT=T.RepeatWrapping;
+  dataTex.colorSpace=T.SRGBColorSpace;st.panelData=dataTex;
+  walls.traverse(part=>{
+    if(!part.isMesh) return;
+    const m=part.material, back=m.name==="Material.001";
+    if(back) {m.color.setHex(0x0c203f);m.side=T.DoubleSide;return;}
+    m.color.setHex(0x61b6ef);m.emissive.setHex(0x215281);m.emissiveIntensity=.65;
+    m.map=dataTex;m.emissiveMap=dataTex;m.side=T.DoubleSide;
+  });
+  room.add(walls);
+  const glow=new T.MeshBasicMaterial({color:0x8bfcff});
+  const diskMat=new T.MeshStandardMaterial({color:0x1061a4,emissive:0x083775,roughness:.38});
+  for (const y of [0,LY_LIFT_HEIGHT]) {
+    const disk=new T.Mesh(new T.CylinderGeometry(6.6,6.35,.26,80),diskMat);
+    disk.position.y=y-.13;
+    room.add(disk);
+    for (const radius of [1.35,3.7,6.45]) {
+      const rim=new T.Mesh(new T.TorusGeometry(radius,.035,6,96),glow);
+      rim.rotation.x=Math.PI/2;
+      rim.position.y=y+.025;
+      room.add(rim);
+    }
+  }
+  const image=document.createElement("canvas"); image.width=512; image.height=256;
+  const c=image.getContext("2d");
+  c.fillStyle="#0c375c"; c.fillRect(0,0,512,256);
+  c.strokeStyle="#80f7ff"; c.lineWidth=4; c.strokeRect(7,7,498,242);
+  c.fillStyle="#a4fffa"; c.textAlign="center"; c.font="28px monospace"; c.fillText("TOWER INTERFACE",256,78);
+  c.font="bold 54px monospace"; c.fillText("CODE LYOKO",256,164);
+  const tex=new T.CanvasTexture(image); tex.colorSpace=T.SRGBColorSpace;
+  const terminal=new T.Mesh(new T.PlaneGeometry(2.55,1.28),new T.MeshBasicMaterial({map:tex,side:T.DoubleSide}));
+  terminal.position.set(0,LY_LIFT_HEIGHT+1.55,-4.6);
+  room.add(terminal);
+  const light=new T.PointLight(0x94e5ff,32,45,1);
+  light.position.y=16; room.add(light);
+  room.visible=false;
+  st.scene.add(room); st.interior=room;
+}
+
+function towerInteraction(st,w) {
+  if (!w || !w.alive) return "";
+  if (w.liftTo != null) return "";
+  const r=Math.hypot(w.x,w.z);
+  if (w.inTower) {
+    const upper=w.y > LY_INTERIOR_Y+LY_LIFT_HEIGHT-2;
+    if (upper && Math.hypot(w.x,w.z+4.5)<2) return "terminal";
+    if (r < 1.9) return upper ? "descend" : "ascend";
+    if (!upper && w.z>3.3) return "exit";
+  } else {
+    if (r<3.5 && Math.abs(w.y-st.towerY)<3) return "enter";
+    if (st.transfers?.some(([x,y,z])=>Math.hypot(w.x-x,w.z-z)<2 && Math.abs(y-w.y)<2)) return "transfer";
+  }
+  return "";
+}
+
+function canUseTowerTerminal(st, warrior) {
+  return warrior && (warrior.charId === 1 || !st.warriors.some(w => w.charId === 1));
+}
+
+function handleTowerInteraction(st,w) {
+  const action=towerInteraction(st,w);
+  const held=LYOKO.keys.has("f") || st.touchBtns.code;
+  if (w && held && !st.interactionHeld && action && action!=="terminal") {
+    if (action==="enter" || action==="exit") {
+      w.inTower=action==="enter";
+      w.x=0; w.z=w.inTower?4.5:3.7;
+      w.y=w.inTower?LY_INTERIOR_Y:(groundHeightAt(st,0,Infinity,w.z,0)??st.towerY);
+      w.vehicleT=w.abilityT=w.shieldT=0;
+      w.yaw=w.inTower?0:Math.PI; w.pitch=0;
+    } else if (action==="transfer") {
+      const i=st.transfers.findIndex(([x,y,z])=>Math.hypot(w.x-x,w.z-z)<2 && Math.abs(y-w.y)<2);
+      const dest=st.transfers[(i+1)%st.transfers.length];
+      [w.x,w.y,w.z]=dest;
+    } else {
+      w.liftTo=LY_INTERIOR_Y+(action==="ascend"?LY_LIFT_HEIGHT:0);
+      w.x=w.z=0;
+    }
+    w.vx=w.vy=w.vz=0;
+    w.flags=(w.flags & ~FLAG_INTERIOR) | (w.inTower?FLAG_INTERIOR:0);
+  }
+  st.interactionHeld=held;
+  st.interaction=action;
+  let terminal = "Claim tower";
+  if (st.mode === 1) {
+    terminal = w?.charId === 1 ? "Hold to enter Code Lyoko" : "Hold to contact Aelita";
+    if (!canUseTowerTerminal(st, w)) terminal = "Aelita must use the terminal";
+  }
+  const labels = {
+    enter: "Enter tower", exit: "Exit tower", ascend: "Ride lift up", descend: "Ride lift down",
+    terminal, transfer: "Transfer to next island",
+  };
+  if (st.dom.ltCode) {
+    st.dom.ltCode.hidden=!action;
+    st.dom.ltCode.textContent=labels[action] || "";
+  }
+  return labels[action] || "";
+}
+
+function riderClip(kind) {
+  const tracks=[];
+  const pose=(bone,x,y=0,z=0)=>{
+    const a=new THREE.Quaternion().setFromEuler(new THREE.Euler(x,y,z)).toArray();
+    tracks.push(new THREE.QuaternionKeyframeTrack(bone+".quaternion",[0,1],[...a,...a]));
+  };
+  const standing=kind===0;
+  const bike=kind===1;
+  pose("chest",standing?.11:bike?.32:.24,standing?-.45:0);
+  pose("head",standing?-.08:-.18,standing?-.45:0);
+  for (const [side,sign] of [["L",1],["R",-1]]) {
+    pose("thigh"+side,standing?-.43:bike?-1.18:-.83,0,sign*(standing?.28:.24));
+    pose("shin"+side,standing?.80:bike?1.63:1.32);
+    pose("foot"+side,standing?-.37:-.38);
+    pose("upperArm"+side,standing?-.25:bike?-1.08:-.64,0,sign*(standing?.8:.25));
+    pose("forearm"+side,standing?-.28:bike?-.47:-.58);
+  }
+  return new THREE.AnimationClip("Ride",1,tracks);
+}
+
+function makeMantaMount(group) {
+  const st=LYOKO.state;
+  if (!st) return;
+  if (!st.mantaAsset) st.mantaAsset=loadWorldObject("black-manta").then(model=>{
+    // Bake the supplied rest mesh into mount space. A cloned SkinnedMesh still
+    // refers to bones in its original scene, which moves the rider without the mount.
+    model.updateMatrixWorld(true);
+    const template=new THREE.Group();
+    model.traverse(part=>{
+      if (!part.isMesh) return;
+      const geo=part.geometry.clone().applyMatrix4(part.matrixWorld);
+      geo.deleteAttribute("skinIndex"); geo.deleteAttribute("skinWeight");
+      const rest=geo.attributes.position, beat=rest.clone();
+      for (let i=0;i<beat.count;i++) {
+        const span=Math.max(0,(Math.abs(rest.getX(i))-.55)/2.9);
+        beat.setY(i,rest.getY(i)+.85*span*span);
+      }
+      geo.morphAttributes.position=[beat];
+      const mat=part.material;
+      mat.color.setHex(0x484454); mat.roughness=.83;
+      const mesh=new THREE.Mesh(geo,mat);
+      template.add(mesh);
+      part.geometry.dispose();
+    });
+    return template;
+  });
+  st.mantaAsset.then(model=>{
+    if (st!==LYOKO.state) { disposeLyokoObject(model); return; }
+    const mount=model.clone();
+    mount.position.y=-.12;
+    group.add(mount);
+    group.userData.manta=mount;
+  }).catch(e=>console.error("Black Manta",e));
+}
+
+function performPrimary(st,w,yaw,pitch) {
+  const ch=w.charId, def=LY_CHARS[ch], dx=-Math.sin(yaw)*Math.cos(pitch), dz=-Math.cos(yaw)*Math.cos(pitch), dy=Math.sin(pitch);
+  const speed=[38,26,21,9,24][ch], life=[1.5,1.5,1.35,.14,1.3][ch];
+  const hand=ch===2 && st.projectiles.some(p=>p.ownerSeat===w.seat && p.hand==="TessenR")?"TessenL":"TessenR";
+  const offset=ch===2 ? (hand==="TessenR"?.25:-.25) : 0;
+  const projectile=spawnProjectile(st,w.seat,ch,w.x+dx*.85+Math.cos(yaw)*offset,w.y+1.22+dy*.5,w.z+dz*.85-Math.sin(yaw)*offset,dx*speed,dy*speed,dz*speed,def.dmg,life,[.42,.75,.5,.95,.72][ch]);
+  if(ch===2) projectile.hand=hand;
+}
+
+function telekinesisTarget(st,w) {
+  let best=null, bestScore=-Infinity;
+  for (const target of st.mode===1 ? st.monsters : st.warriors) {
+    if (!target.alive || target===w || target.inTower) continue;
+    const dx=target.x-w.x, dz=target.z-w.z, dy=target.y-w.y;
+    const d=Math.hypot(dx,dy,dz);
+    if (d<.2 || d>18) continue;
+    const dot=(-Math.sin(w.yaw)*Math.cos(w.pitch)*dx+Math.sin(w.pitch)*dy-Math.cos(w.yaw)*Math.cos(w.pitch)*dz)/d;
+    const score=dot-d*.009;
+    if (dot<=.76 || score<=bestScore) continue;
+    const from={x:w.x,y:w.y+1.2,z:w.z},to={x:target.x,y:target.y+.7,z:target.z};
+    if (st.terrain && sectorWallHit(st.terrain,from,to)<1) continue;
+    const end=clampCamRay(st,from,to);
+    if (Math.hypot(end.x-to.x,end.y-to.y,end.z-to.z)>.25) continue;
+    best=target; bestScore=score;
+  }
+  return best;
+}
+
+function liftTarget(w,yaw) {
+  w.levitation={t:0,y:w.y,yaw};
+}
+
+function advanceLevitation(w,dt) {
+  const k=w.levitation;
+  if (!k) return false;
+  k.t+=dt;
+  if (k.t<.8) w.y=k.y+2.4*Math.sin(Math.min(1,k.t/.4)*Math.PI/2);
+  else {
+    const t=k.t-.8;
+    w.x-=Math.sin(k.yaw)*8*dt;
+    w.z-=Math.cos(k.yaw)*8*dt;
+    w.y=k.y+2.4-9*t*t;
+  }
+  if (k.t>=1.32) {w.levitation=null; w.vy=-2;}
+  return true;
+}
+
+// Carthage is built from the same floor outlines and elevations used by physics.
+function buildCarthageMap(st) {
+  const T=window.THREE, world=st.exterior;
+  st.killY=-29; st.mapRadius=140;
+  const circle=(x,z,r,n=48)=>Array.from({length:n},(_,i)=>{
+    const a=i*2*Math.PI/n;
+    return [x+r*Math.cos(a),z+r*Math.sin(a)];
+  });
+  let deck,edge,shell,trim;
+  if (world) {
+    world.name="Carthage";
+    const tile=document.createElement("canvas");
+    tile.width=tile.height=256;
+    const c=tile.getContext("2d");
+    c.fillStyle="#19457c"; c.fillRect(0,0,256,256);
+    c.strokeStyle="#0a264d"; c.lineWidth=5; c.strokeRect(2,2,252,252);
+    c.strokeStyle="#3878ad"; c.lineWidth=2; c.strokeRect(8,8,240,240);
+    c.beginPath(); c.moveTo(24,48); c.lineTo(24,24); c.lineTo(92,24); c.stroke();
+    const tex=new T.CanvasTexture(tile);
+    tex.wrapS=tex.wrapT=T.RepeatWrapping; tex.repeat.set(.19,.19); tex.colorSpace=T.SRGBColorSpace;
+    deck=new T.MeshStandardMaterial({map:tex,emissive:0x132a50,roughness:.78,side:T.DoubleSide});
+    shell=new T.MeshStandardMaterial({color:0x24508d,emissive:0x0b2146,roughness:.65,side:T.DoubleSide});
+    edge=new T.LineBasicMaterial({color:0x41c9ff});
+    trim=new T.MeshBasicMaterial({color:0x70d7ff});
+  }
+  function floor(name,poly,height) {
+    const yAt=typeof height==="function"?height:()=>height;
+    const b=polyBounds(poly),ys=poly.map(([x,z])=>yAt(x,z));
+    st.terrainPolys.push({poly,...b,minY:Math.min(...ys),maxY:Math.max(...ys),yAt});
+    if (!world) return;
+    const pts=poly.map(([x,z])=>new T.Vector3(x,yAt(x,z),z));
+    const shape=poly.map(([x,z])=>new T.Vector2(x,z));
+    const idx=T.ShapeUtils.triangulateShape(shape,[]).flat();
+    const geo=new T.BufferGeometry().setFromPoints(pts);
+    geo.setAttribute("uv",new T.Float32BufferAttribute(poly.flat(),2));
+    geo.setIndex(idx); geo.computeVertexNormals();
+    const mesh=new T.Mesh(geo,deck); mesh.name=name; mesh.receiveShadow=true; world.add(mesh);
+    // A solid lip reads clearly against the void when looking back from the ramps.
+    const skirt=[];
+    for (let j=0;j<pts.length;j++) {
+      const a=pts[j],b=pts[(j+1)%pts.length],c=a.clone(),d=b.clone();
+      c.y-=1.25; d.y-=1.25;
+      skirt.push(a,b,c,b,d,c);
+    }
+    const side=new T.BufferGeometry().setFromPoints(skirt); side.computeVertexNormals();
+    world.add(new T.Mesh(side,shell));
+    const rim=new T.LineLoop(new T.BufferGeometry().setFromPoints(pts),edge);
+    rim.position.y=.035; world.add(rim);
+  }
+  function path(name,ax,az,bx,bz,width,h0,h1=h0) {
+    const dx=bx-ax,dz=bz-az,len2=dx*dx+dz*dz;
+    floor(name,makeStripPoly(ax,az,bx,bz,width/2),(x,z)=>h0+(h1-h0)*clamp(((x-ax)*dx+(z-az)*dz)/len2,0,1));
+  }
+  function wall(x,z,sx,sz,base=0,height=7) {
+    st.colliders.push({minX:x-sx/2,maxX:x+sx/2,minZ:z-sz/2,maxZ:z+sz/2,minY:base,maxY:base+height,kind:"wall"});
+    if (!world) return;
+    const mesh=new T.Mesh(new T.BoxGeometry(sx,height,sz),shell);
+    mesh.position.set(x,base+height/2,z);world.add(mesh);
+    const line=new T.Mesh(new T.BoxGeometry(sx+.035,.09,sz+.035),trim);
+    line.position.set(x,base+height*.67,z);world.add(line);
+  }
+  function chamber(name,x,z,r) {
+    if (!world) return;
+    const group=new T.Group();group.name=name;group.position.set(x,3,z);world.add(group);
+    const panels=[],outline=[];
+    const point=(a,b)=>new T.Vector3(r*Math.cos(b)*Math.cos(a),r*Math.sin(b),r*Math.cos(b)*Math.sin(a));
+    for (let row=0;row<12;row++) for(let col=0;col<32;col++) {
+      const a=col*Math.PI/16, b=-Math.PI/2+row*Math.PI/12;
+      const mid=a+Math.PI/32;
+      // Open passages at the four cardinal points on the deck level.
+      if (row>=5 && row<=7 && Math.min(Math.abs(Math.sin(mid)),Math.abs(Math.cos(mid)))<.24) continue;
+      const p=point(a+.004,b+.006), q=point(a+Math.PI/16-.004,b+.006);
+      const u=point(a+.004,b+Math.PI/12-.006),v=point(a+Math.PI/16-.004,b+Math.PI/12-.006);
+      panels.push(p,q,u,q,v,u);
+      if (row%2===0) outline.push(p,q);
+    }
+    const geo=new T.BufferGeometry().setFromPoints(panels);geo.computeVertexNormals();
+    group.add(new T.Mesh(geo,shell),new T.LineSegments(new T.BufferGeometry().setFromPoints(outline),edge));
+  }
+  floor("Arrival arena",circle(0,0,22),0); chamber("Arena envelope",0,0,26);
+  path("South access",0,18,0,47,7,0);
+  floor("Southern crossing",makeRectPoly(0,51,12,6),0);
+  path("Core access ramp",0,55,0,80,6,0,6);
+  floor("Core balcony",circle(0,94,19),6); chamber("Core chamber",0,94,25);
+  // The east gallery loops through the labyrinth and into the elevated interface.
+  path("East gallery",18,0,48,0,7,0);
+  floor("Labyrinth",makeRectPoly(62,0,19,20),0);
+  wall(62,-19.8,38,.8); wall(62,19.8,38,.8);
+  for (const x of [43.3,80.7]) {wall(x,-12,.8,15);wall(x,12,.8,15);}
+  wall(52,-7,1,25);wall(61,7,1,25);wall(70,-7,1,25);
+  path("Interface incline",79,0,101,0,6,0,7);
+  floor("Celestial dome interface",circle(110,0,12),7); chamber("Interface dome",110,0,16);
+  path("North passage",0,-19,0,-52,8,0,-3);
+  floor("North landing",circle(0,-62,14),-3);
+  path("Maintenance bridge",0,-67,-49,-67,5,-3,-3);
+  floor("Maintenance junction",circle(-51,-67,8),-3);
+  path("West return", -51,-67,-51,-9,6,-3,0);
+  floor("West vault",circle(-51,0,12),0);
+  path("Arena return", -50,0,-18,0,7,0);
+  st.spawnPads=[[0,11],[3,12],[-3,12],[0,15]].map(([x,z])=>({x,y:0,z,yaw:Math.atan2(x,z),pitch:.08}));
+  st.pickups=[[-7,6],[7,6],[-7,-5],[0,-9],[7,-5]].map(([x,z],id)=>({x,y:0,z,id,kind:id,cd:0}));
+  st.monSpawns=[[19,0],[-19,0],[0,-23],[0,24],[13,-13],[-13,13]];
+  st.transfers=[];
+  if (!world) return;
+  const core=new T.Group();core.name="Heart of Lyoko";core.position.set(0,13,94);world.add(core);
+  const heart=new T.Mesh(new T.IcosahedronGeometry(2.6,2),new T.MeshBasicMaterial({color:0xdbffff}));
+  heart.scale.y=1.25;core.add(heart);
+  for(const [r,c] of [[4.3,0x36d6ff],[5.7,0x2579f3]]) {
+    core.add(new T.Mesh(new T.IcosahedronGeometry(r,1),new T.MeshBasicMaterial({color:c,transparent:true,opacity:.13,depthWrite:false})));
+    core.add(new T.LineSegments(new T.EdgesGeometry(new T.IcosahedronGeometry(r,1)),new T.LineBasicMaterial({color:c})));
+  }
+  st.carthageCore=core;
+  for (let i=0;i<5;i++) {
+    const a=(i-2)*.29;
+    const screen=new T.Mesh(new T.PlaneGeometry(2.45,1.65),new T.MeshBasicMaterial({color:0x65e1ff,wireframe:i%2===1,side:T.DoubleSide}));
+    screen.position.set(114+Math.cos(a)*2.8,8.8,Math.sin(a)*5);
+    screen.rotation.y=-Math.PI/2-a;world.add(screen);
+  }
+}

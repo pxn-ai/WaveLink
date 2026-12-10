@@ -39,17 +39,18 @@ jump and attack clips. Yumi's fans, Ulrich's sabers and William's sword
 are attached to their hand bones. The game draws Aelita's wings.
 https://sketchfab.com/3d-models/code-lyoko-warriors-season-4-cbcf304e9ff94fe2b0b128e829dec30a
 
-The four exterior sectors use rearranged and scaled scenery from the
-following models by jackzerobear159. WaveLink adapted the textures,
-extracted landmarks and combined distant scenery for offline rendering.
+The four exterior sectors use the complete original scenes by jackzerobear159.
+The *-map.glb files retain the supplied meshes, materials and relative placements.
+The companion .terrain files contain walkable surfaces, walls and gameplay sites.
+Rebuild them from the app root with tools/build_lyoko_worlds.py.
 Desert Sector: https://sketchfab.com/3d-models/desert-sector-1917dff789244f23b342367d0d8fe1fc
 Forest Sector: https://sketchfab.com/3d-models/forest-sector-30861d3a9dbf49f1b2709c0ca9d6d783
 Ice Sector WIP: https://sketchfab.com/3d-models/ice-sector-wip-69135297397e4bc49c78a91faf564a12
 Lyoko Mountain Sector: https://sketchfab.com/3d-models/lyoko-mountain-sector-5d8f7862ef6e450f8b2a800624e2a287
 
-The exterior tower in each of those four sector files comes from
-“Code Lyoko - Tower” by Nicolas Claisse (DeMente). WaveLink extracted
-and scaled the exterior and graded its texture.
+The active tower in all five sectors uses “Code Lyoko - Tower” by Nicolas
+Claisse (DeMente). The runtime model preserves its column, cap and roots.
+WaveLink removed the sample ground plane and graded the shaft and root textures.
 https://sketchfab.com/3d-models/code-lyoko-tower-45d5311611d44ac4a3c3d106f16640ca
 
 Kankrelat by lolo_ivens. WaveLink aligned the model and animated the legs.
@@ -62,8 +63,17 @@ https://sketchfab.com/3d-models/blok-84607458b0a444da8817c2c47de2d735
 scales the model and animates its rolling motion.
 https://sketchfab.com/3d-models/code-lyoko-quest-for-infinity-megatank-0ec9bbeb0e884c3ca112fad4c8397289
 
+Manta by lolo_ivens. WaveLink darkens the material for William's Black Manta
+and animates the wingtips of the supplied mesh.
+https://sketchfab.com/3d-models/manta-080040b1b7fc4152853f20ed162d13cb
+
 The supplied models listed above identify CC BY 4.0 in their metadata.
 https://creativecommons.org/licenses/by/4.0/
 
-WaveLink created the bundled Hornet with animated wings and the chamber
-walls in Sector 5.
+Code Lyoko Tower Inside by Turbow5. The supplied metadata identifies the
+Sketchfab Standard License. WaveLink adds data displays, decks, lift and terminal.
+https://sketchfab.com/3d-models/code-lyoko-tower-inside-770d0620ca09407d9034d1feb9350c9a
+https://sketchfab.com/licenses
+
+WaveLink created the bundled Hornet and the playable Carthage sector,
+including its arena, labyrinth, access galleries, core and interface balcony.

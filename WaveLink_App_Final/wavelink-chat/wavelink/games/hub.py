@@ -2263,6 +2263,9 @@ class GameHub:
                     v1=max(0, min(255, int(e.get("v1", 0)))) if isinstance(e.get("v1", 0), int) else 0,
                     v2=max(0, min(255, int(e.get("v2", 0)))) if isinstance(e.get("v2", 0), int) else 0,
                 )
+                warrior = room.get("o", {}).get("chars", {}).get(str(self.addr), st.get("char_id"))
+                if not L.valid_pickup(ev_clean, warrior):
+                    continue
                 evs.append(ev_clean)
 
             clean_ms = None
@@ -2311,7 +2314,7 @@ class GameHub:
                     rt["state_at"] = self.mono()
                 for ev_c in evs:
                     rt["events"].append([ev_c, L.REPEATS + 1])
-                    if ev_c["k"] == "pickup" and ev_c["v2"] in (0, 1, 2):
+                    if ev_c["k"] == "pickup" and ev_c["v2"] != 3:
                         rt.setdefault("vkind", {})[str(rt["seat"])] = int(ev_c["v2"])
                 if clean_ms is not None:
                     prev_w = rt.get("mon_last_wave")
@@ -2467,6 +2470,8 @@ class GameHub:
                 seen = rt["seen"].setdefault(seat, {})
                 fresh = []
                 for e in p["events"]:
+                    if not L.valid_pickup(e, room.get("o", {}).get("chars", {}).get(str(src), p["state"].get("char_id"))):
+                        continue
                     ekey = (e["k"], e["seq"])
                     ts = seen.get(ekey)
                     if ts is not None and now_m - ts < 15.0:
@@ -2475,7 +2480,7 @@ class GameHub:
                     seen[ekey] = now_m
                     fresh.append(e)
                     self.stats["lyoko_ev_rx"] += 1
-                    if e["k"] == "pickup" and e["v2"] in (0, 1, 2):
+                    if e["k"] == "pickup" and e["v2"] != 3:
                         rt.setdefault("vkind", {})[str(seat)] = int(e["v2"])
                 if len(seen) > 128:
                     cut = now_m - 20.0
@@ -2508,6 +2513,8 @@ class GameHub:
                 seen = srt["seen"].setdefault(seat, {})
                 fresh = []
                 for e in p["events"]:
+                    if not L.valid_pickup(e, live.get("chars", {}).get(str(src), p["state"].get("char_id"))):
+                        continue
                     ekey = (e["k"], e["seq"])
                     ts = seen.get(ekey)
                     if ts is not None and now_m - ts < 15.0:
@@ -2516,7 +2523,7 @@ class GameHub:
                     seen[ekey] = now_m
                     fresh.append(e)
                     self.stats["lyoko_ev_rx"] += 1
-                    if e["k"] == "pickup" and e["v2"] in (0, 1, 2):
+                    if e["k"] == "pickup" and e["v2"] != 3:
                         srt.setdefault("vkind", {})[str(seat)] = int(e["v2"])
                 out = dict(r=rid, s=seat, t=p["t"], seq=p["seq"], state=p["state"], ev=fresh,
                            vkind=srt.get("vkind", {}).get(str(seat)))
