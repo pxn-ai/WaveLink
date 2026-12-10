@@ -1,6 +1,6 @@
 # WaveLink Code Lyoko handoff
 
-Updated 10 December 2026. The new encounter and vehicle changes are in the working copy on branch `lyoko`, based on `a58e434`.
+Updated 10 December 2026. Commit `99c14cf` on branch `lyoko` contains the encounter and vehicle changes.
 
 ## What is playable
 
@@ -39,7 +39,7 @@ All four seats start on the same landing site with their vehicles parked at full
 
 The six surface species appear across five waves. Carthage uses Creepers and Mantas. Mountain has an airborne opening wave, Ice Bloks favor freezing and Desert Megatanks favor broad sweeps. Attack damage, windup times, cooldowns and wave sizes are gameplay tuning. The host announces each attack through the existing event channel. Clients reconstruct the attack locally and the targeted station determines damage.
 
-The monster specification and the supplied WebP stills in `models/` guided attack design and vehicle geometry. The Overboard loads the supplied GLB. The Overbike and Overwing are authored from the supplied vehicle and riding views. The master episode references are the official uploads and the episode guide. A frame-by-frame timing comparison with the animation remains open. [New Order](https://www.youtube.com/watch?v=pF1NtY1OfUE) · [Skidbladnir](https://www.youtube.com/watch?v=3FkGt5YcskM) · [Episode 70 guide](https://en.codelyoko-leguide.fr/en/70)
+The monster specification and the supplied WebP stills in `models/` guided attack design and vehicle geometry. The Overboard loads the supplied GLB. The Overbike and Overwing are authored from the supplied vehicle and riding views. The official episode uploads and the episode guide provide additional references. In *Skidbladnir*, the “Battle for the sector” chapter begins at 12m38s, and the team discusses handling the Creepers at 14m33s. [New Order](https://www.youtube.com/watch?v=pF1NtY1OfUE) · [Skidbladnir, battle chapter](https://www.youtube.com/watch?v=3FkGt5YcskM&t=758s) · [Episode 70 guide](https://en.codelyoko-leguide.fr/en/70)
 
 ## Where to make changes
 
@@ -85,7 +85,8 @@ node tests/lyoko-gameplay.cjs
 ## Verification and remaining checks
 
 - **December encounter checks.** The gameplay suite checks opening movement in all five sectors, all vehicle ownership combinations, windups, directed bursts, critical hits, freeze and poison, cover, dodges, Creeper ceiling traversal and cast authority. The rig suite loads all thirteen warrior and enemy GLBs using the bundled Three.js loader and checks deck contact, grips, animation attachments and mount selection.
-- **December visual review.** Inspected static renders made from the posed game meshes, including all four riders and eight enemy types. Corrected a fallback Blok, contact between riders and vehicles, the Overbike’s fairing and charge indicators. Automatic browser approval reached a usage limit before the updated game could be visually checked live. To finish that check, launch Carthage, watch the first Creeper climb the western passage, then ride in a surface sector and check turning and firing from the moving camera.
+- **Live Carthage playtest on the Mac.** Launched solo co-op as Ulrich through Game Center. He arrived at the maintenance junction beside the parked Overbike with 100 LP. The first wave reached the junction and devirtualized him while he stood still. The browser reported no console errors during this encounter.
+- **Vehicle and monster artwork.** Reviewed all four mounted warriors and all eight monster types in WebGL. Corrected the Blok's fallback mesh, Ulrich and Yumi's grip positions, standing deck contact, the Overbike fairing and charge indicators. The review covered attack poses and silhouettes. A full multiplayer playthrough across all five waves and a frame-by-frame timing comparison with the show remain open.
 - **Earlier sector and tower visual review on the Mac.** Launched a Desert mission through the actual Game Center. Reviewed rendered views of all five sectors, the four mounted warriors, the tower interior, the Carthage labyrinth and the Heart of Lyoko. Fixed two issues found in that review, the demonstration terrain covering the Desert floor and the invisible cloned Manta.
 - **Gameplay regression checks.** All five sector checks passed. They cover spawn and pickup support, island transfers, tower entry, lift travel, PvP capture, co-op terminal completion and exit. The suite also checks every warrior against every vehicle, touch-controlled ascent and descent, dismounting and the five equipped powers.
 - **RF simulation.** All 18 codec and three-station checks passed, including host attack announcements, Manta reconciliation, pickup sync, spectators and rematches.
