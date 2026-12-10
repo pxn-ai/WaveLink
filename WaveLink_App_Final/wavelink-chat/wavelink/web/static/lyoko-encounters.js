@@ -178,7 +178,7 @@ function climbCarthage(st,m,w,dt) {
       if(d<.02 || d>=closest || Math.hypot(w.x-x,w.z-z)>24) continue;
       const nx=dx/d,nz=dz/d;
       closest=d;
-      m.climb={c,nx,nz,x:x+.44*nx,z:z+.44*nz,phase:"approach",time:0};
+      m.climb={c,nx,nz,x:x+1.02*nx,z:z+1.02*nz,phase:"approach",time:0};
     }
   }
   const climb=m.climb;
@@ -285,7 +285,7 @@ function updateMonsterCast(st,m,dt) {
         if(!monsterLineBlocked(st,m,to)) Object.assign(m,to);
       } else advanceGroundMonster(st,m,cast.aim,profile[2],dt);
     }
-    if(me?.alive && !me.inTower && !cast.contact && Math.hypot(m.x-me.x,m.z-me.z)<profile[4]+.6
+    if(me?.alive && !me.inTower && !cast.contact && Math.hypot(m.x-me.x,m.z-me.z)<Math.max(profile[4],name===A.crush?1.85:0)+.62
         && Math.abs(monsterFeetY(m)+LY_MON_DEFS[m.type].h*.5-me.y-.85)<1.7) {
       if(hurtLocalWarrior(st,profile[3],254)) {
         me.vx+=Math.sin(m.yaw)*8;me.vz+=Math.cos(m.yaw)*8;me.vy=3;
@@ -327,10 +327,10 @@ function stepMonsterEncounter(st,m,dt) {
     if(floor===null || feet>floor+.3) {
       m.vy=(m.vy||0)-18*dt;
       m.y=Math.max(floor===null?-Infinity:floor+LY_MON_DEFS[m.type].yOff,m.y+m.vy*dt);
-      if(m.y>=st.killY) return;
+      if(monsterFeetY(m)>st.killY) return;
     } else {m.vy=0;m.y=floor+LY_MON_DEFS[m.type].yOff;}
   }
-  if(m.y<st.killY) {m.alive=false;m.hp=0;removeMonsterModel(st,m);return;}
+  if(monsterFeetY(m)<=st.killY) {m.alive=false;m.hp=0;removeMonsterModel(st,m);return;}
   const w=nearestWarrior(st,m);
   if(!w) {m.cast=null;return;}
   if(m.staggerT>0) {m.staggerT-=dt;m.cast=null;return;}
@@ -608,7 +608,8 @@ function stepMonsterShot(st,p,start,dt) {
   if(!me?.alive || me.inTower) return false;
   const distance=projectileDistance(p,start,{x:me.x,y:me.y+(p.pool?.18:.88),z:me.z},
     id===A.horizontal?5.1:1,id===A.vertical?5.1:1);
-  if(distance>p.rad+.55 || (p.pool && p.nextTick>st.elapsed)) return false;
+  if ((distance>p.rad+.55 && !mountedShotContact(me,p,start,id===A.horizontal?5.1:1,id===A.vertical?5.1:1))
+      || (p.pool && p.nextTick>st.elapsed)) return false;
   if(hurtLocalWarrior(st,p.dmg,254,p)) {
     if(id===A.freeze) {me.frozenT=1.7;me.vx=me.vz=0;}
     if(id===A.venom && !p.pool) {me.venomT=3;me.venomTick=1;}

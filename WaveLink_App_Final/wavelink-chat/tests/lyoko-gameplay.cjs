@@ -10,7 +10,7 @@ const context = { beginPath() {}, moveTo() {}, lineTo() {}, closePath() {}, fill
 global.window = { addEventListener() {} };
 global.document = { createElement: () => ({ getContext: () => context }) };
 global.fetch = async url => new Response(fs.readFileSync(path.join(assets, path.basename(url))));
-for (const file of ["lyoko-world.js", "lyoko-vehicles.js", "lyoko-encounters.js", "lyoko.js"]) {
+for (const file of ["lyoko-world.js", "lyoko-physics.js", "lyoko-vehicles.js", "lyoko-encounters.js", "lyoko.js"]) {
   vm.runInThisContext(fs.readFileSync(path.join(root, file), "utf8"), { filename: file });
 }
 
@@ -59,7 +59,8 @@ async function checkMap(sector) {
     }
     [w.x, w.y, w.z] = st.transfers[0];
     interact(st, w);
-    assert.deepEqual([w.x, w.y, w.z], st.transfers[1]);
+    const [x,y,z]=st.transfers[1];
+    assert(Math.hypot(w.x-x,w.y-y,w.z-z)<.12,"transfer places feet on the destination");
   } else {
     for (let z = 0; z <= 94; z++) assert.notEqual(groundHeightAt(st, 0, 7, z, 0), null);
     assert.equal(groundHeightAt(st, 0, 7, 94, 0), 6, "core balcony");
@@ -154,7 +155,7 @@ function checkPowers(st, w) {
   for (let i = 0; i < 100; i++) stepProjectiles(st, 1 / 60);
   assert.equal(st.projectiles.length, 0);
 
-  Object.assign(w, warrior(3));
+  Object.assign(w, warrior(3), {x:12});
   triggerAbility(st);
   LYOKO.keys.add("w");
   advance(st, 30);
@@ -164,7 +165,7 @@ function checkPowers(st, w) {
   const slash = st.projectiles.pop();
   assert(Math.hypot(slash.vx, slash.vz) * slash.life < 2);
 
-  Object.assign(w, warrior(4));
+  Object.assign(w, warrior(4), {x:12});
   triggerAbility(st);
   advance(st, 20);
   assert(w.z < 7 && w.shieldT > 0);
@@ -196,7 +197,7 @@ async function checkDeployment(sector) {
     "every monster moves on the opening frame");
   for(let i=0;i<120;i++) {
     st.elapsed+=1/60;
-    for(const m of st.monsters) stepMonsterEncounter(st,m,1/60);
+    stepCoopMonsters(st,1/60);
   }
   assert(average()<initial-1 && st.outEvents.some(e=>e.k==="mon_cast"),"the first wave closes in and attacks");
   w.inTower=true;
@@ -277,9 +278,85 @@ async function checkEncounters() {
   console.log("PASS telegraphs, volleys, weak spots, cover, status effects, dodges, ceiling traversal and host casts");
 }
 
+async function checkSolidContacts() {
+  const st=await sectorState(4), w=st.warriors[0];
+  const move=(from,to)=>{
+    Object.assign(w,from,to);
+    resolveActorMotion(st,w,from);
+  };
+  move({x:48,y:1,z:-4},{x:56,y:1,z:-4});
+  assert(w.x<51.1 && w.x>50.9,"fast movement stops before the thin labyrinth wall");
+  move({x:57,y:1,z:-8},{x:57,y:9,z:-8});
+  assert(w.y+1.82<=6.81 && w.y>4.8,"head stops against the underside of a ceiling");
+  Object.assign(w,{charId:3,vehicleT:1,vehicleKind:1,facing:0,x:50.52,y:2,z:-4});
+  const beforeTurn=actorPosition(w);
+  w.facing=Math.PI/2;resolveActorMotion(st,w,beforeTurn);
+  visitActorBodies(w,(x,y,z,r)=>assert(w.x+x+r<=51.51,"a turning Overbike clears the wall"));
+  Object.assign(w,{vehicleT:0,facing:0});
+  move({x:5,y:12,z:0},{x:-5,y:12,z:0});
+  assert(w.x>1.9,"cannot fly through the supplied tower shaft");
+  const other=Object.assign(warrior(1,1),{x:10,y:0,z:-12});
+  st.warriors.push(other);
+  move({x:8,y:0,z:-12},{x:12,y:0,z:-12});
+  assert(w.x<=9.081 && w.x>9,"another warrior blocks the entire sweep");
+  other.inTower=true;
+  move({x:8,y:0,z:-12},{x:12,y:0,z:-12});
+  assert(Math.abs(w.x-12)<.001,"interior and exterior actors occupy separate spaces");
+  st.monsters=[{type:1,alive:true,x:10,y:.82,z:-12,yaw:0}];
+  move({x:7,y:0,z:-12},{x:13,y:0,z:-12});
+  assert(w.x<8.58,"warrior cannot walk into a Blok "+JSON.stringify(actorPosition(w)));
+  const m=st.monsters[0],start=actorPosition(m);
+  m.x=7;resolveActorMotion(st,m,start);
+  assert(m.x-w.x>=1.439,"monster pursuit cannot move through the warrior");
+  for(let sector=0;sector<4;sector++) {
+    const map=await sectorState(sector),actor=map.warriors[0];
+    assert.equal(map.killY,map.terrain.meta.seaY);
+    Object.assign(actor,{x:0,y:map.towerY,z:9,yaw:0});
+    LYOKO.keys.add("w");
+    for(let i=0;i<150 && towerInteraction(map,actor)!=="enter";i++) advance(map,1);
+    LYOKO.keys.delete("w");
+    assert.equal(towerInteraction(map,actor),"enter","tower entrance remains reachable on foot");
+    Object.assign(actor,{x:319,z:319,y:map.killY+.50,vy:0,grounded:false});
+    advance(map,1);assert(actor.alive);
+    advance(map,25);assert(!actor.alive,"contact with this sector's sea devirtualizes");
+  }
+  console.log("PASS swept walls, ceiling, tower, warriors, monsters and four sea levels");
+}
+
+async function checkVehicleShield() {
+  const st=await sectorState(4),w=st.warriors[0],pad=st.pickups[0];
+  Object.assign(w,{x:pad.x,y:pad.y,z:pad.z,hp:68});
+  advance(st,1);
+  assert.equal(w.vehicleHp,150);
+  hurtLocalWarrior(st,53,254);
+  assert.equal(w.hp,68);assert.equal(w.vehicleHp,97);
+  dismountWarrior(st);pad.cd=0;advance(st,1);
+  assert(w.vehicleT && w.vehicleHp===97,"reboarding retains damage");
+  hurtLocalWarrior(st,120,1);
+  assert(!w.vehicleT && w.vehicleHp===0 && w.hp===68 && pad.cd>0);
+  advance(st,1);hurtLocalWarrior(st,10,254);
+  assert.equal(w.hp,58,"next hit damages the dismounted warrior");
+  pad.cd=0;advance(st,1);assert.equal(w.vehicleHp,150,"replacement hull is new");
+  // Legacy and current reconnects, and a live spectator receiving an HP update.
+  await openLyokoWorld(st,{mine:{flags:7,vehicle_hp:43}});
+  assert(w.vehicleT && w.vehicleHp===43);
+  st.spec=true;w.remote={...w,flags:7,char_id:0,vehicle_hp:32};
+  interpolateRemotes(st,1/60);assert.equal(w.vehicleHp,32);
+  await openLyokoWorld(st,{mine:{flags:7}});
+  assert.equal(w.vehicleHp,150);
+  Object.assign(w,{charId:4,vehicleT:1,vehicleHp:150,vehicleKind:4,facing:0,x:22,y:12,z:10});
+  st.spec=false;
+  const shot={x:24,y:12.6,z:11.7,vx:0,vy:0,vz:25,attack:LY_CAST.freeze,dmg:10,rad:.2};
+  assert(stepMonsterShot(st,shot,{x:24,y:12.6,z:9},1/60));
+  assert(w.vehicleHp===140 && w.hp===58 && !w.frozenT,"a hit on the Manta wing damages only the hull");
+  console.log("PASS vehicle absorption, destruction, reboarding, replacement, reconnect and spectator HP");
+}
+
 async function main() {
   for (let sector = 0; sector < 5; sector++) await checkMap(sector);
   for(let sector=0;sector<5;sector++) await checkDeployment(sector);
+  await checkSolidContacts();
+  await checkVehicleShield();
   await checkEncounters();
   const st = await sectorState(4);
   const w = st.warriors[0];

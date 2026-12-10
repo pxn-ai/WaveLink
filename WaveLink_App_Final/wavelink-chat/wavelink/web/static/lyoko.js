@@ -73,6 +73,7 @@ const LY_MON_DEFS = [
 
 const LY_PICKUPS = ["Overboard", "Overbike", "Overwing", "Life +40", "Black Manta"];
 
+const VEHICLE_MAX_HP = 150;
 const FLAG_ALIVE = 1;
 const FLAG_GROUNDED = 2;
 const FLAG_VEHICLE = 4;
@@ -492,6 +493,16 @@ function makeHoverDeck(grad,kind) {
   if (kind!=null) {
     vehicles[kind]=buildVehicleModel(kind,grad);
     hover.add(vehicles[kind]);
+    if (kind===4) {
+      const material=new T.MeshStandardMaterial({color:0x43344a,roughness:.85});
+      for (const sign of [-1,1]) {
+        const line=new T.CatmullRomCurve3([
+          new T.Vector3(sign*.37,1.61,1.42), new T.Vector3(sign*.41,1.15,1.85),
+          new T.Vector3(sign*.35,.78,2.54),
+        ]);
+        vehicles[kind].add(new T.Mesh(new T.TubeGeometry(line,14,.025,6,false),material));
+      }
+    }
   }
   const glow = makeGlowSprite(0x00f0ff, 1.55, 0.44);
   glow.position.y = 0.08;
@@ -1018,33 +1029,6 @@ function groundHeightAt(st, x, y, z, rad, platformsOnly = false) {
   return best;
 }
 
-function pushOutWalls(st, pos, rad, height) {
-  for (const c of st.colliders) {
-    if (c.kind==="ceiling") continue;
-    if (pos.y + height <= c.minY + 0.1 || pos.y >= c.maxY - 0.15) continue;
-    const cx = clamp(pos.x, c.minX, c.maxX);
-    const cz = clamp(pos.z, c.minZ, c.maxZ);
-    const dx = pos.x - cx, dz = pos.z - cz;
-    const d2 = dx * dx + dz * dz;
-    if (d2 < rad * rad) {
-      const d = Math.sqrt(d2);
-      if (d > 1e-4) {
-        const push = rad - d;
-        pos.x += (dx / d) * push;
-        pos.z += (dz / d) * push;
-      } else {
-        const dl = Math.abs(pos.x - c.minX), dr = Math.abs(c.maxX - pos.x);
-        const dt = Math.abs(pos.z - c.minZ), db = Math.abs(c.maxZ - pos.z);
-        const m = Math.min(dl, dr, dt, db);
-        if (m === dl) pos.x = c.minX - rad;
-        else if (m === dr) pos.x = c.maxX + rad;
-        else if (m === dt) pos.z = c.minZ - rad;
-        else pos.z = c.maxZ + rad;
-      }
-    }
-  }
-}
-
 function clampCamRay(st, from, to) {
   const dx = to.x - from.x, dy = to.y - from.y, dz = to.z - from.z;
   const dist = Math.hypot(dx, dy, dz);
@@ -1250,7 +1234,7 @@ LYOKO.show = function (room, box) {
       deaths: 0,
       flags: FLAG_ALIVE | FLAG_GROUNDED,
       grounded: true,
-      vehicleT: 0,
+      vehicleT: 0, vehicleHp: 0,
       vehicleKind: OWN_VEHICLE[cid],
       shieldT: 0,
       abilityT: 0,
@@ -1693,7 +1677,7 @@ function queueEv(st, ev) {
 function dismountWarrior(st) {
   const w=st.warriors[st.meSeat];
   if (!w || !w.vehicleT) return;
-  w.vehicleT=0;
+  w.vehicleT=0; w.flags &= ~FLAG_VEHICLE;
   for(const p of st.pickups) {
     if (p.kind===w.vehicleKind && Math.hypot(w.x-p.x,w.z-p.z)<2) p.cd=Math.max(p.cd,2.5);
   }
@@ -1729,7 +1713,7 @@ function triggerAbility(st) {
   const target=me.charId===2?telekinesisTarget(st,me):null;
   if (me.charId===2 && !target) return;
   const cd = LY_CHARS[me.charId] || LY_CHARS[0];
-  if (me.charId===3 || me.charId===4) me.vehicleT=0;
+  if (me.charId===3 || me.charId===4) dismountWarrior(st);
   me.cooldown = cd.cd;
   lyPlaySfx("ability");
 
@@ -1742,7 +1726,7 @@ function triggerAbility(st) {
     me.vy=5;
   } else if (me.charId === 2) {
     me.abilityT=1.32;
-    liftTarget(target,me.yaw);
+    if (st.mode===1 || !target.vehicleT) liftTarget(target,me.yaw);
     if (st.mode===1 && (target.type!==3 || [LY_CAST.vertical,LY_CAST.horizontal].includes(target.cast?.name))) {
       damageMonster(st,target,18,false,me.seat,[1,4].includes(target.type));
     }
@@ -2106,7 +2090,7 @@ function stepFrame(st, now) {
   if (st.towerMesh?.auraMat) st.towerMesh.auraMat.uniforms.uTime.value = st.elapsed;
   if (st.towerMesh?.ringMat) st.towerMesh.ringMat.uniforms.uTime.value = st.elapsed;
 
-  // Sub-step active player physics at <= 1/60 s
+  // Movement sweeps subdivide by distance so fast flight cannot skip thin surfaces.
   if (!st.spec && !st.matchOver && st.meSeat !== null) {
     stepLocalPlayer(st, dt);
   }
@@ -2151,6 +2135,7 @@ function stepLocalPlayer(st, dt) {
       me.vx = 0; me.vy = 0; me.vz = 0;
       me.pitch = pad.pitch ?? me.pitch;
       me.yaw = pad.yaw || 0; me.hp = 100; me.alive = true;
+      resolveActorMotion(st,me,actorPosition(me));
     }
     me.flags = (me.alive ? FLAG_ALIVE : 0);
     return;
@@ -2162,11 +2147,17 @@ function stepLocalPlayer(st, dt) {
     if(!me.alive) return;
   }
   if (me.frozenT>0) me.frozenT=Math.max(0,me.frozenT-dt);
-  if (advanceLevitation(me,dt)) return;
+  const start=actorPosition(me);
+  if (advanceLevitation(me,dt)) {
+    resolveActorMotion(st,me,start);
+    if (!me.inTower && me.y<=st.killY) devirtualizeWarrior(st,me,254);
+    return;
+  }
   if (me.liftTo != null) {
     const delta=me.liftTo-me.y;
     me.vy=Math.sign(delta)*12;
     me.y+=Math.sign(delta)*Math.min(Math.abs(delta),dt*12);
+    resolveActorMotion(st,me,start);
     if (Math.abs(me.y-me.liftTo)<.01) { me.liftTo=null; me.vy=0; }
     return;
   }
@@ -2206,36 +2197,9 @@ function stepLocalPlayer(st, dt) {
     if (me.y>Math.min(190,(st.towerY||0)+75) && me.vy>0) me.vy=0;
   } else me.vy-=22*dt;
   const previousY=me.y;
-  if (st.terrain && !me.inTower) {
-    const from={x:me.x,y:me.y+.85,z:me.z};
-    const dx=me.vx*dt,dz=me.vz*dt,len=Math.hypot(dx,dz);
-    if (len>.001) {
-      const reach=1+.32/len;
-      const check=(x,z)=>sectorWallHit(st.terrain,from,{x:from.x+x*reach,y:from.y,z:from.z+z*reach});
-      if(check(dx,dz)<1) {
-        if(check(dx,0)===1) me.vz=0;
-        else if(check(0,dz)===1) me.vx=0;
-        else me.vx=me.vz=0;
-      }
-    }
-  }
-
   me.x = clamp(me.x + me.vx*dt,-320,320);
   me.y += me.vy * dt;
   me.z = clamp(me.z + me.vz*dt,-320,320);
-
-  if (me.inTower) {
-    const r=Math.hypot(me.x,me.z);
-    if (r>6.25) { me.x*=6.25/r; me.z*=6.25/r; }
-  } else {
-    for (const c of st.ceilings || []) {
-      if (me.x>c.minX-.4 && me.x<c.maxX+.4 && me.z>c.minZ-.4 && me.z<c.maxZ+.4 &&
-          previousY+1.75<=c.minY+.02 && me.y+1.75>=c.minY) {
-        me.y=c.minY-1.75;me.vy=0;
-      }
-    }
-    pushOutWalls(st,me,.45,1.75);
-  }
 
   let gY = me.inTower ? LY_INTERIOR_Y+(previousY>=LY_INTERIOR_Y+LY_LIFT_HEIGHT-.5?LY_LIFT_HEIGHT:0) : groundHeightAt(st, me.x, Math.max(previousY,me.y), me.z, 0.42);
   if(st.mode===1 && !me.inTower && me.vy<=.5) {
@@ -2247,12 +2211,19 @@ function stepLocalPlayer(st, dt) {
       }
     }
   }
-  if (gY !== null && me.y <= gY + 0.08 && me.vy <= 0.5) {
+  if (gY !== null && previousY>=gY-(me.grounded?.35:.08) && me.y <= gY + 0.08 && me.vy <= 0.5) {
     me.y = gY;
     me.vy = 0;
     me.grounded = true;
   } else {
     me.grounded = false;
+  }
+
+  turnWarrior(me,dt);
+  resolveActorMotion(st,me,start);
+  for (const [axis,v] of [["x","vx"],["z","vz"]]) {
+    const actual=(me[axis]-start[axis])/dt;
+    if (Math.abs(actual)<Math.abs(me[v])) me[v]=actual;
   }
 
   // Jump pads (Mountain & ramps)
@@ -2267,14 +2238,17 @@ function stepLocalPlayer(st, dt) {
   // Vehicle & Life Recharge Pickups
   for (const pk of st.pickups) {
     if (pk.cd > 0) { pk.cd = Math.max(0, pk.cd - dt); continue; }
-    if (pk.kind!==3 && (me.vehicleT>0 || OWN_VEHICLE[me.charId]!==pk.kind)) continue;
+    if (pk.kind!==3 && (OWN_VEHICLE[me.charId]!==pk.kind ||
+        st.warriors.some(w=>w.vehicleT && OWN_VEHICLE[w.charId]===pk.kind))) continue;
     if (Math.hypot(me.x - pk.x, me.z - pk.z) < 1.8 && Math.abs(me.y - pk.y) < 1.8) {
       pk.cd = 14.0;
       if (pk.kind === 3) {
         me.hp = Math.min(100, me.hp + 40);
       } else {
+        if (!(me.vehicleHp > 0)) me.vehicleHp = VEHICLE_MAX_HP;
         me.vehicleT = 1;
         me.vehicleKind = pk.kind;
+        resolveActorMotion(st,me,actorPosition(me));
       }
       lyPlaySfx("pickup");
       queueEv(st, { k: "pickup", a: pk.x, b: pk.y, c: pk.z, by: me.seat, tgt: 255, v1: pk.id, v2: pk.kind });
@@ -2282,7 +2256,7 @@ function stepLocalPlayer(st, dt) {
   }
 
   // Digital Sea instant devirtualization below y_kill
-  if (me.y < (st.killY ?? Y_KILL)) {
+  if (!me.inTower && me.y <= (st.killY ?? Y_KILL)) {
     devirtualizeWarrior(st, me, 254);
   }
 
@@ -2298,6 +2272,7 @@ function stepLocalPlayer(st, dt) {
 
 function devirtualizeWarrior(st, victim, killerSeat) {
   if (!victim.alive) return;
+  if (victim.vehicleT) victim.vehicleHp=0;
   victim.inTower=false; victim.liftTo=null; victim.levitation=null;
   victim.vehicleT=victim.abilityT=victim.shieldT=0;
   victim.frozenT=victim.venomT=0;
@@ -2305,7 +2280,7 @@ function devirtualizeWarrior(st, victim, killerSeat) {
   victim.alive = false;
   victim.deaths += 1;
   victim.respawnT = 3.0;
-  spawnVoxelBurst(st, victim.x, Math.max(-4, victim.y), victim.z, LY_CHARS[victim.charId]?.color || 0x00e5ff, 22);
+  spawnVoxelBurst(st, victim.x, victim.y, victim.z, LY_CHARS[victim.charId]?.color || 0x00e5ff, 22);
   if (victim.seat === st.meSeat) {
     queueEv(st, { k: "devirt", a: victim.x, b: victim.y, c: victim.z, by: killerSeat, tgt: victim.seat, v1: 0, v2: 0 });
   }
@@ -2323,6 +2298,15 @@ function hurtLocalWarrior(st, dmg, attackerSeat, projectile) {
       }
       return;
     }
+  }
+  if (me.vehicleT) {
+    me.vehicleHp=Math.max(0,(me.vehicleHp ?? VEHICLE_MAX_HP)-dmg);
+    if (me.vehicleHp===0) {
+      dismountWarrior(st);
+      for (const pad of st.pickups) if (pad.kind===me.vehicleKind) pad.cd=14;
+    }
+    lyPlaySfx("hit");
+    return false;
   }
   me.hp = Math.max(0, me.hp - dmg);
   st.dom.cross?.classList.add("hit");
@@ -2344,8 +2328,13 @@ function interpolateRemotes(st, dt) {
     const r = w.remote;
     if (!r) continue;
     const inside=!!(r.flags & FLAG_INTERIOR);
-    const t = inside!==!!w.inTower || Math.hypot(r.x-w.x,r.z-w.z)>12 ? 1 : clamp(dt * 12, 0, 1);
+    const start=actorPosition(w);
+    const transfer=inside!==!!w.inTower || Math.hypot(r.x-w.x,r.y-w.y,r.z-w.z)>12 || !w.alive;
+    const t=transfer ? 1 : clamp(dt*12,0,1);
     w.inTower=inside;
+    const onLift=inside && Math.hypot(r.x,r.z)<1.9 && (Math.abs(r.vy)>8 ||
+      (w.liftTo!=null && Math.abs(w.y-r.y)>.06));
+    w.liftTo=onLift ? r.y : null;
     w.x = lerp(w.x, r.x, t);
     w.y = lerp(w.y, r.y, t);
     w.z = lerp(w.z, r.z, t);
@@ -2359,11 +2348,14 @@ function interpolateRemotes(st, dt) {
     w.alive = !!(r.flags & FLAG_ALIVE);
     w.vehicleKind=OWN_VEHICLE[w.charId];
     w.vehicleT = (r.flags & FLAG_VEHICLE) && w.vehicleKind != null ? 1 : 0;
+    w.vehicleHp = r.vehicle_hp ?? (w.vehicleT ? VEHICLE_MAX_HP : 0);
     w.shieldT = (r.flags & FLAG_SHIELD) ? 1 : 0;
     w.abilityT = (r.flags & FLAG_ABILITY) ? 1 : 0;
     w.score = r.score;
     w.kills = r.kills;
     w.deaths = r.deaths;
+    turnWarrior(w,dt);
+    resolveActorMotion(st,w,transfer ? actorPosition(w) : start);
   }
 }
 
@@ -2419,7 +2411,7 @@ function stepProjectiles(st, dt) {
     if (!hit && (!p.isMon || p.attack<0) && me && me.alive && p.ownerSeat !== st.meSeat) {
       if (p.isMon || st.mode === 0) {
         const d = Math.hypot(p.x - me.x, p.y - (me.y + 0.9), p.z - me.z);
-        if (d <= p.rad + 0.55 && !p.struck?.has("player"+me.seat)) {
+        if ((d <= p.rad + 0.55 || mountedShotContact(me,p,start)) && !p.struck?.has("player"+me.seat)) {
           if (!p.isMon && p.kind===2) {p.struck.add("player"+me.seat);p.life=Math.min(p.life,.79);}
           else hit=true;
           impacted = true;
@@ -2445,7 +2437,10 @@ function stepCoopMonsters(st, dt) {
   for (const m of st.monsters) {
     if (!m.alive) continue;
     aliveCount++;
+    const start=actorPosition(m);
     stepMonsterEncounter(st,m,dt);
+    const transferred=Math.hypot(m.x-start.x,m.z-start.z)>8;
+    resolveActorMotion(st,m,transferred ? actorPosition(m) : start);
     if (Math.hypot(m.x,m.z)<5.6 && st.isHost) {
       st.towerPct=Math.max(0,st.towerPct-dt*1.4);
     }
@@ -2585,7 +2580,7 @@ function stepVisuals(st, dt) {
   // Update pickup spinners
   for (const pk of st.pickups) {
     if (!pk.mesh) continue;
-    pk.mesh.visible = pk.cd <= 0;
+    pk.mesh.visible = pk.cd <= 0 && (pk.kind===3 || !st.warriors.some(w=>w.vehicleT && OWN_VEHICLE[w.charId]===pk.kind));
     if(pk.kind===3) pk.mesh.rotation.y+=dt*1.8;
     else pk.mesh.rotation.y=Math.atan2(-pk.x,-pk.z);
     pk.mesh.position.y=pk.y+(pk.kind===3?.9:.18)+Math.sin(st.elapsed*2+pk.id)*.055;
@@ -2632,14 +2627,9 @@ function stepVisuals(st, dt) {
     if (!w.alive) continue;
     mod.root.position.set(w.x, w.y, w.z);
     const spd=Math.hypot(w.vx,w.vz);
-    const aiming=w.attackT>0 || (w.charId===0 && w.shieldT>0);
-    const target=aiming?w.yaw+Math.PI:spd>.38?Math.atan2(w.vx,w.vz):(w.facing??w.yaw+Math.PI);
-    const previousFacing=w.facing??target;
-    w.facing=lerpAngle(previousFacing,target,1-Math.exp(-dt*(aiming?17:12)));
-    mod.root.rotation.y=w.facing;
+    mod.root.rotation.y=bodyHeading(w);
     const vk=OWN_VEHICLE[w.charId], mounted=vk!=null && w.vehicleT>0;
-    const turn=Math.atan2(Math.sin(w.facing-previousFacing),Math.cos(w.facing-previousFacing));
-    const bank=mounted && spd>1 ? clamp(-turn/Math.max(.001,dt)*.095,-.23,.23) : 0;
+    const bank=mounted && !w.grounded && spd>1 ? clamp(-(w.turnRate||0)*.095,-.23,.23) : 0;
     mod.root.rotation.z=lerp(mod.root.rotation.z,bank,1-Math.exp(-7*dt));
     const smoke=w.charId===4 && w.abilityT>0;
     if (mod.rider) mod.rider.children[0].visible=!smoke;
@@ -2667,8 +2657,8 @@ function stepVisuals(st, dt) {
       if (r.hover.userData?.vehicles) {
         r.hover.userData.vehicles.forEach((vm, idx) => { vm.visible = idx === vk; });
       }
-      r.body.position.y = mounted ? (vk===4?.49:vk===1?.23:vk===2?.26:.18) : 0;
-      r.body.position.z=mounted && vk===1?-.42:0;
+      r.body.position.y = mounted ? (vk===4?.626:vk===1?.23:vk===2?.26:.18) : 0;
+      r.body.position.z=mounted ? (vk===1?-.42:vk===4?1.0:0) : 0;
       r.body.rotation.y = mounted && vk === 0 ? .97 : 0;
       r.body.rotation.x = mounted ? (vk === 2 ? 0.07 : vk === 1 ? 0.18 : 0) : 0;
     }
@@ -2691,8 +2681,8 @@ function stepVisuals(st, dt) {
         mod.hover.userData.vehicles.forEach((vm, idx) => { vm.visible = idx === vk; });
       }
       if (mod.rider) {
-        mod.rider.position.y = mounted ? (vk===4?.49:vk===1?.23:vk===2?.26:.18) : 0;
-        mod.rider.position.z=mounted && vk===1?-.42:0;
+        mod.rider.position.y = mounted ? (vk===4?.626:vk===1?.23:vk===2?.26:.18) : 0;
+        mod.rider.position.z=mounted ? (vk===1?-.42:vk===4?1.0:0) : 0;
         mod.rider.rotation.y = mounted && vk === 0 ? .97 : 0;
         mod.rider.rotation.x = mounted ? (vk === 2 ? 0.07 : vk === 1 ? 0.18 : 0) : 0;
       }
@@ -2861,8 +2851,10 @@ function updateHud(st) {
     if (st.dom.flyDown) st.dom.flyDown.hidden=!canFly;
     if (st.dom.jump) st.dom.jump.textContent=canFly ? "Up" : "Jump";
     if (st.dom.dismount) st.dom.dismount.hidden=!focusW.vehicleT;
-    const vehLabel = (LY_PICKUPS[focusW.vehicleKind] || "").toUpperCase()+" ACTIVE";
-    st.dom.veh.textContent = focusW.vehicleT > 0 ? vehLabel : (!focusW.alive ? "DEVIRTUALIZED" : focusW.grounded ? "GROUNDED" : "AIRBORNE");
+    const vehLabel=(LY_PICKUPS[focusW.vehicleKind] || "").toUpperCase();
+    st.dom.veh.textContent=focusW.vehicleT
+      ? `${vehLabel} · ${focusW.vehicleHp}/${VEHICLE_MAX_HP} HP`
+      : (!focusW.alive ? "DEVIRTUALIZED" : focusW.grounded ? "GROUNDED" : "AIRBORNE");
     if (focusW.frozenT>0) st.dom.veh.textContent="FROZEN";
     else if(focusW.venomT>0) st.dom.veh.textContent="VENOM";
     st.dom.skillNm.textContent = cd.skill;
@@ -2964,7 +2956,7 @@ function draw2DFallback(st) {
   const c = st.cv.getContext("2d");
   if (!c) return;
   const w = st.cv.width, h = st.cv.height, cx = w / 2, cy = h / 2, r=Math.min(w,h)*.47, sc=r/(st.mapRadius||38);
-  c.fillStyle = "#040a18";
+  c.fillStyle = st.terrain ? "#205e78" : "#040a18";
   c.fillRect(0, 0, w, h);
   c.strokeStyle = "#00e5ff";
   if (st.footprint) {
@@ -3005,6 +2997,7 @@ function postLocalState(st, finish = null) {
       vx: +me.vx.toFixed(2), vy: +me.vy.toFixed(2), vz: +me.vz.toFixed(2),
       yaw: +me.yaw.toFixed(3), pitch: +me.pitch.toFixed(3),
       hp: Math.round(me.hp), char_id: me.charId, flags: me.flags,
+      vehicle_hp: Math.round(me.vehicleHp || 0),
       score: Math.round(me.score), kills: me.kills, deaths: me.deaths,
     },
     ev: st.outEvents.splice(0, 6),
@@ -3044,8 +3037,7 @@ LYOKO.onEvent = function (ev, data) {
         if (e.v1===2 && aw) {
           const target=st.mode===1?st.monsters.find(m=>(m.id&255)===e.tgt):st.warriors[e.tgt];
           if (target && (st.mode===1 || (!st.spec && target.seat===st.meSeat))) {
-            liftTarget(target,aw.remote?.yaw ?? aw.yaw);
-            if (st.mode===0) hurtLocalWarrior(st,18,e.by);
+            if (st.mode===1 || hurtLocalWarrior(st,18,e.by)) liftTarget(target,aw.remote?.yaw ?? aw.yaw);
           }
         }
         spawnAbilityVfx(st, e.v1, e.a, e.b, e.c, aw?.yaw || 0);
@@ -3113,11 +3105,13 @@ LYOKO.applyMonSync = function (ms) {
   for (const m of st.monsters) {
     const src = byId.get(m.id & 255);
     if (!src) continue;
-    const correction=Math.hypot(m.x-src.x,m.z-src.z)>10?1:.55;
+    const start=actorPosition(m);
+    const correction=Math.hypot(m.x-src.x,m.y-src.y,m.z-src.z)>10?1:.55;
     if(correction===1) {m.route=null;m.climb=null;m.cast=null;}
     m.x=lerp(m.x,src.x,correction);
     m.y=lerp(m.y,src.y,correction);
     m.z=lerp(m.z,src.z,correction);
+    if (src.hp>0) resolveActorMotion(st,m,correction===1 ? actorPosition(m) : start);
     m.hp = src.hp;
     if (m.hp <= 0 && m.alive) {
       m.alive = false;

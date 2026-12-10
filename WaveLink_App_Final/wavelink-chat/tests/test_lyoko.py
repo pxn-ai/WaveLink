@@ -133,6 +133,10 @@ def part1_codecs():
     received = L.unpack_state(L.pack_state(b"abc", 0, 12, 900, {}, [cast]))["events"][0]
     check("monster attack ID, target seat and world aim survive the radio codec",
           all(received[k] == v for k, v in cast.items() if k != "b") and abs(received["b"] - cast["b"]) < .02)
+    for hp in (0, 1, 149, 150):
+        for ping in (None, 123):
+            decoded = L.unpack_state(L.pack_state(b"abc", 0, 1, 10, {"vehicle_hp": hp}, [cast], ping))
+            assert decoded["state"]["vehicle_hp"] == hp and decoded["ping"] == ping
     pkt_bad = b"\x20" + b"\x00" * 32 + bytes([L.MAX_EVENTS + 1])
     check("unpack_state rejects invalid event count", L.unpack_state(pkt_bad) is None)
 
@@ -226,7 +230,7 @@ def part2_rf_air():
         alice.hub.lyoko_post(
             rid,
             {"t": 140, "x": 3.5, "y": 0.0, "z": -4.2, "vx": 0.0, "vy": 0.0, "vz": 0.0,
-             "yaw": 1.2, "pitch": 0.0, "hp": 95, "char_id": 0, "flags": 7, "score": 20, "kills": 1, "deaths": 0},
+             "yaw": 1.2, "pitch": 0.0, "hp": 95, "char_id": 0, "flags": 7, "vehicle_hp": 73, "score": 20, "kills": 1, "deaths": 0},
             events=[{"seq": 44, "k": "pickup", "v2": 1}, {"seq": 43, "k": "pickup", "a": 2.0, "b": 0.0, "c": 2.0, "by": 0, "tgt": 255, "v1": 0, "v2": 0}],
         )
         ok_vk = wait(lambda: (
@@ -239,6 +243,10 @@ def part2_rf_air():
               ok_vk,
               {"alice": [x.get("vkind") for x in alice.hub.snapshot()["rooms"] if x["r"] == rid],
                "live": [x.get("vkind") for x in carol.hub.snapshot()["live"] if x["r"] == rid]})
+
+        check("spectator receives mounted HP independently of rider HP",
+              any(frame.get("state", {}).get("vehicle_hp") == 73 and frame["state"]["hp"] == 95
+                  for frame in carol_evs))
 
         # Host finishes match -> over & rematch
         fin = {"winner": "Alice", "reason": "Target score reached", "wave": 1,
