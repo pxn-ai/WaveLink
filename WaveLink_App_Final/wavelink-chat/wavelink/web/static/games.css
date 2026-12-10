@@ -1019,7 +1019,7 @@
     border-color: #fff;
     background: linear-gradient(135deg, rgba(0, 229, 255, .42), rgba(59, 130, 246, .42));
   }
-  .lt-btn.lt-code[hidden] { display: none; }
+  .lt-btn[hidden] { display: none; }
 }
 
 /* Give the mission objective its own row when the three HUD panels stop fitting. */

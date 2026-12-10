@@ -33,12 +33,19 @@ FIELDS = (
     "score", "kills", "deaths",
 )
 
+VEHICLES = {0: 0, 2: 2, 3: 1, 4: 4}  # Odd, Yumi, Ulrich, William
+
+
+def valid_pickup(event, char_id):
+    return event["k"] != "pickup" or event["v2"] == 3 or event["v2"] == VEHICLES.get(char_id)
+
+
 EV_NAMES = {
     1: "fire",         # a,b,c = dir/target scaled, v1 = weapon/proj kind
     2: "hit",          # by = attacker, tgt = victim, v1 = dmg, v2 = crit/flags
     3: "devirt",       # by = killer seat (254 = monster/sea), tgt = victim, a,b,c = xyz
     4: "ability",      # by = seat, v1 = char_id, v2 = phase
-    5: "pickup",       # by = seat, v1 = pad_idx, v2 = pickup kind (0..3)
+    5: "pickup",       # by = seat, v1 = pad_idx, v2 = pickup kind (3 = recharge, 4 = Black Manta)
     6: "tower_flip",   # by = owner seat (255 = neutral), v1 = tower pct
     7: "mon_hit",      # by = seat, tgt = mon_id, v1 = dmg, v2 = crit_eye
     8: "tower_deact",  # by = seat, v1 = wave
