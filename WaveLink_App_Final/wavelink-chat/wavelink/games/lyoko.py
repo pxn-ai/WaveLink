@@ -19,7 +19,7 @@ MODE_COOP = 1
 SECTORS = ("Forest", "Desert", "Ice", "Mountain", "Sector 5")
 SECTOR_RANDOM = 255
 CHARS = ("Odd", "Aelita", "Yumi", "Ulrich", "William")
-MONSTERS = ("Kankrelat", "Blok", "Hornet", "Megatank")
+MONSTERS = ("Kankrelat", "Blok", "Hornet", "Megatank", "Krab", "Tarantula", "Creeper", "Manta")
 
 REPEATS = 4            # send each recent event across this many consecutive packets
 MAX_EVENTS = 6         # maximum event records carried by a single state packet
@@ -49,6 +49,7 @@ EV_NAMES = {
     6: "tower_flip",   # by = owner seat (255 = neutral), v1 = tower pct
     7: "mon_hit",      # by = seat, tgt = mon_id, v1 = dmg, v2 = crit_eye
     8: "tower_deact",  # by = seat, v1 = wave
+    10: "mon_cast",    # host starts a telegraph, a/b/c = aim point, tgt = monster ID, v1 = attack, v2 = target seat
     9: "player_hurt",  # by = mon_id, tgt = victim seat, v1 = dmg
 }
 EV_CODES = {name: code for code, name in EV_NAMES.items()}

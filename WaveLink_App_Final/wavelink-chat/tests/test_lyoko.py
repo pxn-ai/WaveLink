@@ -128,6 +128,11 @@ def part1_codecs():
     check("resolve_sector keeps explicit 0..4 and maps 255 deterministically",
           L.resolve_sector(3, 999) == 3 and 0 <= L.resolve_sector(255, 123456) <= 4
           and L.resolve_sector(255, 123456) == L.resolve_sector(255, 123456))
+    cast = {"seq": 49, "k": "mon_cast", "by": 254, "tgt": 33, "v1": 17, "v2": 1,
+            "a": -51.0, "b": -2.1, "c": -67.0}
+    received = L.unpack_state(L.pack_state(b"abc", 0, 12, 900, {}, [cast]))["events"][0]
+    check("monster attack ID, target seat and world aim survive the radio codec",
+          all(received[k] == v for k, v in cast.items() if k != "b") and abs(received["b"] - cast["b"]) < .02)
     pkt_bad = b"\x20" + b"\x00" * 32 + bytes([L.MAX_EVENTS + 1])
     check("unpack_state rejects invalid event count", L.unpack_state(pkt_bad) is None)
 
@@ -251,6 +256,7 @@ def part2_rf_air():
 
         # Solo Co-op + 1 Hz Monster Sync + Spectator live discovery
         carol_mons = []
+        carol_casts = []
         coop_rid = alice.hub.create("lyoko", [], {"mode": 1, "sector": 4, "char": 1})
         alice.hub.start_game(coop_rid)
         check("Solo 1-player Co-op starts immediately in Sector 5 (Carthage)",
@@ -261,7 +267,7 @@ def part2_rf_air():
             coop_rid,
             {"t": 500, "x": 0.0, "y": 0.0, "z": 8.0, "yaw": 0.0, "pitch": 0.0, "hp": 100, "char_id": 1},
             mon_sync={"wave": 2, "tower_pct": 88, "flags": 0, "team_score": 140, "t": 500,
-                      "mons": [{"id": 32, "type": 1, "x": 5.0, "y": 1.2, "z": -6.0, "hp": 90}]},
+                      "mons": [{"id": 32, "type": 7, "x": 5.0, "y": 1.2, "z": -6.0, "hp": 90}]},
         )
         check("Carol discovers solo Co-op room in Live Now",
               wait(lambda: any(x["r"] == coop_rid for x in carol.hub.snapshot()["live"]), 10.0))
@@ -272,11 +278,20 @@ def part2_rf_air():
                 m = json.loads(carol_q.get_nowait())
                 if m["ev"] == "lyokomon" and m["data"].get("r") == coop_rid:
                     carol_mons.append(m["data"])
+                if m["ev"] == "lyoko" and m["data"].get("r") == coop_rid:
+                    carol_casts.extend(e for e in m["data"].get("ev", []) if e["k"] == "mon_cast")
 
         check("Spectator receives Co-op monster reconciliation over RF while keeping 0 TX",
-              wait(lambda: (drain_mons(), len(carol_mons) >= 1 and carol_mons[-1]["wave"] == 2)[1], 10.0)
+              wait(lambda: (drain_mons(), len(carol_mons) >= 1 and carol_mons[-1]["wave"] == 2 and carol_mons[-1]["mons"][0]["type"] == 7)[1], 10.0)
               and carol.hub.stats.get("lyoko_tx", 0) == 0,
               carol_mons[:1])
+        alice.hub.lyoko_post(
+            coop_rid, {"t": 640, "x": -49.0, "y": -3.0, "z": -64.0},
+            events=[{"seq": 51, "k": "mon_cast", "by": 254, "tgt": 32, "v1": 17,
+                     "v2": 0, "a": -49.0, "b": -2.1, "c": -64.0}])
+        check("host telegraph reaches the spectator with Manta mine and aim intact",
+              wait(lambda: (drain_mons(), any(e["v1"] == 17 and e["tgt"] == 32 and e["c"] == -64.0
+                                              for e in carol_casts))[1], 8.0))
         alice.hub.leave(coop_rid)
         carol.hub.unwatch(coop_rid)
     finally:
@@ -435,8 +450,8 @@ async def _browser_checks(base_a, base_b, base_c, alice, bob, carol):
               }
               return result;
             }""")
-            check("five animated warriors and four monster models load from bundled assets",
-                  len(assets) == 9 and all(a["source"] == "glb" for a in assets.values())
+            check("five animated warriors and eight monster models load from bundled assets",
+                  len(assets) == 5 + len(L.MONSTERS) and all(a["source"] == "glb" for a in assets.values())
                   and all(set(assets[name]["clips"]) == ({"idle", "run", "jump", "attack"} | (set() if name == "aelita" else {"ride"}))
                           for name in ("odd", "aelita", "yumi", "ulrich", "william"))
                   and [len(assets[name]["held"]) for name in ("yumi", "ulrich", "william")] == [2, 2, 1])

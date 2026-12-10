@@ -10,7 +10,7 @@ const context = { beginPath() {}, moveTo() {}, lineTo() {}, closePath() {}, fill
 global.window = { addEventListener() {} };
 global.document = { createElement: () => ({ getContext: () => context }) };
 global.fetch = async url => new Response(fs.readFileSync(path.join(assets, path.basename(url))));
-for (const file of ["lyoko-world.js", "lyoko.js"]) {
+for (const file of ["lyoko-world.js", "lyoko-vehicles.js", "lyoko-encounters.js", "lyoko.js"]) {
   vm.runInThisContext(fs.readFileSync(path.join(root, file), "utf8"), { filename: file });
 }
 
@@ -172,8 +172,115 @@ function checkPowers(st, w) {
   assert.equal(st.projectiles.length, 0);
 }
 
+async function checkDeployment(sector) {
+  const st=await sectorState(sector);
+  Object.assign(st,{mode:1,isHost:true,evSeq:0});
+  for(const pad of st.spawnPads) {
+    assert(Math.hypot(pad.x,pad.z)>55,"warrior virtualizes away from the tower");
+    for(const item of st.pickups) {
+      const d=Math.hypot(item.x-pad.x,item.z-pad.z);
+      assert(d>1.8 && d<16,"each vehicle is reachable from every seat without mounting on spawn");
+    }
+  }
+  const w=st.warriors[0];
+  spawnMonstersForWave(st,1);
+  const distance=m=>Math.hypot(m.x-w.x,m.z-w.z);
+  const positions=st.monsters.map(m=>[m.x,m.y,m.z]);
+  const average=()=>st.monsters.reduce((sum,m)=>sum+distance(m),0)/st.monsters.length;
+  const initial=average();
+  for(const m of st.monsters) {
+    assert.equal(nearestWarrior(st,m),w);
+    stepMonsterEncounter(st,m,1/60);
+  }
+  assert(st.monsters.every((m,i)=>Math.hypot(m.x-positions[i][0],m.y-positions[i][1],m.z-positions[i][2])>0),
+    "every monster moves on the opening frame");
+  for(let i=0;i<120;i++) {
+    st.elapsed+=1/60;
+    for(const m of st.monsters) stepMonsterEncounter(st,m,1/60);
+  }
+  assert(average()<initial-1 && st.outEvents.some(e=>e.k==="mon_cast"),"the first wave closes in and attacks");
+  w.inTower=true;
+  assert(st.monsters.every(m=>nearestWarrior(st,m)===null),"tower interior is protected");
+  const roster=new Set([1,2,3,4,5].flatMap(wave=>encounterRoster(sector,wave)));
+  assert.deepEqual([...roster].sort(),sector===4?[6,7]:[0,1,2,3,4,5]);
+  console.log("PASS",LY_SECTORS[sector].name,"deployment, vehicles and immediate pursuit");
+}
+
+async function checkEncounters() {
+  const st=await sectorState(4),w=st.warriors[0],A=LY_CAST;
+  Object.assign(st,{mode:1,isHost:true,teamScore:0,evSeq:0});
+  Object.assign(w,warrior(0),{x:0,y:0,z:0});
+  const monster=(type,x=0,z=10)=>({type,id:16+type,hp:LY_MON_DEFS[type].hp,
+    alive:true,x,y:LY_MON_DEFS[type].yOff,z,yaw:Math.PI,fireCd:0});
+  const aim={x:0,y:.9,z:0},tank=monster(3);
+  const eye={x:0,y:1.2,z:9.8,dmg:24};
+  assert.equal(monsterWeakHit(tank,eye),0);
+  beginMonsterCast(tank,A.vertical,aim,0);
+  updateMonsterCast(st,tank,.7);
+  assert.equal(st.projectiles.length,0,"no sweep before the shell opens");
+  assert.equal(monsterWeakHit(tank,eye),tank.hp);
+  updateMonsterCast(st,tank,.65);
+  assert.deepEqual(st.projectiles.map(p=>p.attack),[A.vertical]);
+  st.projectiles=[];
+  for(const [type,id,count] of [[0,A.bolt,1],[1,A.burst,3],[1,A.freeze,1],[1,A.ring,1],
+      [2,A.sting,1],[2,A.venom,1],[4,A.krabLaser,3],[4,A.belly,1],[5,A.cannons,8],[6,A.mouth,1],[7,A.mine,1]]) {
+    const m=monster(type);
+    beginMonsterCast(m,id,aim,0);
+    for(let i=0;i<150 && m.cast;i++) updateMonsterCast(st,m,1/60);
+    assert.equal(st.projectiles.length,count,LY_MON_DEFS[type].name+" volley");
+    if(id===A.cannons) assert.notEqual(st.projectiles[0].x,st.projectiles[1].x);
+    if(id===A.belly) assert(st.projectiles[0].vy<0 && st.projectiles[0].vx===0);
+    st.projectiles=[];
+  }
+  assert.equal(monsterAttackChoice(st,monster(4),w,.6),A.belly);
+  assert.equal(monsterAttackChoice(st,monster(4),w,2),A.stomp);
+  assert.equal(monsterAttackChoice(st,monster(6),w,9),A.mouth);
+  assert.equal(monsterWeakHit(monster(1),{x:1,y:1.1,z:10,dmg:20}),100,"Blok control face");
+  const bolt=(id,x=0,y=.88)=>({attack:id,x,y,z:-1,vx:0,vy:0,vz:-25,rad:LY_ATTACKS[id][4],
+    dmg:LY_ATTACKS[id][3],life:2,isMon:true,monType:1});
+  const from={x:0,y:.88,z:1};
+  assert(stepMonsterShot(st,bolt(A.freeze),from,1/60));
+  assert.equal(w.hp,90);assert(w.frozenT>1);
+  const p=bolt(A.venom);stepMonsterShot(st,p,from,1/60);advance(st,65);
+  assert(w.hp<85 && w.venomT>0);
+  w.hp=100;
+  assert(!stepMonsterShot(st,bolt(A.vertical,2),{...from,x:2},1/60),"sidestep a vertical sweep");
+  assert(stepMonsterShot(st,bolt(A.horizontal,2),{...from,x:2},1/60),"horizontal sweep catches the same sidestep");
+  w.y=3;
+  assert(!stepMonsterShot(st,bolt(A.horizontal),from,1/60),"jump clears the horizontal sweep");
+  w.y=0;
+  const corridor={...st,sector:4,colliders:[{minX:-1,maxX:1,minY:0,maxY:2,minZ:-.1,maxZ:.1,kind:"wall"}]};
+  const laser=bolt(A.burst);
+  assert(stepMonsterShot(corridor,laser,from,1/60) && w.hp===25,"wall stops a laser before damage");
+  const mine=bolt(A.mine,8,3);
+  stepMonsterShot(st,mine,{x:8,y:3,z:-1},1/60);assert(mine.vx<0 && mine.vy<0);
+  const creeper=monster(6,-51,-49);creeper.y=groundHeightAt(st,-51,0,-49,0,true);
+  Object.assign(w,{x:-49,z:-64,y:-3});
+  const phases=new Set();
+  for(let i=0;i<520;i++) {climbCarthage(st,creeper,w,1/60);if(creeper.climb) phases.add(creeper.climb.phase);}
+  assert.deepEqual(phases,new Set(["approach","wall","ceiling","return","descend"]));
+  const ice=monster(0,0,10);
+  Object.assign(ice,{vx:2,vz:0});
+  coastOnIce({...st,sector:2},ice,.1);
+  assert(ice.x>0 && ice.vx>0 && ice.vx<2,"Kankrelat slides while braking on ice");
+  const blok=monster(1,0,10);st.monsters=[blok];
+  Object.assign(w,warrior(0),{x:0,y:1.70,z:10,vy:-1});
+  advance(st,15);assert(w.grounded && Math.abs(w.y-LY_MON_DEFS[1].h)<.01,"Blok supports a warrior on its cube");
+  assert(!monsterImpact(blok,{x:0,y:5,z:12,rad:.1,dmg:10},{x:0,y:5,z:8}));
+  const front=monsterImpact(blok,{x:0,y:1.2,z:12,rad:.1,dmg:10},{x:0,y:1.2,z:8});
+  assert(front && front.z<blok.z,"weak spot uses the point where a fast shot entered the model");
+  const radioMonster=monster(7);
+  Object.assign(st,{room:{h:12,players:[12,13]},isHost:false,rid:"abc",monsters:[radioMonster]});
+  const evt={k:"mon_cast",tgt:radioMonster.id,v1:A.mine,v2:0,a:-49,b:-2.1,c:-64};
+  LYOKO.onEvent("lyoko",{r:"abc",s:1,ev:[evt]});assert(!radioMonster.cast);
+  LYOKO.onEvent("lyoko",{r:"abc",s:0,ev:[evt]});assert.equal(radioMonster.cast.name,A.mine);
+  console.log("PASS telegraphs, volleys, weak spots, cover, status effects, dodges, ceiling traversal and host casts");
+}
+
 async function main() {
   for (let sector = 0; sector < 5; sector++) await checkMap(sector);
+  for(let sector=0;sector<5;sector++) await checkDeployment(sector);
+  await checkEncounters();
   const st = await sectorState(4);
   const w = st.warriors[0];
   checkVehicles(st, w);
