@@ -29,7 +29,7 @@ FIELDS = (
     "x", "y", "z",
     "vx", "vy", "vz",
     "yaw", "pitch",
-    "hp", "char_id", "flags",
+    "hp", "char_id", "flags", "vehicle_hp",
     "score", "kills", "deaths",
 )
 
@@ -67,7 +67,8 @@ assert HEAD.size == 34
 EVENT = struct.Struct(">BBhhhBBBB")
 assert EVENT.size == 12
 
-# Optional 5-byte RTT / latency probe marker trailing a state packet
+# After the events, current clients may send one vehicle HP byte (0..150).
+# The optional 5-byte RTT marker always comes last.
 LAT = struct.Struct(">Bi")
 LAT_MARK = 0xA8
 
@@ -166,6 +167,8 @@ def pack_state(
             _u8(e.get("v1", 0)),
             _u8(e.get("v2", 0)),
         ))
+    if "vehicle_hp" in st:
+        parts.append(bytes([max(0, min(150, int(st["vehicle_hp"])))]))
     if ping_ms is not None:
         parts.append(LAT.pack(LAT_MARK, int(ping_ms)))
     return b"".join(parts)
@@ -184,7 +187,8 @@ def unpack_state(data: bytes):
     if char_id >= len(CHARS) or nev > MAX_EVENTS:
         return None
     need = HEAD.size + nev * EVENT.size
-    if len(data) not in (need, need + LAT.size):
+    extra = len(data) - need
+    if extra not in (0, 1, LAT.size, 1 + LAT.size):
         return None
     events = []
     off = HEAD.size
@@ -198,6 +202,12 @@ def unpack_state(data: bytes):
                 "a": a / 100.0, "b": b / 100.0, "c": c / 100.0,
                 "by": by, "tgt": tgt, "v1": v1, "v2": v2,
             })
+    vehicle = {}
+    if extra in (1, 1 + LAT.size):
+        if data[need] > 150:
+            return None
+        vehicle["vehicle_hp"] = data[need]
+        need += 1
     ping = None
     if len(data) == need + LAT.size:
         mark, ts = LAT.unpack_from(data, need)
@@ -214,6 +224,7 @@ def unpack_state(data: bytes):
             "vx": vx / 100.0, "vy": vy / 100.0, "vz": vz / 100.0,
             "yaw": round((yaw_u16 / 65535.0) * _TWO_PI, 4),
             "pitch": round((pitch_i8 / 127.0) * _HALF_PI, 4),
+            **vehicle,
             "hp": min(100, hp),
             "char_id": char_id,
             "flags": flags,

@@ -8,8 +8,10 @@ function indexLyokoTerrain(buffer) {
   const headerSize = new DataView(buffer).getUint32(0, true);
   const meta = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, 4, headerSize)));
   const data = new Int16Array(buffer, 4 + headerSize);
-  const coords=data.subarray(0,meta.floorCount*9), walls=data.subarray(meta.floorCount*9);
-  return {meta,coords,walls,cells:terrainCells(coords),wallCells:terrainCells(walls)};
+  const wallEnd=meta.wallCount==null ? data.length : (meta.floorCount+meta.wallCount)*9;
+  const coords=data.subarray(0,meta.floorCount*9), walls=data.subarray(meta.floorCount*9,wallEnd);
+  const hull=data.subarray(wallEnd);
+  return {meta,coords,walls,hull,hullCells:terrainCells(hull),cells:terrainCells(coords),wallCells:terrainCells(walls)};
 }
 
 function terrainCells(coords) {
@@ -102,13 +104,19 @@ async function openLyokoWorld(st, room) {
     if (!r.ok) throw Error(slug + " terrain HTTP " + r.status);
     return indexLyokoTerrain(await r.arrayBuffer());
   }) : Promise.resolve(null);
-  const tasks = [terrainPromise];
+  const loadSolid=name=>fetch(LY_ASSET_DIR+name+"-solid.collision").then(async response=>{
+    if (!response.ok) throw Error(name+" collision HTTP "+response.status);
+    const coords=new Int16Array(await response.arrayBuffer());
+    return {coords,cells:terrainCells(coords)};
+  });
+  const tasks = [terrainPromise,loadSolid("tower"),slug ? null : loadSolid("carthage")];
   if (is3D) tasks.push(slug ? loadWorldObject(slug+"-map") : null, loadWorldObject("tower-outside"), loadWorldObject("tower-inside"));
-  const [terrain, map, tower, chamber] = await Promise.all(tasks);
+  const [terrain, towerSolid, carthageSolid, map, tower, chamber] = await Promise.all(tasks);
   if (LYOKO.state !== st) {
     for (const obj of [map,tower,chamber]) disposeLyokoObject(obj);
     return;
   }
+  st.towerSolid=towerSolid; st.carthageSolid=carthageSolid;
   st.sectorInfo = LY_SECTORS[st.sector];
   st.colliders=[]; st.jumpPads=[]; st.pickups=[]; st.terrainPolys=[];
   if (is3D) {
@@ -119,7 +127,7 @@ async function openLyokoWorld(st, room) {
     const m=terrain.meta;
     st.terrain=terrain;
     st.mapRadius=m.radius;
-    st.killY=m.kill;
+    st.killY=m.seaY ?? m.kill;
     st.spawnPads=m.pads.map(([x,y,z])=>({x,y:y+0.05,z,yaw:Math.atan2(x,z),pitch:0.08}));
     st.monSpawns=m.monsters.map(([x,,z])=>[x,z]);
     st.pickups=m.pickups.map(([x,y,z],id)=>({x,y,z,kind:id,id,cd:0}));
@@ -133,6 +141,7 @@ async function openLyokoWorld(st, room) {
       wrapper.add(map);
       st.exterior.add(wrapper);
       st.scene.fog.density *= 0.4;
+      buildDigitalSea(st);
     }
   } else {
     buildCarthageMap(st);
@@ -179,6 +188,7 @@ async function openLyokoWorld(st, room) {
         w.inTower=!!(flags & FLAG_INTERIOR);
         w.grounded=!!(flags & FLAG_GROUNDED);
         w.vehicleT=!w.inTower && OWN_VEHICLE[w.charId]!=null && (flags & FLAG_VEHICLE) ? 1 : 0;
+        w.vehicleHp=room.mine.vehicle_hp ?? (w.vehicleT ? VEHICLE_MAX_HP : 0);
         w.alive=!!(flags & FLAG_ALIVE);
         if (!w.alive) w.respawnT=3;
         if (w.inTower && w.y>LY_INTERIOR_Y+2 && w.y<LY_INTERIOR_Y+LY_LIFT_HEIGHT-.6) {
@@ -193,6 +203,36 @@ async function openLyokoWorld(st, room) {
   st.worldReady=true;
   if (st.pendingMonSync || room.mon_sync) LYOKO.applyMonSync(st.pendingMonSync || room.mon_sync);
   st.pendingMonSync=null;
+}
+
+function buildDigitalSea(st) {
+  const material=new THREE.ShaderMaterial({
+    uniforms:{uTime:{value:0}},
+    vertexShader:`
+      varying vec3 world;
+      void main() {
+        vec4 p=modelMatrix*vec4(position,1.);
+        world=p.xyz;
+        gl_Position=projectionMatrix*viewMatrix*p;
+      }`,
+    fragmentShader:`
+      uniform float uTime;
+      varying vec3 world;
+      void main() {
+        vec2 uv=world.xz*.22;
+        uv.y+=.17*sin(uv.x*1.6+uTime*.65);
+        float wave=sin(uv.y*3.-uTime*.85+.7*sin(uv.x+uTime*.35));
+        float range=length(cameraPosition-world);
+        float detail=1.-smoothstep(80.,270.,range);
+        vec3 deep=vec3(.035,.29,.48);
+        vec3 crest=vec3(.27,.84,.87);
+        gl_FragColor=vec4(mix(deep,crest,.22+.26*wave*detail+.28*smoothstep(.86,1.,wave)*detail),1.);
+        #include <colorspace_fragment>
+      }`,
+  });
+  const mesh=new THREE.Mesh(new THREE.PlaneGeometry(1800,1800),material);
+  mesh.name="Digital Sea"; mesh.rotation.x=-Math.PI/2; mesh.position.y=st.killY;
+  st.exterior.add(mesh); st.seaMat=material;
 }
 
 function buildLyokoTowerInterior(st, walls) {
@@ -259,7 +299,7 @@ function towerInteraction(st,w) {
     if (r < 1.9) return upper ? "descend" : "ascend";
     if (!upper && w.z>3.3) return "exit";
   } else {
-    if (r<3.5 && Math.abs(w.y-st.towerY)<3) return "enter";
+    if ((r<3.5 || (Math.abs(w.x)<2 && w.z>0 && w.z<6.3)) && Math.abs(w.y-st.towerY)<3) return "enter";
     if (st.transfers?.some(([x,y,z])=>Math.hypot(w.x-x,w.z-z)<2 && Math.abs(y-w.y)<2)) return "transfer";
   }
   return "";
@@ -275,9 +315,10 @@ function handleTowerInteraction(st,w) {
   if (w && held && !st.interactionHeld && action && action!=="terminal") {
     if (action==="enter" || action==="exit") {
       w.inTower=action==="enter";
-      w.x=0; w.z=w.inTower?4.5:3.7;
+      w.x=0; w.z=w.inTower?4.5:5.9;
       w.y=w.inTower?LY_INTERIOR_Y:(groundHeightAt(st,0,Infinity,w.z,0)??st.towerY);
       w.vehicleT=w.abilityT=w.shieldT=0;
+      w.flags &= ~(FLAG_VEHICLE | FLAG_ABILITY | FLAG_SHIELD);
       w.yaw=w.inTower?0:Math.PI; w.pitch=0;
     } else if (action==="transfer") {
       const i=st.transfers.findIndex(([x,y,z])=>Math.hypot(w.x-x,w.z-z)<2 && Math.abs(y-w.y)<2);
@@ -287,6 +328,7 @@ function handleTowerInteraction(st,w) {
       w.liftTo=LY_INTERIOR_Y+(action==="ascend"?LY_LIFT_HEIGHT:0);
       w.x=w.z=0;
     }
+    resolveActorMotion(st,w,actorPosition(w));
     w.vx=w.vy=w.vz=0;
     w.flags=(w.flags & ~FLAG_INTERIOR) | (w.inTower?FLAG_INTERIOR:0);
   }
@@ -314,6 +356,15 @@ function riderClip(kind) {
     const a=new THREE.Quaternion().setFromEuler(new THREE.Euler(x,y,z)).toArray();
     tracks.push(new THREE.QuaternionKeyframeTrack(bone+".quaternion",[0,1],[...a,...a]));
   };
+  if (kind===4) {
+    pose("chest",.12); pose("head",-.10);
+    for (const [side,sign] of [["L",1],["R",-1]]) {
+      pose("thigh"+side,-.35,0,sign*.38);
+      pose("shin"+side,.67); pose("foot"+side,-.32,0,-sign*.30);
+      pose("upperArm"+side,-.65,0,sign*.19); pose("forearm"+side,-.7);
+    }
+    return new THREE.AnimationClip("Ride",1,tracks);
+  }
   const standing=kind===0;
   const bike=kind===1;
   pose("chest",standing?.11:bike?.32:.24,standing?-.45:0);
@@ -338,7 +389,7 @@ function makeMantaMount(group) {
     const template=new THREE.Group();
     model.traverse(part=>{
       if (!part.isMesh) return;
-      const geo=part.geometry.clone().applyMatrix4(part.matrixWorld);
+      const geo=part.geometry.clone().applyMatrix4(part.matrixWorld).rotateY(Math.PI/2);
       geo.deleteAttribute("skinIndex"); geo.deleteAttribute("skinWeight");
       const rest=geo.attributes.position, beat=rest.clone();
       for (let i=0;i<beat.count;i++) {

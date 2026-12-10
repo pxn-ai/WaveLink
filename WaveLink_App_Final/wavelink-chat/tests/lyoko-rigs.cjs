@@ -14,7 +14,7 @@ global.document = {createElement: () => ({getContext: () => ({
   createRadialGradient: () => ({addColorStop() {}}), fillRect() {},
 })})};
 
-for (const file of ["vendor/three.min.js", "vendor/GLTFLoader.js", "lyoko-world.js", "lyoko-vehicles.js",
+for (const file of ["vendor/three.min.js", "vendor/GLTFLoader.js", "lyoko-world.js", "lyoko-physics.js", "lyoko-vehicles.js",
                     "lyoko-encounters.js", "lyoko.js"]) {
   vm.runInThisContext(fs.readFileSync(path.join(root, file), "utf8"), {filename: file});
 }
@@ -48,7 +48,7 @@ async function main() {
     const vehicle = model.hover.userData.vehicles[kind];
     const box = new THREE.Box3().setFromObject(vehicle, true);
     assert(!box.isEmpty() && box.max.z-box.min.z > 1.5);
-    if (kind === 0 || kind === 2) {
+    if (kind === 0 || kind === 2 || kind === 4) {
       const boots = new THREE.Box3().setFromObject(model.rider.children[0], true).min.y;
       for (const side of ["L", "R"]) {
         const foot = model.root.getObjectByName("foot" + side).getWorldPosition(new THREE.Vector3());
@@ -56,6 +56,15 @@ async function main() {
         const hits = new THREE.Raycaster(foot, new THREE.Vector3(0,-1,0)).intersectObject(vehicle, true);
         assert(hits.length && Math.abs(hits[0].point.y-boots)<.07, char.name+" stands on the deck");
       }
+    }
+    if (kind===4) {
+      for (const [side,sign] of [["L",1],["R",-1]]) {
+        const hand=model.root.getObjectByName("hand"+side).getWorldPosition(new THREE.Vector3());
+        assert(hand.distanceTo(new THREE.Vector3(sign*.37,1.61,1.42))<.07,"William holds both reins");
+      }
+      const hull=new THREE.Box3().setFromObject(vehicle.userData.manta,true);
+      const size=hull.getSize(new THREE.Vector3());
+      assert(size.z>size.x && hull.max.z>3,"Manta nose and tail run in the travel direction");
     }
     if (kind === 1 || kind === 2) {
       for (const [side, sign] of [["L", 1], ["R", -1]]) {

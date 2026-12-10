@@ -208,6 +208,46 @@ def prepare(slug, name, site, scale, exclude):
     print(slug, len(tris), "surfaces,",len(ordered),"transfer points", "origin",origin.round(2),"spawn",pads[0])
 
 
+def add_collision_surfaces(slug, name, site, scale, exclude):
+    # Preserve the navigation floor set. Collision additionally needs undersides,
+    # overhangs, and the non-walkable parts of the supplied trees.
+    path = DEST / f"{slug}.terrain"
+    raw = path.read_bytes()
+    length = struct.unpack_from("<I", raw)[0]
+    meta = json.loads(raw[4:4+length])
+    original = raw[4+length:]
+    floor_count = meta["floorCount"]
+    wall_count = meta.get("wallCount", len(original)//18 - floor_count)
+    original = original[:18*(floor_count + wall_count)]
+    doc, buf = decode(source(name))
+    extra = []
+    sea_mesh = {"forest":13, "desert":74, "ice":23, "mountain":69}[slug]
+    for mesh, tris in primitives(doc, buf):
+        if mesh == sea_mesh:
+            meta["seaY"] = round(float((tris[:,:,1].max()-meta["origin"][1])*meta["scale"]), 2)
+        tree = slug == "forest" and mesh >= 71
+        if mesh in exclude and not tree:
+            continue
+        normals = np.cross(tris[:,1]-tris[:,0], tris[:,2]-tris[:,0])
+        mag = np.linalg.norm(normals, axis=1)
+        floor = (mesh not in exclude) & (normals[:,1] > .65*mag)
+        has_wall = mesh not in exclude or (tree and doc["meshes"][mesh]["primitives"][0]["material"] in (2,18,19))
+        wall = has_wall & (abs(normals[:,1]) < .68*mag)
+        extra.append((tris[~(floor | wall)]-meta["origin"])*meta["scale"])
+    hull = np.concatenate(extra)
+    hull = hull[np.abs(hull).max(axis=(1,2))<327]
+    meta["wallCount"] = wall_count
+    header = json.dumps(meta,separators=(",",":")).encode()
+    header += b" " * (-len(header)%4)
+    path.write_bytes(struct.pack("<I",len(header))+header+original+np.rint(hull*100).astype("<i2").tobytes())
+
+
+def prepare_tower_collision():
+    doc, buf = decode((DEST / "tower-outside.glb").read_bytes())
+    tris = np.concatenate([t for _, t in primitives(doc, buf)])*.025 + [-.7,0,7.8]
+    (DEST / "tower-solid.collision").write_bytes(np.rint(tris*100).astype("<i2").tobytes())
+
+
 def prepare_tower():
     from scipy.sparse import coo_matrix
     from scipy.sparse.csgraph import connected_components
@@ -281,6 +321,8 @@ def prepare_tower():
 if __name__ == "__main__":
     for sector in SECTORS:
         prepare(*sector)
+        add_collision_surfaces(*sector)
     (DEST / "tower-inside.glb").write_bytes(source("code_lyoko_tower_inside"))
     (DEST / "black-manta.glb").write_bytes(source("manta"))
     prepare_tower()
+    prepare_tower_collision()
