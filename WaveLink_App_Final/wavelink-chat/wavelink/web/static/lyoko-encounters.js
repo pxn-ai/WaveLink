@@ -34,7 +34,10 @@ function nearestWarrior(st, m) {
   const guards=targets.filter(w=>w.charId!==1);
   const interrupted=st.mission?.anger>0 && targets.find(w=>w.seat===st.mission.retaliate);
   if(interrupted) return interrupted;
-  for (const w of guards.length?guards:targets) {
+  // During a capture, monsters harass the rescuers near the captive rather than the captive.
+  const ms=st.mission,captive=ms && (ms.phase===LY_PHASE.grabbing || ms.phase===LY_PHASE.reaching) ? missionCaptive(st) : null;
+  const rescuers=captive ? guards.filter(w=>w!==captive && Math.hypot(w.x-captive.x,w.z-captive.z)<22) : [];
+  for (const w of rescuers.length?rescuers:guards.length?guards:targets) {
     const d=Math.hypot(w.x-m.x,w.z-m.z,w.y+.8-m.y);
     if (d<distance) { best=w; distance=d; }
   }
@@ -347,7 +350,7 @@ function stepMonsterEncounter(st,m,dt) {
     const face=m.cast?.name===LY_CAST.freeze?1:m.cast?.name===LY_CAST.ring?2:0;
     m.faceYaw=lerpAngle(m.faceYaw||0,face*Math.PI/2,1-Math.exp(-dt*8));
   }
-  const captive=missionActor(st,st.mission?.seat);
+  const captive=missionCaptive(st);
   if(st.mission?.phase===LY_PHASE.stalking && captive?.alive && !captive.inTower && !m.cast && m.id%3!==0 && ![2,7].includes(m.type)) {
     const a=(m.id%5)*Math.PI*2/5;
     const spot={x:captive.x+Math.sin(a)*3.3,z:captive.z+Math.cos(a)*3.3};

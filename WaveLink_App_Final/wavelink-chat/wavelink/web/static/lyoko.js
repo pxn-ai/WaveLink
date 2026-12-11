@@ -115,15 +115,46 @@ function lerpAngle(a, b, t) {
 
 function lyPlaySfx(kind, arg) {
   if (typeof SFX === "undefined" || !SFX.play) return;
+  lyRegisterSfx();
   try {
     if (kind === "fire") SFX.play("shoot");
     else if (kind === "hit") SFX.play("bump");
-    else if (kind === "devirt") SFX.play("mine");
+    else if (kind === "devirt") SFX.play("lyDevirt", { gap: 0.12 });
+    else if (kind === "virt") SFX.play("lyVirt", { gap: 0.12 });
+    else if (kind === "capture") SFX.play("lyCapture", { gap: 1 });
+    else if (kind === "corrupt") SFX.play("lyCorrupt", { gap: 1 });
+    else if (kind === "rescue") SFX.play("lyRescue", { gap: 0.5 });
+    else if (kind === "switch") SFX.play("lySwitch", { gap: 0.4 });
+    else if (kind === "warning") SFX.play("lyWarn", { gap: 2 });
+    else if (kind === "xana") SFX.play("lyXana", { gap: 1.2 });
     else if (kind === "pickup") SFX.play("pickup");
     else if (kind === "ability") SFX.play("turbo");
     else if (kind === "tower") SFX.play("lap");
     else if (kind === "win") SFX.play("win");
   } catch (e) { /* audio not unlocked yet */ }
+}
+
+// Original synthesised cues for the co-op lifecycle (Web Audio, no sound files).
+function lyRegisterSfx() {
+  if (typeof SFX === "undefined" || !SFX.lib || SFX.lib.lyVirt) return;
+  const N = (n) => 440 * Math.pow(2, (n - 69) / 12);
+  Object.assign(SFX.lib, {
+    lyVirt: (c, o, t) => {
+      [79, 83, 86, 91].forEach((n, i) => SFX.tone(c, o, t + i * 0.07, N(n), 0.32, { type: "triangle", gain: 0.06 }));
+      SFX.noise(c, o, t, 0.5, { f0: 2400, f1: 7000, gain: 0.05, q: 3 });
+      SFX.tone(c, o, t + 0.55, N(96), 0.3, { gain: 0.07 });
+    },
+    lyDevirt: (c, o, t) => {
+      SFX.noise(c, o, t, 0.6, { f0: 6000, f1: 500, gain: 0.12, q: 2.5 });
+      [88, 84, 79, 72].forEach((n, i) => SFX.tone(c, o, t + i * 0.06, N(n), 0.14, { type: "square", gain: 0.035 }));
+    },
+    lyCapture: (c, o, t) => { SFX.tone(c, o, t, 110, 0.9, { type: "sawtooth", f1: 70, gain: 0.07 }); SFX.tone(c, o, t + 0.15, 165, 0.7, { type: "sine", f1: 98, gain: 0.06 }); },
+    lyCorrupt: (c, o, t) => { SFX.tone(c, o, t, N(70), 0.7, { type: "sawtooth", f1: N(58), gain: 0.06 }); SFX.tone(c, o, t, N(71), 0.7, { type: "sawtooth", f1: N(59), gain: 0.05 }); },
+    lyRescue: (c, o, t) => { [84, 91].forEach((n, i) => SFX.tone(c, o, t + i * 0.08, N(n), 0.25, { type: "triangle", gain: 0.1 })); },
+    lySwitch: (c, o, t) => { SFX.tone(c, o, t, N(76), 0.12, { type: "triangle", gain: 0.09 }); SFX.tone(c, o, t + 0.09, N(83), 0.2, { type: "triangle", gain: 0.09 }); },
+    lyWarn: (c, o, t) => { [0, 0.18].forEach((d) => SFX.tone(c, o, t + d, 880, 0.1, { type: "square", gain: 0.05 })); },
+    lyXana: (c, o, t) => { SFX.tone(c, o, t, 196, 0.6, { type: "square", gain: 0.05 }); SFX.tone(c, o, t, 207.6, 0.6, { type: "square", gain: 0.04 }); },
+  });
 }
 
 // ------------------------------------------------------------------ 2D Poster & Lobby Backdrop
@@ -1089,10 +1120,14 @@ LYOKO.show = function (room, box) {
           <div class="ly-lpbar" id="lyLpWrap"><i id="lyLpBar" style="width:100%"></i></div>
           <div class="ly-lptxt"><span>LP <b id="lyLpVal">100</b></span><span id="lyVeh">—</span></div>
           <div class="ly-skill"><span id="lySkillNm">—</span><span id="lySkillCd" class="ready">READY</span></div>
+          ${mode === 1 ? `<div class="ly-lives" id="lyLives" aria-label="Respawns remaining"></div>` : ""}
         </div>
+        ${mode === 1 ? `<div class="ly-status" id="lyStatus" hidden></div>` : ""}
       </div>
       <div class="ly-tc">
         <div class="ly-pill" id="lyTopPill">—</div>
+        ${mode === 1 ? `<div class="ly-sub" id="lySub"></div>
+        <div class="ly-xanabar" id="lyXanaBar" hidden><span id="lyXanaTxt">Corrupted Aelita</span><div><i id="lyXanaFill"></i></div></div>` : ""}
         <div class="ly-towerbar${mode === 1 ? " xana" : ""}" id="lyTwrBar"><i id="lyTwrFill" style="width:${mode === 1 ? 100 : 0}%"></i></div>
         <div class="ly-codebar" id="lyCodeBar" hidden>CODE: LYOKO <span id="lyCodePct">0%</span><div><i id="lyCodeFill" style="width:0%"></i></div></div>
       </div>
@@ -1101,7 +1136,9 @@ LYOKO.show = function (room, box) {
         <canvas class="ly-radar" id="lyRadar" width="124" height="124"></canvas>
       </div>
       <div class="ly-cross" id="lyCross" ${spec ? "hidden" : ""}></div>
+      <div class="ly-arrow" id="lyArrow" hidden><i></i><span id="lyArrowTxt"></span></div>
       <div class="ly-banner" id="lyBanner" hidden></div>
+      <div class="ly-alert" id="lyAlert" hidden></div>
       <div class="ly-keys">${spec
         ? "Drag: Orbit <kbd>1-4</kbd> Follow <kbd>0</kbd> Free Orbit · Scroll/Pinch: Zoom"
         : "<kbd>WASD</kbd> Move <kbd>Space</kbd> Jump <kbd>Click</kbd> Fire <kbd>E</kbd>/<kbd>RMB</kbd> Ability <kbd>F</kbd> Interact <kbd>G</kbd> Dismount <kbd>Space</kbd>/<kbd>Shift</kbd> Fly up/down <kbd>V</kbd> Shoulder"}</div>
@@ -1123,6 +1160,8 @@ LYOKO.show = function (room, box) {
         <button type="button" class="lt-btn lt-fire" id="ltFire">FIRE</button>
       </div>
     </div>`}
+    ${!spec && mode === 1 ? `<div class="ly-choice" id="lyChoice" hidden role="dialog" aria-modal="false" aria-labelledby="lyChoiceTitle"></div>
+    <div class="ly-specctl" id="lySpecCtl" hidden></div>` : ""}
     <div class="ly-modal" id="lyModal" hidden></div>
   </div>`;
   GC.wire(box);
@@ -1167,7 +1206,22 @@ LYOKO.show = function (room, box) {
       dismount: box.querySelector("#ltDismount"),
       flyDown: box.querySelector("#ltDown"),
       jump: box.querySelector("#ltJump"),
+      lives: box.querySelector("#lyLives"),
+      status: box.querySelector("#lyStatus"),
+      sub: box.querySelector("#lySub"),
+      xanaBar: box.querySelector("#lyXanaBar"),
+      xanaTxt: box.querySelector("#lyXanaTxt"),
+      xanaFill: box.querySelector("#lyXanaFill"),
+      arrow: box.querySelector("#lyArrow"),
+      arrowTxt: box.querySelector("#lyArrowTxt"),
+      alert: box.querySelector("#lyAlert"),
+      choice: box.querySelector("#lyChoice"),
+      specCtl: box.querySelector("#lySpecCtl"),
     },
+    layoutIndex: room.o?.layout ?? room.layout ?? null,
+    resumed: !!(room.mine || (room.last_lyoko && room.last_lyoko.length) || room.mon_sync),
+    orphans: [],
+    viewSpectate: false,
     warriors: [],
     pickups: [], jumpPads: [], colliders: [], spawnPads: [],
     monsters: [],
@@ -1250,6 +1304,11 @@ LYOKO.show = function (room, box) {
       w.score = room.mine.score ?? 0;
       w.kills = room.mine.kills ?? 0;
       w.deaths = room.mine.deaths ?? 0;
+      // A reconnect may resume as a replacement warrior chosen earlier in the match.
+      if (Number.isInteger(room.mine.char_id) && room.mine.char_id !== cid) {
+        w.charId = clamp(room.mine.char_id, 0, 4);
+        w.vehicleKind = OWN_VEHICLE[w.charId];
+      }
     }
     st.warriors.push(w);
   }
@@ -1458,7 +1517,7 @@ function wireControls(st) {
   cv.addEventListener("contextmenu", (e) => e.preventDefault());
   cv.addEventListener("mousedown", (e) => {
     if (st.matchOver) return;
-    if (st.spec) {
+    if (st.spec || st.viewSpectate) {
       st.draggingLook = true;
       st.lastMouse = { x: e.clientX, y: e.clientY };
       return;
@@ -1480,7 +1539,7 @@ function wireControls(st) {
   });
   cv.addEventListener("mousemove", (e) => {
     if (st.matchOver) return;
-    if (st.spec) {
+    if (st.spec || st.viewSpectate) {
       if (!st.draggingLook) return;
       const dx = e.clientX - st.lastMouse.x, dy = e.clientY - st.lastMouse.y;
       st.lastMouse = { x: e.clientX, y: e.clientY };
@@ -1588,6 +1647,11 @@ function wireControls(st) {
       if (e.pointerId !== st.lookTouch.pid) return;
       const dx = e.clientX - st.lookTouch.x, dy = e.clientY - st.lookTouch.y;
       st.lookTouch.x = e.clientX; st.lookTouch.y = e.clientY;
+      if (st.viewSpectate) {
+        st.specYaw -= dx * 0.007;
+        st.specPitch = clamp(st.specPitch + dy * 0.006, 0.08, 1.35);
+        return;
+      }
       const me = st.warriors[st.meSeat];
       if (me && !missionControlsWarrior(st,me)) {
         me.yaw -= dx * 0.0075;
@@ -1649,6 +1713,17 @@ LYOKO.onKey = function (e) {
     }
     return false;
   }
+  if (st.viewSpectate) {
+    // A player who chose to spectate (or ran out of respawns) follows any entity.
+    if (k === "0") { st.specFollow = -1; return true; }
+    if (["1", "2", "3", "4", "5", "6"].includes(k)) {
+      const list = viewableEntities(st);
+      if (+k - 1 < list.length) st.specFollowEntity = list[+k - 1];
+      return true;
+    }
+    if (k === "c" && st.mode === 1) { openChoicePanel(st, true); return true; }
+    return false;
+  }
   if (["w", "a", "s", "d", " ", "e", "q", "f", "g", "v", "shift", "arrowup", "arrowdown", "arrowleft", "arrowright"].includes(k)) {
     if (LYOKO.keys.has(k)) return true;
     LYOKO.keys.add(k);
@@ -1681,9 +1756,13 @@ function dismountWarrior(st) {
   }
 }
 
+// Virtualizing warriors cannot act; spawn protection also disables attacks.
+function lifeLocked(w) { return !!(w && (w.virtT > 0 || w.gone)); }
+function attackLocked(w) { return !!(w && (w.virtT > 0 || w.protectT > 0 || w.gone)); }
+
 function triggerJump(st) {
   const me = st.warriors[st.meSeat];
-  if (!me || !me.alive || missionControlsWarrior(st,me) || me.frozenT>0) return;
+  if (!me || !me.alive || missionControlsWarrior(st,me) || me.frozenT>0 || lifeLocked(me)) return;
   if (me.grounded || (me.charId === 1 && me.abilityT > 0)) {
     me.vy = me.charId === 1 && me.abilityT > 0 ? 7.8 : 9.4;
     me.grounded = false;
@@ -1692,7 +1771,7 @@ function triggerJump(st) {
 
 function firePrimary(st) {
   const me = st.warriors[st.meSeat];
-  if (!st.worldReady || !me || !me.alive || missionControlsWarrior(st,me) || me.frozenT>0 || (me.inTower && !canFireInside(st,me)) || me.fireCd > 0 || (me.charId===4 && me.abilityT>0)) return;
+  if (!st.worldReady || !me || !me.alive || missionControlsWarrior(st,me) || me.frozenT>0 || attackLocked(me) || (me.inTower && !canFireInside(st,me)) || me.fireCd > 0 || (me.charId===4 && me.abilityT>0)) return;
   const cd = LY_CHARS[me.charId] || LY_CHARS[0];
   if (me.charId===2 && st.projectiles.filter(p=>p.ownerSeat===me.seat && p.kind===2 && !p.isMon).length>=2) return;
   me.fireCd = cd.rof;
@@ -1705,7 +1784,7 @@ function firePrimary(st) {
 
 function triggerAbility(st) {
   const me = st.warriors[st.meSeat];
-  if (!st.worldReady || !me || !me.alive || missionControlsWarrior(st,me) || me.frozenT>0 || me.inTower) return;
+  if (!st.worldReady || !me || !me.alive || missionControlsWarrior(st,me) || me.frozenT>0 || me.inTower || attackLocked(me)) return;
   if (me.charId===1 && me.abilityT>0) { me.abilityT=0; return; }
   if (me.cooldown>0) return;
   const target=me.charId===2?telekinesisTarget(st,me):null;
@@ -1985,58 +2064,17 @@ function monsterFeetY(m) {
   return m.y - ([2,7].includes(m.type) ? def.h / 2 : def.yOff);
 }
 
+// Co-op monsters are spawned continuously by the encounter director (lyoko-director.js).
+// This resets the roster and places the opening encounter around the team (host).
 function spawnMonstersForWave(st, wave) {
   for (const m of st.monsters) removeMonsterModel(st, m);
   st.monsters = [];
   if (st.mode !== 1) return;
-
-  const list = encounterRoster(st.sector,wave);
-  const focus = st.warriors.find(w => w.alive && !w.inTower) || st.warriors[0];
-  list.forEach((mtype, idx) => {
-    const def = LY_MON_DEFS[mtype];
-    const anchor=st.spawnPads[0];
-    let [mx,mz]=st.monSpawns[idx % st.monSpawns.length];
-    if (wave>1 && focus && Math.hypot(focus.x-anchor.x,focus.z-anchor.z)>25) {
-      for (let k=0;k<16;k++) {
-        const a=(idx*.618+k/16)*2*Math.PI, x=focus.x+Math.sin(a)*18,z=focus.z+Math.cos(a)*18;
-        if(groundHeightAt(st,x,focus.y+3,z,.3,true)!=null) {mx=x;mz=z;break;}
-      }
-    }
-    const startFloor=groundHeightAt(st,mx,Infinity,mz,def.r,true) ?? anchor.y;
-    const mon = {
-      id: wave * 16 + idx,
-      type: mtype,
-      x: mx,
-      y: def.yOff + startFloor,
-      z: mz,
-      yaw: Math.atan2((focus?.x??0)-mx,(focus?.z??0)-mz),
-      hp: def.hp,
-      maxHp: def.hp,
-      alive: true,
-      fireCd: 1.0 + (idx * 0.35),
-      mesh: null,
-      model: null,
-    };
-    st.monsters.push(mon);
-    const pending=st.pendingCasts?.get(mon.id);
-    if(pending && performance.now()-pending.received<1800) {
-      beginMonsterCast(mon,pending.attack,{x:pending.x,y:pending.y,z:pending.z},pending.seat);
-    }
-    if (st.scene) {
-      LYOKO.loadModel(def.slug, { targetHeight: def.h }).then((res) => {
-        if (LYOKO.state !== st || !st.scene || !res.root || !mon.alive || !st.monsters.includes(mon)) {
-          disposeLyokoObject(res.root, st);
-          return;
-        }
-        mon.model = res;
-        mon.mesh = res.root;
-        prepareMonsterArt(res,mon);
-        res.root.position.set(mon.x, res.source === "glb" ? monsterFeetY(mon) : mon.y, mon.z);
-        st.scene.add(res.root);
-      });
-    }
-  });
-  for(const id of st.pendingCasts?.keys() || []) if((id>>4)<=wave) st.pendingCasts.delete(id);
+  st.wave = wave || 1;
+  if (st.isHost) {
+    st.director = null;
+    spawnOpeningEncounter(st);
+  }
 }
 
 function damageMonster(st, m, baseDmg, isCrit, bySeat, stagger=false) {
@@ -2044,6 +2082,7 @@ function damageMonster(st, m, baseDmg, isCrit, bySeat, stagger=false) {
   if(stagger) {m.staggerT=1.25;m.cast=null;}
   const dmg = isCrit ? Math.round(baseDmg * 2.0) : baseDmg;
   m.hp = Math.max(0, m.hp - dmg);
+  m.lastHitAt = st.elapsed;
   const w = st.warriors[bySeat];
   if (w) {
     w.score += isCrit ? 12 : 6;
@@ -2068,6 +2107,7 @@ function stepFrame(st, now) {
   const rawDt = (now - st.lastFrame) / 1000;
   st.lastFrame = now;
   const dt = clamp(rawDt, 0.001, 0.05);
+  st.lastDt = dt;
 
   // Dynamic DPR scaling if frame times creep up
   st.frameTimes.push(rawDt * 1000);
@@ -2088,6 +2128,7 @@ function stepFrame(st, now) {
   if (st.towerMesh?.auraMat) st.towerMesh.auraMat.uniforms.uTime.value = st.elapsed;
   if (st.towerMesh?.ringMat) st.towerMesh.ringMat.uniforms.uTime.value = st.elapsed;
 
+  tickLifeTimers(st, dt);
   // Movement sweeps subdivide by distance so fast flight cannot skip thin surfaces.
   if (!st.spec && !st.matchOver && st.meSeat !== null) {
     stepLocalPlayer(st, dt);
@@ -2115,6 +2156,37 @@ function stepFrame(st, now) {
   }
 }
 
+// Lifecycle timers for every warrior entity on this station.
+function tickLifeTimers(st, dt) {
+  for (const w of missionEntities(st)) {
+    if (w.virtT > 0) w.virtT = Math.max(0, w.virtT - dt);
+    if (w.protectT > 0) w.protectT = Math.max(0, w.protectT - dt);
+  }
+}
+
+// Co-op revirtualization is granted by the host roster: the countdown starts at the
+// defeat, and the warrior returns once the host confirms a respawn was available.
+function stepRespawn(st, me, dt) {
+  if (st.mode === 0) { me.flags = 0; return; }
+  me.respawnT -= dt;
+  const rs = rosterSeat(st, me.seat);
+  if (rs?.status === LY_STATUS.eliminated) { me.gone = true; me.flags = 0; return; }
+  if (me.respawnT > 0 || me.gone) { me.flags = 0; return; }
+  if (rs && rs.status !== LY_STATUS.respawning) { me.flags = 0; return; }   // awaiting the host's verdict
+  const anchors = me.recoverAt ? [me.recoverAt] : [];
+  for (const q of loyalTargets(st)) if (q !== me && !q.inTower) anchors.push(q);
+  const spot = anchors.length ? findSafeSpawn(st, anchors, {}) : null;
+  const pad = spot || st.spawnPads[me.seat % Math.max(1, st.spawnPads.length)] || { x: 0, y: 0.2, z: 10, yaw: Math.PI };
+  Object.assign(me, {x: pad.x, y: pad.y, z: pad.z, vx: 0, vy: 0, vz: 0, yaw: pad.yaw || 0, hp: 100, alive: true,
+    inTower: false, corrupt: false, recoverAt: null, frozenT: 0, venomT: 0, levitation: null});
+  resolveActorMotion(st, me, actorPosition(me));
+  const kind = me.recovering ? 3 : 1;
+  me.recovering = false;
+  startVirtualization(st, me, kind);
+  queueEv(st, { k: "virt", by: me.seat, tgt: me.charId, a: me.x, b: me.y, c: me.z, v1: kind, v2: 0 });
+  me.flags = FLAG_ALIVE;
+}
+
 function stepLocalPlayer(st, dt) {
   const me = st.warriors[st.meSeat];
   if (!me || missionControlsWarrior(st,me)) return;
@@ -2126,18 +2198,11 @@ function stepLocalPlayer(st, dt) {
   if (me.attackT > 0) me.attackT = Math.max(0, me.attackT - dt);
 
 
-  if (!me.alive) {
-    if (st.mode===0) {me.flags=0;return;}
-    me.respawnT -= dt;
-    if (me.respawnT <= 0) {
-      const pad = st.spawnPads[me.seat % Math.max(1, st.spawnPads.length)] || { x: 0, y: 0.2, z: 10, yaw: Math.PI };
-      me.x = pad.x; me.y = pad.y + 0.5; me.z = pad.z;
-      me.vx = 0; me.vy = 0; me.vz = 0;
-      me.pitch = pad.pitch ?? me.pitch;
-      me.yaw = pad.yaw || 0; me.hp = 100; me.alive = true;
-      resolveActorMotion(st,me,actorPosition(me));
-    }
-    me.flags = (me.alive ? FLAG_ALIVE : 0);
+  if (!me.alive) { stepRespawn(st, me, dt); return; }
+  if (me.virtT > 0) {
+    // Assembling on Lyoko: hold the reserved spawn point until the avatar is ready.
+    me.vx = me.vy = me.vz = 0; me.grounded = true;
+    me.flags = FLAG_ALIVE | FLAG_GROUNDED;
     return;
   }
 
@@ -2273,24 +2338,29 @@ function stepLocalPlayer(st, dt) {
 
 function devirtualizeWarrior(st, victim, killerSeat) {
   if (!victim.alive) return;
+  // The deletion effect starts from the warrior's current appearance and pose.
+  startDevirtualization(st, victim, {});
   if (victim.vehicleT) victim.vehicleHp=0;
   victim.inTower=false; victim.liftTo=null; victim.levitation=null;
   victim.vehicleT=victim.abilityT=victim.shieldT=0;
   victim.frozenT=victim.venomT=0;
+  victim.virtT=victim.protectT=0;
   victim.flags=0;
   victim.hp = 0;
   victim.alive = false;
-  victim.deaths += 1;
-  victim.respawnT = 3.0;
-  spawnVoxelBurst(st, victim.x, victim.y, victim.z, LY_CHARS[victim.charId]?.color || 0x00e5ff, 22);
+  victim.deaths = (victim.deaths || 0) + 1;
+  victim.respawnT = (st.mode === 1 ? LY_COOP.respawnDelay : 3.0);
   if (victim.seat === st.meSeat) {
     queueEv(st, { k: "devirt", a: victim.x, b: victim.y, c: victim.z, by: killerSeat, tgt: victim.seat, v1: 0, v2: 0 });
+    // The host's roster decides whether this was the last life; the final-life warning is shown earlier.
+    if (st.isHost && st.mode === 1) rosterHostStep(st);
   }
 }
 
 function hurtLocalWarrior(st, dmg, attackerSeat, projectile) {
   const me = st.warriors[st.meSeat];
   if (!me || !me.alive || missionControlsWarrior(st,me) || st.matchOver) return;
+  if (me.virtT > 0 || me.protectT > 0) return;   // spawn protection
   if ((me.inTower && !(projectile?.possessed && projectile.space===combatSpace(me))) || (me.charId===4 && me.shieldT>0)) return;
   if (me.charId===0 && me.shieldT>0 && projectile && ![LY_CAST.vertical,LY_CAST.horizontal].includes(projectile.attack)) {
     const incoming=Math.hypot(projectile.vx,projectile.vz);
@@ -2326,9 +2396,17 @@ function hurtLocalWarrior(st, dmg, attackerSeat, projectile) {
 
 function interpolateRemotes(st, dt) {
   for (const w of st.warriors) {
-    if ((!st.spec && w.seat === st.meSeat) || missionControlsWarrior(st,w)) continue;
+    if (!w || (!st.spec && w.seat === st.meSeat) || missionControlsWarrior(st,w) || w.gone) continue;
     const r = w.remote;
     if (!r) continue;
+    // A seat that switched warriors posts its new character; the roster swaps entities.
+    if (r.char_id != null && r.char_id !== w.charId) continue;
+    const wasAlive = !!w.alive, nowAlive = !!(r.flags & FLAG_ALIVE);
+    if (wasAlive && !nowAlive && !avatarTransitionActive(w)) startDevirtualization(st, w, {});
+    if (!wasAlive && nowAlive && !(w.virtT > 0) && !avatarTransitionActive(w)) {
+      Object.assign(w, {x: r.x, y: r.y, z: r.z});
+      startVirtualization(st, w, 1);
+    }
     const inside=st.mode===1 && !!(r.flags & FLAG_INTERIOR);
     w.towerIndex=inside && (r.flags & FLAG_CLEAN_TOWER) ? 1 : 0;
     const start=actorPosition(w);
@@ -2437,25 +2515,16 @@ function stepProjectiles(st, dt) {
 
 function stepCoopMonsters(st, dt) {
   if (st.mode !== 1 || st.matchOver || st.deactivated) return;
-  let aliveCount = 0;
   for (const m of st.monsters) {
     if (!m.alive) continue;
-    aliveCount++;
     const start=actorPosition(m);
     stepMonsterEncounter(st,m,dt);
     const transferred=Math.hypot(m.x-start.x,m.z-start.z)>8;
     resolveActorMotion(st,m,transferred ? actorPosition(m) : start);
   }
-
-  // Wave progression (host authoritative; solo co-op is host)
-  if ((st.isHost || st.spec === false && st.warriors.length === 1) && aliveCount === 0 && !st.deactivated) {
-    st.waveClearTimer += dt;
-    if (st.waveClearTimer >= 2.2) {
-      st.waveClearTimer = 0;
-      st.wave = st.wave%5+1;
-      spawnMonstersForWave(st, st.wave);
-    }
-  }
+  // Continuous, bounded pressure from the host's encounter director. Clearing every
+  // monster never ends a co-op mission.
+  stepDirector(st, dt);
 }
 
 function stepModeRules(st, dt) {
@@ -2474,7 +2543,7 @@ function stepModeRules(st, dt) {
   if(st.interaction==="terminal" && st.interactionHeld && canUseTowerTerminal(st,me)) {
     st.towerHold=Math.min(LY_CODE_TIME,(st.towerHold||0)+dt);
     if(st.towerHold>=LY_CODE_TIME && (st.elapsed>=(st.nextCodeRequest||0))) {
-      if(st.isHost) triggerCodeLyoko(st,me.seat);
+      if(st.isHost) triggerCodeLyoko(st,me);
       else queueEv(st,{k:"tower_deact",by:me.seat,tgt:255,a:me.x,b:me.y,c:me.z,v1:0,v2:0});
       st.nextCodeRequest=st.elapsed+.8;
     }
@@ -2485,8 +2554,8 @@ function pvpSurvivors(st) {
   return st.warriors.filter(w=>w.alive && !["gone","left"].includes(st.room?.st?.[w.addr]));
 }
 
-function triggerCodeLyoko(st,seat) {
-  const w=seat===4?st.allyAelita:st.warriors[seat];
+function triggerCodeLyoko(st,who) {
+  const w=typeof who==="object" ? who : who===4?st.allyAelita:st.warriors[who];
   if(!st.isHost || st.matchOver || !canUseTowerTerminal(st,w) || towerInteraction(st,w)!=="terminal") return;
   st.deactivated=true;lyPlaySfx("win");
   finishMatch(st,"Lyoko Warriors","Aelita entered Code Lyoko in the corrupted tower");
@@ -2589,8 +2658,11 @@ function stepVisuals(st, dt) {
     }
   }
 
-  // Warriors and the optional AI Aelita share one animation path.
-  for (const w of st.allyAelita?[...st.warriors,st.allyAelita]:st.warriors) {
+  // Every warrior entity (players, replacements, the AI ally and XANA-held warriors)
+  // shares one animation path. A unified render-state selector orders the layers:
+  // lifecycle transition > capture restraint > corruption status > ordinary animation.
+  updateAvatarTransitions(st, dt);
+  for (const w of missionEntities(st)) {
     const mod = w.model;
     if (!mod || !mod.root) continue;
     if((st.spec || w.seat!==st.meSeat) && w.frozenT>0) w.frozenT=Math.max(0,w.frozenT-dt);
@@ -2599,15 +2671,27 @@ function stepVisuals(st, dt) {
         new THREE.MeshStandardMaterial({color:0x94edff,transparent:true,opacity:.38,flatShading:true,depthWrite:false}));
       mod.ice.position.y=.9;mod.ice.scale.set(.57,1.01,.52);mod.root.add(mod.ice);
     }
-    if(mod.ice) mod.ice.visible=w.frozenT>0;
-    mod.root.visible = w.alive && !!w.inTower===interior && (!interior || w.towerIndex===focus?.towerIndex);
-    if(isPossessed(st,w) && !mod.xanaMark) {
-      mod.xanaMark=new THREE.Mesh(new THREE.TorusGeometry(.42,.045,6,32),new THREE.MeshBasicMaterial({color:0xff2445}));
-      mod.xanaMark.rotation.x=Math.PI/2;mod.xanaMark.position.y=1.94;mod.root.add(mod.xanaMark);
+    if(mod.ice) mod.ice.visible=w.frozenT>0 && w.alive;
+    const fxLive = avatarTransitionActive(w);
+    const tr = w.transition;
+    const waiting = tr && !tr.done && tr.kind === "virt" && st.elapsed < tr.start;
+    mod.root.visible = (w.alive || fxLive) && !w.disposed && !waiting && !!w.inTower===interior && (!interior || w.towerIndex===focus?.towerIndex);
+    // Optional accessibility marker for XANA-held warriors (the status effect is the main cue).
+    if(isPossessed(st,w) && !mod.marker && st.markers !== false) {
+      mod.marker=new THREE.Mesh(new THREE.OctahedronGeometry(.13,0),new THREE.MeshBasicMaterial({color:0xd16bff,transparent:true,opacity:.85,depthWrite:false}));
+      mod.marker.position.y=2.12;mod.marker.scale.y=1.5;mod.root.add(mod.marker);
     }
-    if(mod.xanaMark) mod.xanaMark.visible=isPossessed(st,w);
-    if (!w.alive) continue;
-    mod.root.position.set(w.x, w.y, w.z);
+    if(mod.marker) {mod.marker.visible=isPossessed(st,w) && w.alive;mod.marker.rotation.y+=dt*1.8;}
+    if (!w.alive) {
+      // A defeated warrior's model is a render-only proxy while its deletion plays.
+      if (fxLive && tr.kind === "devirt") {
+        mod.root.position.set(tr.at.x, tr.at.y, tr.at.z);
+        if (mod.mixer) mod.mixer.update(0);
+        updateAvatarPose(st, w);
+      }
+      continue;
+    }
+    mod.root.position.set(w.x, w.y + avatarRenderOffset(st, w), w.z);
     const spd=Math.hypot(w.vx,w.vz);
     mod.root.rotation.y=bodyHeading(w);
     const vk=OWN_VEHICLE[w.charId], mounted=vk!=null && w.vehicleT>0;
@@ -2617,7 +2701,8 @@ function stepVisuals(st, dt) {
     if (mod.rider) mod.rider.children[0].visible=!smoke;
     if (mod.rig?.body) mod.rig.body.visible=!smoke;
     if (mod.mixer && mod.actions) {
-      const want = mounted ? "ride" : w.attackT > 0 ? "attack" : (!w.grounded ? "jump" : (spd > 0.6 ? "run" : "idle"));
+      const held = captureWeight(st, w) > 0 || (w.virtT > 0) || avatarTransitionActive(w);
+      const want = held ? "idle" : mounted ? "ride" : w.attackT > 0 ? "attack" : (!w.grounded ? "jump" : (spd > 0.6 ? "run" : "idle"));
       const nxt = mod.actions[want] || mod.actions.idle || null;
       if (nxt && nxt !== mod.activeAction) {
         if (mod.activeAction) mod.activeAction.fadeOut(0.15);
@@ -2644,6 +2729,9 @@ function stepVisuals(st, dt) {
       r.body.rotation.y = mounted && vk === 0 ? .97 : 0;
       r.body.rotation.x = mounted ? (vk === 2 ? 0.07 : vk === 1 ? 0.18 : 0) : 0;
     }
+    // Pose layers over the locomotion clip: the restrained hold, then lifecycle poses.
+    applyCapturePose(st, w, dt);
+    updateAvatarPose(st, w);
     for (const eq of mod.equipment || []) {
       eq.visible=!mounted && !st.projectiles.some(p=>p.ownerSeat===w.seat && p.hand===eq.name);
     }
@@ -2782,6 +2870,28 @@ function updateCamera(st) {
     finishSky();
     return;
   }
+  if (st.viewSpectate) {
+    // Player spectator view: follow a chosen warrior (or the Scyphozoa), or orbit the sector.
+    const list = viewableEntities(st);
+    let tgt = st.specFollowEntity && !st.specFollowEntity.gone ? st.specFollowEntity : null;
+    if (!tgt) tgt = st.specFollow === -1 ? null : list[0] || null;
+    if (tgt) {
+      const reach = Math.min(12, st.specDist * 0.45);
+      const want = new THREE.Vector3(
+        tgt.x + Math.sin(st.specYaw) * Math.cos(st.specPitch) * reach,
+        tgt.y + Math.sin(st.specPitch) * Math.min(10, st.specDist * 0.4) + 2.2,
+        tgt.z + Math.cos(st.specYaw) * Math.cos(st.specPitch) * reach);
+      st.cam.position.lerp(want, 1 - Math.exp(-(st.lastDt || .016) * 6));
+      st.cam.lookAt(tgt.x, tgt.y + 1.2, tgt.z);
+    } else {
+      const c = st.towers?.[0] || st.specTarget;
+      st.cam.position.set(c.x + Math.sin(st.specYaw) * Math.cos(st.specPitch) * st.specDist,
+        (c.y || 0) + Math.sin(st.specPitch) * st.specDist + 2, c.z + Math.cos(st.specYaw) * Math.cos(st.specPitch) * st.specDist);
+      st.cam.lookAt(c.x, (c.y || 0) + 2, c.z);
+    }
+    finishSky();
+    return;
+  }
   const me = st.warriors[st.meSeat];
   if (!me) return;
   const wantFov = (!st.spec && (me.vehicleT > 0 || (me.charId === 3 && me.abilityT > 0))) ? 62 : 56;
@@ -2795,11 +2905,16 @@ function updateCamera(st) {
   const aimY = sinP;
   const aimZ = -Math.cos(me.yaw) * cosP;
   const rx = Math.cos(me.yaw), rz = -Math.sin(me.yaw);
-  const dist = 5.35;
+  // While held by the Scyphozoa, ease the camera back and up so the captive sees
+  // their warrior and the creature without a forced cutaway.
+  const held = st.mode === 1 && st.mission && me.charId === st.mission.target &&
+    (st.mission.phase === LY_PHASE.grabbing || st.mission.phase === LY_PHASE.reaching);
+  st.heldCam = lerp(st.heldCam || 0, held ? 1 : 0, 1 - Math.exp(-(st.lastDt || .016) * 3));
+  const dist = 5.35 + 1.6 * st.heldCam;
   const side = 0.72 * st.shoulder;
   const desired = {
     x: pivot.x - aimX * dist + rx * side,
-    y: pivot.y - aimY * dist * 0.55 + 0.44,
+    y: pivot.y - aimY * dist * 0.55 + 0.44 + 1.1 * st.heldCam,
     z: pivot.z - aimZ * dist + rz * side,
   };
   let safe=clampCamRay(st,pivot,desired);
@@ -2813,22 +2928,40 @@ function updateCamera(st) {
   if (me.inTower && Math.hypot(safe.x,safe.z)>8.5) {
     const f=8.5/Math.hypot(safe.x,safe.z); safe={x:safe.x*f,y:safe.y,z:safe.z*f};
   }
-  st.cam.position.set(safe.x, safe.y, safe.z);
-  st.cam.lookAt(me.x + aimX * 26, (me.y + 1.32) + aimY * 26, me.z + aimZ * 26);
+  // Blend smoothly after control moves to a new warrior (replacement or revirtualization).
+  if (st.camFrom !== me) {
+    st.camBlend = st.camFrom ? 0 : 1;
+    st.camFrom = me;
+  }
+  if (st.camBlend < 1 && !me.inTower) {
+    st.camBlend = Math.min(1, st.camBlend + (st.lastDt || .016) / .6);
+    const k = st.camBlend * st.camBlend * (3 - 2 * st.camBlend);
+    st.cam.position.lerp(new THREE.Vector3(safe.x, safe.y, safe.z), k);
+  } else st.cam.position.set(safe.x, safe.y, safe.z);
+  st.cam.lookAt(me.x + aimX * 26, (me.y + 1.32 + 0.6 * st.heldCam) + aimY * 26, me.z + aimZ * 26);
   finishSky();
+}
+
+// Entities a player-spectator can follow, in a stable order.
+function viewableEntities(st) {
+  return missionEntities(st).filter((e) => e.alive && !e.gone);
 }
 
 // ------------------------------------------------------------------ HUD, Radar & 2D Fallback
 function updateHud(st) {
+  const me = !st.spec ? st.warriors[st.meSeat] : null;
+  const followed = st.viewSpectate && st.specFollowEntity && !st.specFollowEntity.gone ? st.specFollowEntity : null;
   const focusW = st.spec
     ? (st.warriors[Math.max(0, st.specFollow)] || st.warriors[0])
-    : st.warriors[st.meSeat];
+    : followed || me;
   if (focusW) {
     const cd = LY_CHARS[focusW.charId] || LY_CHARS[0];
-    st.dom.wName.textContent = st.spec ? `${focusW.name} (${cd.name})` : cd.name;
-    st.dom.lpBar.style.width = `${clamp(focusW.hp/(isPossessed(st,focusW) && focusW.charId===1?300:100)*100,0,100)}%`;
+    const corrupt = isPossessed(st, focusW);
+    st.dom.wName.textContent = (st.spec || followed ? `${focusW.name} (${cd.name})` : cd.name) + (corrupt ? " · XANA" : "");
+    st.dom.lpBar.style.width = `${clamp(focusW.hp/(corrupt && focusW.charId===1?300:100)*100,0,100)}%`;
     st.dom.lpVal.textContent = Math.round(focusW.hp);
     st.dom.lpWrap.classList.toggle("low", focusW.hp <= 25);
+    st.dom.lpWrap.classList.toggle("xana", corrupt);
     const canFly = focusW.vehicleT>0 || ([1,4].includes(focusW.charId) && focusW.abilityT>0);
     if (st.dom.flyDown) st.dom.flyDown.hidden=!canFly;
     if (st.dom.jump) st.dom.jump.textContent=canFly ? "Up" : "Jump";
@@ -2836,7 +2969,7 @@ function updateHud(st) {
     const vehLabel=(LY_PICKUPS[focusW.vehicleKind] || "").toUpperCase();
     st.dom.veh.textContent=focusW.vehicleT
       ? `${vehLabel} · ${focusW.vehicleHp}/${VEHICLE_MAX_HP} HP`
-      : (!focusW.alive ? "DEVIRTUALIZED" : focusW.grounded ? "GROUNDED" : "AIRBORNE");
+      : (!focusW.alive ? "DEVIRTUALIZED" : focusW.virtT>0 ? "VIRTUALIZING" : focusW.protectT>0 ? "PROTECTED" : focusW.grounded ? "GROUNDED" : "AIRBORNE");
     if (focusW.frozenT>0) st.dom.veh.textContent="FROZEN";
     else if(focusW.venomT>0) st.dom.veh.textContent="VENOM";
     st.dom.skillNm.textContent = cd.skill;
@@ -2854,34 +2987,244 @@ function updateHud(st) {
   const pct=Math.round((st.towerHold||0)/LY_CODE_TIME*100);
   st.dom.codePct.textContent=pct+"%";st.dom.codeFill.style.width=pct+"%";
   let banner="";
-  if(st.mode===1) {
-    const m=st.mission, captive=missionActor(st,m.seat);
-    st.dom.topPill.textContent=m.phase===LY_PHASE.waiting?"Protect Aelita · Red tower locked":
-      m.phase===LY_PHASE.possessed?"Stop Aelita before Code XANA":
-      m.converted.length?"Protect Aelita · XANA controls a teammate":"Reach the red tower · Code Lyoko";
-    if(m.phase===2) banner="Scyphozoa has "+(captive?.name||"a warrior")+" — shoot its body to break the grab";
-    else if(isPossessed(st,focusW)) banner="XANA controls your warrior";
-    else if(isContained(st,focusW)) banner="Surrounded — break through the monster cordon";
-    else if(!focusW?.alive && focusW) banner="Revirtualizing in "+Math.ceil(focusW.respawnT)+"s";
-  } else {
+  if(st.mode===1) banner=updateCoopHud(st, me, focusW);
+  else {
     st.dom.topPill.textContent=pvpSurvivors(st).length+" remaining · Last warrior standing";
     if(focusW && !focusW.alive) banner="Eliminated";
   }
   st.dom.banner.textContent=banner;st.dom.banner.hidden=!banner;
-  if (!st.spec && focusW?.alive && !missionControlsWarrior(st,focusW) && (st.actionHint || focusW.inTower)) {
+  if (!st.spec && !st.viewSpectate && focusW?.alive && !missionControlsWarrior(st,focusW) && !(focusW.virtT>0) && (st.actionHint || focusW.inTower)) {
     st.dom.banner.hidden=false;
     st.dom.banner.textContent=st.actionHint ? "[F] "+st.actionHint : focusW.liftTo!=null?"Tower lift":focusW.y>LY_INTERIOR_Y+15?"Approach the terminal or take the lift down":"Walk to the central lift";
   }
   const sorted = [...st.warriors].sort((a, b) => b.score - a.score);
-  st.dom.board.innerHTML = sorted.map((w) => {
+  const roster = st.mission?.roster;
+  const html = sorted.map((w) => {
     const col = LY_CHARS[w.charId]?.hex || "#00e5ff";
     const cls = ["row", (!st.spec && w.seat === st.meSeat) ? "me" : "", (st.spec && w.seat === st.specFollow) ? "followed" : ""].filter(Boolean).join(" ");
+    const rs = roster?.seats[w.seat];
+    const tag = !rs ? "" : rs.status === LY_STATUS.eliminated ? `<span class="tg out" title="Permanently devirtualized">OUT</span>`
+      : rs.status === LY_STATUS.spectating ? `<span class="tg" title="Spectating">SPEC</span>`
+      : rs.status === LY_STATUS.choosing ? `<span class="tg xana" title="Corrupted">XANA</span>`
+      : `<span class="tg lives" title="Respawns remaining">${"◆".repeat(rs.left)}${"◇".repeat(LY_COOP.respawns - rs.left)}</span>`;
     return `<div class="${cls}" data-seat="${w.seat}">
       <span class="sw" style="background:${col}"></span>
-      <span class="nm">${esc(w.name)}</span>
+      <span class="nm">${esc(w.name)}</span>${tag}
       <span class="sc">${Math.round(w.score)}</span>
     </div>`;
   }).join("");
+  if (html !== st.boardHtml) { st.dom.board.innerHTML = html; st.boardHtml = html; }
+}
+
+function lyStatusText(rs) {
+  return ["Active", "Respawning", "Corrupted", "Spectating", "Permanently devirtualized"][rs?.status] || "";
+}
+
+// Co-op objective, condition and status read-outs. Returns the centre banner text.
+function updateCoopHud(st, me, focusW) {
+  const m = st.mission, P = LY_PHASE, r = m?.roster;
+  const captive = missionCaptive(st);
+  const aelita = missionEntities(st).find((e) => e.charId === 1 && !e.gone);
+  const myRs = !st.spec ? rosterSeat(st, st.meSeat) : null;
+  const age = missionAge(st);
+  // Objective and destination.
+  let pill = "Protect Aelita · reach the red tower";
+  if (m.phase === P.waiting) pill = "Escort Aelita to the red tower";
+  if (aelita?.corrupt) pill = "Stop corrupted Aelita before Code XANA";
+  else if (m.phase === P.grabbing || m.phase === P.reaching) pill = "Scyphozoa attack · free " + (captive?.name || "the captive");
+  else if (m.converted.length) pill = "Protect Aelita · XANA holds " + m.converted.length + " warrior" + (m.converted.length > 1 ? "s" : "");
+  st.dom.topPill.textContent = pill;
+  if (st.dom.sub) {
+    const parts = [];
+    if (aelita) parts.push(aelita.corrupt ? "Aelita: corrupted" : !aelita.alive ? "Aelita: revirtualizing" : aelita.inTower ? "Aelita: in tower" : `Aelita: ${Math.round(aelita.hp)} LP`);
+    const scy = {[P.waiting]: "Scyphozoa: not detected", [P.stalking]: "Scyphozoa: hunting", [P.reaching]: "Scyphozoa: reaching",
+      [P.grabbing]: "Scyphozoa: transferring code", [P.returning]: "Scyphozoa: withdrawing", [P.possessed]: "Scyphozoa: gone"}[m.phase];
+    parts.push(scy);
+    const free = availableChars(st).length;
+    parts.push(`${free} warrior${free === 1 ? "" : "s"} available`);
+    st.dom.sub.textContent = parts.join(" · ");
+  }
+  // Corrupted Aelita's LP and Code XANA progress.
+  if (st.dom.xanaBar) {
+    const show = !!aelita?.corrupt;
+    st.dom.xanaBar.hidden = !show;
+    if (show) {
+      const code = st.isHost ? (aelita.inTower && aelita.towerIndex === 1 ? aelita.codeTime || 0 : 0) : m.code || 0;
+      st.dom.xanaTxt.textContent = code > 0 ? `CODE XANA ${Math.round(code / LY_CODE_TIME * 100)}%` : `Corrupted Aelita ${Math.round(aelita.hp)} LP`;
+      st.dom.xanaFill.style.width = `${code > 0 ? clamp(code / LY_CODE_TIME * 100, 0, 100) : clamp(aelita.hp / 3, 0, 100)}%`;
+      st.dom.xanaBar.classList.toggle("code", code > 0);
+      if (code > 0) lyPlaySfx("xana");
+    }
+  }
+  // Respawn pips and status.
+  if (st.dom.lives && myRs) {
+    const pips = `${"<i class='on'></i>".repeat(myRs.left)}${"<i></i>".repeat(LY_COOP.respawns - myRs.left)}`;
+    const html = `<span>Respawns</span>${pips}${myRs.left === 0 && myRs.status === LY_STATUS.active ? "<b>FINAL LIFE</b>" : ""}`;
+    if (html !== st.livesHtml) { st.dom.lives.innerHTML = html; st.livesHtml = html; }
+    if (myRs.left === 0 && myRs.status === LY_STATUS.active && !st.finalWarned) { st.finalWarned = true; lyPlaySfx("warning"); flashAlert(st, "Final life — no respawns remain", "warn"); }
+  }
+  if (st.dom.status) {
+    const text = !myRs ? "" : myRs.status === LY_STATUS.active ? "" : lyStatusText(myRs);
+    st.dom.status.hidden = !text;
+    st.dom.status.textContent = text;
+    st.dom.status.className = "ly-status s" + (myRs?.status ?? 0);
+  }
+  // Lifecycle alerts (edge-triggered).
+  const sig = `${m.phase}|${m.target}|${m.converted.join(",")}|${aelita?.corrupt ? 1 : 0}`;
+  if (sig !== st.alertSig) {
+    const prev = st.alertSig ? st.alertSig.split("|") : null;
+    st.alertSig = sig;
+    if (prev && m.phase === P.grabbing && +prev[0] !== P.grabbing) { lyPlaySfx("capture"); flashAlert(st, `${captive?.name || "A warrior"} captured — shoot the Scyphozoa's body`, "xana"); }
+    if (prev && (m.converted.length > (prev[2] ? prev[2].split(",").length : 0) || (aelita?.corrupt && prev[3] === "0"))) {
+      lyPlaySfx("corrupt"); flashAlert(st, aelita?.corrupt && prev[3] === "0" ? "Aelita is corrupted — stop her before Code XANA" : "XANA corrupted a warrior", "xana");
+    }
+    if (prev && m.phase === P.returning && +prev[0] === P.grabbing && !captive?.corrupt) { lyPlaySfx("rescue"); flashAlert(st, "Rescued — the Scyphozoa lets go", "good"); }
+  }
+  // The local player's corruption choice and spectator controls.
+  syncChoicePanel(st, myRs);
+  // Destination arrow toward the tower that matters to this player.
+  updateDestinationArrow(st, focusW, aelita);
+  let banner = "";
+  if (m.phase === P.grabbing && captive) banner = `${captive.name} is held — ${Math.max(0, LY_GRAB_TIME - age).toFixed(1)} s`;
+  else if (focusW && isPossessed(st, focusW) && focusW === me) banner = "XANA controls your warrior";
+  else if (focusW && isContained(st, focusW)) banner = "Surrounded — break through the monster cordon";
+  else if (me && !me.alive && !st.viewSpectate) {
+    if (myRs?.status === LY_STATUS.eliminated) banner = "Permanently devirtualized";
+    else if (me.respawnT > 0) banner = (me.recovering || me.recoverAt ? "Revirtualizing " : "Revirtualizing in ") + Math.ceil(me.respawnT) + "s";
+    else banner = "Awaiting the host's revirtualization";
+  } else if (me?.virtT > 0) banner = "VIRTUALIZING";
+  return banner;
+}
+
+function flashAlert(st, text, tone = "") {
+  if (!st.dom.alert) return;
+  st.dom.alert.textContent = text;
+  st.dom.alert.className = "ly-alert " + tone;
+  st.dom.alert.hidden = false;
+  clearTimeout(st.alertTimer);
+  st.alertTimer = setTimeout(() => { if (st.dom.alert) st.dom.alert.hidden = true; }, 2600);
+}
+
+function updateDestinationArrow(st, focusW, aelita) {
+  const el = st.dom.arrow;
+  if (!el || !st.cam || !focusW || focusW.inTower || !st.towers?.length) { if (el) el.hidden = true; return; }
+  const site = aelita?.corrupt ? st.towers[1] : st.towers[0];
+  if (!site) { el.hidden = true; return; }
+  const dx = site.x - focusW.x, dz = site.z - focusW.z, dist = Math.hypot(dx, dz);
+  if (dist < 12) { el.hidden = true; return; }
+  const camYaw = Math.atan2(st.cam.position.x - focusW.x, st.cam.position.z - focusW.z);
+  const ang = Math.atan2(dx, dz) - camYaw + Math.PI;
+  el.hidden = false;
+  el.style.setProperty("--a", `${-ang}rad`);
+  el.classList.toggle("clean", !!aelita?.corrupt);
+  st.dom.arrowTxt.textContent = `${aelita?.corrupt ? "Clean tower" : "Red tower"} ${Math.round(dist)} m`;
+}
+
+// ------------------------------------------------------------------ corruption choice and spectating
+function syncChoicePanel(st, rs) {
+  if (st.spec || !st.dom.choice) return;
+  const corrupt = rs?.status === LY_STATUS.choosing;
+  const watching = rs?.status === LY_STATUS.spectating || rs?.status === LY_STATUS.eliminated;
+  st.viewSpectate = watching || (rs?.status === LY_STATUS.choosing && st.choiceSpectate);
+  if (corrupt && !st.choiceOpen && !st.choiceDismissed) openChoicePanel(st, false);
+  if (!corrupt && !watching && st.choiceOpen) closeChoicePanel(st);
+  if (st.choiceOpen) renderChoicePanel(st, rs);
+  if (st.dom.specCtl) {
+    st.dom.specCtl.hidden = !st.viewSpectate || st.choiceOpen;
+    if (!st.dom.specCtl.hidden) renderSpecControls(st, rs);
+  }
+  if (st.dom.touch) st.dom.touch.classList.toggle("watching", !!st.viewSpectate);
+}
+
+function openChoicePanel(st, manual) {
+  const rs = rosterSeat(st, st.meSeat);
+  if (!st.dom.choice || !rs || ![LY_STATUS.choosing, LY_STATUS.spectating].includes(rs.status)) return;
+  st.choiceOpen = true; st.choiceDismissed = false; st.choicePick = null; st.choiceHtml = "";
+  if (!manual) { lyPlaySfx("corrupt"); }
+  if (document.pointerLockElement === st.cv && document.exitPointerLock) { try { document.exitPointerLock(); } catch (e) { /* ignore */ } }
+  st.dom.choice.hidden = false;
+  LYOKO.clearInputs();
+  renderChoicePanel(st, rs);
+}
+
+function closeChoicePanel(st) {
+  st.choiceOpen = false;
+  st.choiceHtml = "";
+  if (st.dom.choice) { st.dom.choice.hidden = true; st.dom.choice.innerHTML = ""; }
+}
+
+function charAvailability(st, c) {
+  const r = st.mission?.roster;
+  const e = entityByChar(st, c);
+  if (!r) return { ok: false, why: "" };
+  if (!((r.used >> c) & 1)) return { ok: true, why: "Available" };
+  if (st.allyAelita && c === 1) return { ok: false, why: e?.corrupt ? "Corrupted · AI Aelita" : "AI Aelita is on the mission" };
+  if (e?.corrupt) return { ok: false, why: "Corrupted by XANA" };
+  const seat = r.seats.findIndex((s) => s.char === c);
+  if (seat >= 0) {
+    const s = r.seats[seat];
+    if (s.status === LY_STATUS.eliminated) return { ok: false, why: "Permanently devirtualized" };
+    return { ok: false, why: `${seat === st.meSeat ? "Your warrior" : `In use by ${st.warriors[seat]?.name || "P" + (seat + 1)}`}${s.status === LY_STATUS.respawning ? " · respawning" : ""}` };
+  }
+  return { ok: false, why: e ? "In the mission" : "Already selected this match" };
+}
+
+function renderChoicePanel(st, rs) {
+  const me = st.warriors[st.meSeat];
+  const free = availableChars(st);
+  if (st.choicePick != null && !free.includes(st.choicePick)) st.choicePick = null;
+  if (st.choicePick == null && free.length) st.choicePick = free[0];
+  const pending = st.swapRequest && st.elapsed - st.swapRequest.at < 3;
+  const corrupted = rs.status === LY_STATUS.choosing;
+  const cards = LY_CHARS.map((ch) => {
+    const a = charAvailability(st, ch.id);
+    const state = a.ok ? "free" : /Corrupted/.test(a.why) ? "xana" : /Permanently/.test(a.why) ? "out" : "used";
+    return `<button type="button" class="ly-wcard ${state}" data-pick="${ch.id}" aria-pressed="${st.choicePick === ch.id}" ${a.ok ? "" : "disabled"}
+      style="--wc:${ch.hex}" aria-label="${esc(ch.name)}: ${esc(a.why)}">
+      <span class="pt"><i></i></span><b>${esc(ch.name)}</b><small>${esc(a.why)}</small></button>`;
+  }).join("");
+  const html = `<div class="box">
+    <h3 id="lyChoiceTitle">${corrupted ? `XANA corrupted ${esc(LY_CHARS[me?.charId]?.name || "your warrior")}` : "Choose a warrior"}</h3>
+    <p class="sub">${corrupted ? "Your warrior keeps fighting for XANA. Virtualize an unused warrior nearby, or spectate and recover it if your team defeats it." : "Virtualize an unused warrior nearby, or keep spectating."}</p>
+    <div class="ly-wgrid">${cards}</div>
+    <p class="ly-left">Respawns remaining: <b>${rs.left}</b> of ${LY_COOP.respawns}${free.length ? "" : " · no warriors remain"}</p>
+    <div class="acts">
+      <button type="button" class="primary" data-choice="go" ${free.length && !pending ? "" : "disabled"}>${pending ? "Virtualizing…" : "Virtualize " + esc(LY_CHARS[st.choicePick]?.name || "")}</button>
+      <button type="button" class="gc-ghost" data-choice="spec">${corrupted ? "Spectate" : "Keep spectating"}</button>
+    </div>
+  </div>`;
+  if (html === st.choiceHtml) return;
+  st.choiceHtml = html;
+  st.dom.choice.innerHTML = html;
+  st.dom.choice.querySelectorAll("[data-pick]").forEach((b) => { b.onclick = () => { st.choicePick = +b.dataset.pick; renderChoicePanel(st, rosterSeat(st, st.meSeat)); }; });
+  st.dom.choice.querySelector("[data-choice='go']")?.addEventListener("click", () => {
+    if (st.choicePick == null) return;
+    lyPlaySfx("switch");
+    requestSwap(st, st.choicePick);
+    renderChoicePanel(st, rosterSeat(st, st.meSeat));
+  });
+  st.dom.choice.querySelector("[data-choice='spec']")?.addEventListener("click", () => {
+    if (corrupted) requestSwap(st, 255);
+    st.choiceSpectate = true;
+    st.choiceDismissed = true;
+    closeChoicePanel(st);
+  });
+}
+
+function renderSpecControls(st, rs) {
+  const list = viewableEntities(st);
+  const free = availableChars(st).length;
+  const html = `<span class="lbl">${esc(lyStatusText(rs) || "Spectating")}</span>
+    ${list.map((e, i) => `<button type="button" data-follow="${i}" aria-pressed="${st.specFollowEntity === e}">${i + 1} · ${esc(e.orphan ? LY_CHARS[e.charId].name : e.name)}${e.corrupt ? " (XANA)" : ""}</button>`).join("")}
+    <button type="button" data-follow="-1" aria-pressed="${!st.specFollowEntity}">Orbit</button>
+    ${rs && rs.status !== LY_STATUS.eliminated && free ? `<button type="button" class="pick" data-choose="1">Choose warrior (C)</button>` : ""}`;
+  if (html === st.specHtml) return;
+  st.specHtml = html;
+  st.dom.specCtl.innerHTML = html;
+  st.dom.specCtl.querySelectorAll("[data-follow]").forEach((b) => {
+    b.onclick = () => { const i = +b.dataset.follow; st.specFollowEntity = i < 0 ? null : viewableEntities(st)[i]; st.specFollow = i < 0 ? -1 : 0; st.specHtml = ""; };
+  });
+  st.dom.specCtl.querySelector("[data-choose]")?.addEventListener("click", () => openChoicePanel(st, true));
 }
 
 function drawRadar(st) {
@@ -2908,22 +3251,37 @@ function drawRadar(st) {
       c.stroke();
     }
   }
-  // Way Tower dot
-  c.fillStyle = st.mode === 1 ? "#ff2a4b" : "#00e5ff";
-  c.beginPath(); c.arc(cx, cy, 4, 0, Math.PI * 2); c.fill();
-  if(st.towers?.[1]) {
-    const site=st.towers[1];c.fillStyle="#63edff";c.beginPath();c.arc(cx+site.x*scale,cy+site.z*scale,4,0,Math.PI*2);c.fill();
-  }
+  // Towers at their actual sites: the corrupted tower is a red square, the clean tower a cyan ring.
+  (st.towers || []).forEach((site, i) => {
+    const x = cx + site.x * scale, y = cy + site.z * scale;
+    if (st.mode === 1 && i === 0) { c.fillStyle = "#ff2a4b"; c.fillRect(x - 4, y - 4, 8, 8); }
+    else if (st.mode === 1) { c.strokeStyle = "#63edff"; c.lineWidth = 2; c.beginPath(); c.arc(x, y, 4.5, 0, Math.PI * 2); c.stroke(); c.lineWidth = 1; }
+    else { c.fillStyle = "#00e5ff"; c.beginPath(); c.arc(x, y, 4, 0, Math.PI * 2); c.fill(); }
+  });
   for (const m of st.monsters) {
     if (!m.alive) continue;
     c.fillStyle = "#ff4769";
     c.fillRect(cx + m.x * scale - 2, cy + m.z * scale - 2, 4, 4);
   }
-  for (const wr of st.allyAelita?[...st.warriors,st.allyAelita]:st.warriors) {
-    if (!wr.alive) continue;
-    c.fillStyle = isPossessed(st,wr)?"#ff2841":LY_CHARS[wr.charId]?.hex || "#fff";
+  const ms = st.mission;
+  if (ms && st.scyArt?.root?.visible) {
+    // The Scyphozoa: a violet diamond.
+    const x = cx + ms.sx * scale, y = cy + ms.sz * scale;
+    c.fillStyle = "#b88bff"; c.beginPath(); c.moveTo(x, y - 5); c.lineTo(x + 4, y); c.lineTo(x, y + 5); c.lineTo(x - 4, y); c.closePath(); c.fill();
+  }
+  for (const wr of missionEntities(st)) {
+    if (!wr.alive || wr.gone) continue;
+    const x = cx + wr.x * scale, y = cy + wr.z * scale;
+    if (isPossessed(st, wr)) {
+      // XANA-held warriors: hollow red triangles (shape as well as colour).
+      c.strokeStyle = "#ff2841"; c.lineWidth = 1.6;
+      c.beginPath(); c.moveTo(x, y - 4.5); c.lineTo(x + 4, y + 3.5); c.lineTo(x - 4, y + 3.5); c.closePath(); c.stroke();
+      c.lineWidth = 1;
+      continue;
+    }
+    c.fillStyle = LY_CHARS[wr.charId]?.hex || "#fff";
     c.beginPath();
-    c.arc(cx + wr.x * scale, cy + wr.z * scale, wr.seat === st.meSeat ? 4 : 3, 0, Math.PI * 2);
+    c.arc(x, y, wr.seat === st.meSeat ? 4 : 3, 0, Math.PI * 2);
     c.fill();
   }
 }
@@ -2957,8 +3315,8 @@ function draw2DFallback(st) {
   if(m && (m.phase===1 || m.phase===2)) {
     c.fillStyle="#844b92";c.beginPath();c.arc(cx+m.sx*sc,cy+m.sz*sc,5,0,Math.PI*2);c.fill();
   }
-  for (const wr of st.allyAelita?[...st.warriors,st.allyAelita]:st.warriors) {
-    if (!wr.alive) continue;
+  for (const wr of missionEntities(st)) {
+    if (!wr.alive || wr.gone) continue;
     c.fillStyle = isPossessed(st,wr)?"#ff2841":LY_CHARS[wr.charId]?.hex || "#fff";
     c.beginPath(); c.arc(cx + wr.x * sc, cy + wr.z * sc, 8, 0, Math.PI * 2); c.fill();
   }
@@ -2994,10 +3352,11 @@ function postLocalState(st, finish = null) {
       mission: missionSnapshot(st),
       team_score: Math.round(st.teamScore),
       t: Math.round(st.elapsed * 1000),
-      mons: st.monsters.slice(0, 10).map((m) => ({
+      // The packet carries the complete live roster (the director keeps at most ten).
+      mons: st.monsters.filter((m) => m.alive).slice(0, 10).map((m) => ({
         id: m.id & 255, type: m.type,
         x: +m.x.toFixed(2), y: +m.y.toFixed(2), z: +m.z.toFixed(2),
-        hp: m.alive ? Math.round(m.hp) : 0,
+        hp: Math.max(1, Math.round(m.hp)),
       })),
     };
   }
@@ -3011,15 +3370,19 @@ LYOKO.onEvent = function (ev, data) {
   if (ev === "lyoko") {
     const w = st.warriors[data.s];
     if (w && (st.spec || w.seat !== st.meSeat)) {
+      // Never rewrite an entity's character from a state packet; a seat that changed
+      // warrior is reconciled through the host roster (syncSeatEntities).
       w.remote = data.state;
-      w.charId = data.state.char_id ?? w.charId;
+      if (st.mode === 0 && Number.isInteger(data.state.char_id)) w.charId = data.state.char_id;
     }
+    const fromHost = st.room.players[data.s] === st.room.h;
     for (const e of (data.ev || [])) {
-      if (e.k==="xana_fire" && w && !st.isHost && st.room.players[data.s]===st.room.h && missionActor(st,e.by)) {
-        firePossessedShot(st,missionActor(st,e.by),e.a,e.b);
-      } else if (e.k === "fire" && w && !missionControlsWarrior(st,w) && (st.spec || w.seat !== st.meSeat)) {
+      if (e.k==="xana_fire" && !st.isHost && fromHost) {
+        const shooter=entityByChar(st,e.by&7);
+        if(shooter && shooter.corrupt) firePossessedShot(st,shooter,e.a,e.b);
+      } else if (e.k === "fire" && w && !missionControlsWarrior(st,w) && (st.spec || w.seat !== st.meSeat) && data.state?.char_id === w.charId) {
         performPrimary(st,w,e.a,e.b);
-      } else if (e.k === "ability" && !missionControlsWarrior(st,w) && (st.spec || e.by !== st.meSeat)) {
+      } else if (e.k === "ability" && w && !missionControlsWarrior(st,w) && (st.spec || e.by !== st.meSeat)) {
         const aw = st.warriors[e.by];
         if (e.v1===2 && aw) {
           const target=st.mode===1?st.monsters.find(m=>(m.id&255)===e.tgt):st.warriors[e.tgt];
@@ -3028,11 +3391,11 @@ LYOKO.onEvent = function (ev, data) {
           }
         }
         spawnAbilityVfx(st, e.v1, e.a, e.b, e.c, aw?.yaw || 0);
-      } else if (e.k === "mon_cast" && st.mode===1 && (st.spec || !st.isHost)
-          && st.room.players[data.s]===st.room.h) {
-        const m=st.monsters.find(m=>m.id===e.tgt && m.alive);
+      } else if (e.k === "mon_cast" && st.mode===1 && (st.spec || !st.isHost) && fromHost) {
+        const m=st.monsters.find(m=>(m.id&255)===e.tgt && m.alive);
         if(m) beginMonsterCast(m,e.v1,{x:e.a,y:e.b,z:e.c},e.v2);
-        else if(LY_ATTACKS[e.v1] && (!st.worldReady || (e.tgt>>4)>st.wave)) {
+        else if(LY_ATTACKS[e.v1]) {
+          // The monster may arrive with the next reconciliation packet.
           st.pendingCasts??=new Map();
           st.pendingCasts.set(e.tgt,{attack:e.v1,seat:e.v2,x:e.a,y:e.b,z:e.c,received:performance.now()});
         }
@@ -3050,16 +3413,35 @@ LYOKO.onEvent = function (ev, data) {
       } else if (e.k === "devirt") {
         const vic = st.warriors[e.tgt];
         if (vic && vic.seat !== st.meSeat) {
-          spawnVoxelBurst(st, e.a, e.b, e.c, LY_CHARS[vic.charId]?.color || 0x00e5ff, 20);
+          Object.assign(vic, {x: e.a, y: e.b, z: e.c});
+          startDevirtualization(st, vic, {});
+          vic.alive = false;
         }
         const att = st.warriors[e.by];
         if (att) { att.score += 15; att.kills += 1; }
+      } else if (e.k === "virt" && st.mode === 1) {
+        // A remote warrior (re)virtualizes: initial, respawn, replacement or recovery.
+        const vw = e.by < 4 ? st.warriors[e.by] : null;
+        if (vw && vw.seat !== st.meSeat) {
+          if (vw.charId !== e.tgt) { st.pendingVirt ??= new Map(); st.pendingVirt.set(e.by, {...e, received: st.elapsed}); continue; }
+          Object.assign(vw, {x: e.a, y: e.b, z: e.c, vx: 0, vy: 0, vz: 0, corrupt: false, gone: false});
+          startVirtualization(st, vw, e.v1);
+        }
+      } else if (e.k === "edevirt" && st.mode === 1 && fromHost && !st.isHost) {
+        const target = entityByChar(st, e.tgt);
+        if (target) {
+          Object.assign(target, {x: e.a, y: e.b, z: e.c});
+          if (target === st.warriors[st.meSeat] && e.v1 === 1) target.recovering = true;
+          applyEntityDefeat(st, target, e.v1, e.by);
+        }
+      } else if (e.k === "swap" && st.isHost && e.by === data.s && st.mode === 1) {
+        handleSwapRequest(st, data.s, e.tgt);
       } else if (e.k === "mon_hit" && st.mode === 1) {
         const mon = st.monsters.find((m) => (m.id & 255) === e.tgt);
         if (mon && (st.spec || e.by !== st.meSeat)) damageMonster(st, mon, (e.v2 & 1) ? e.v1 / 2 : e.v1, !!(e.v2 & 1), e.by, !!(e.v2 & 2));
       } else if(e.k==="tower_deact" && st.isHost && e.by===data.s && w && st.mode===1) {
         const r=data.state;
-        if(r && r.char_id===1 && (r.flags&FLAG_ALIVE) && (r.flags&FLAG_INTERIOR) && !(r.flags&FLAG_CLEAN_TOWER) &&
+        if(r && r.char_id===1 && w.charId===1 && (r.flags&FLAG_ALIVE) && (r.flags&FLAG_INTERIOR) && !(r.flags&FLAG_CLEAN_TOWER) &&
             !missionControlsWarrior(st,w)) {
           const atTerminal={...w,x:r.x,y:r.y,z:r.z,inTower:true,towerIndex:0,alive:true};
           if(towerInteraction(st,atTerminal)==="terminal" && canUseTowerTerminal(st,atTerminal))
@@ -3080,21 +3462,47 @@ LYOKO.onEvent = function (ev, data) {
   return false;
 };
 
+// Late "virt" events wait for the roster to swap the seat's entity.
+function flushPendingVirt(st) {
+  if (!st.pendingVirt?.size) return;
+  for (const [seat, e] of st.pendingVirt) {
+    const vw = st.warriors[seat];
+    if (st.elapsed - e.received > 6) { st.pendingVirt.delete(seat); continue; }
+    if (vw && vw.charId === e.tgt) {
+      Object.assign(vw, {x: e.a, y: e.b, z: e.c, vx: 0, vy: 0, vz: 0, corrupt: false, gone: false});
+      startVirtualization(st, vw, e.v1);
+      st.pendingVirt.delete(seat);
+    }
+  }
+}
+
 LYOKO.applyMonSync = function (ms, restoring=false) {
   const st = LYOKO.state;
   if (!st || st.mode !== 1 || !ms || (st.isHost && !st.spec && !restoring)) return;
   if (!st.worldReady) { st.pendingMonSync=ms; return; }
-  if (ms.wave !== undefined && ms.wave !== st.wave) {
-    st.wave = ms.wave;
-    spawnMonstersForWave(st, st.wave);
-  }
+  if (ms.wave !== undefined) st.wave = ms.wave;
   if (ms.tower_pct !== undefined) st.towerPct = ms.tower_pct;
   if (ms.team_score !== undefined) st.teamScore = ms.team_score;
-  if(ms.mission) applyMissionSnapshot(st,ms.mission);
+  if (ms.t !== undefined && Number.isFinite(ms.t)) {
+    // Drop stale or reordered reconciliation packets.
+    if (st.monSyncT != null && ms.t < st.monSyncT && !restoring) return;
+    st.monSyncT = ms.t;
+  }
+  if(ms.mission) applyMissionSnapshot(st,ms.mission,restoring);
+  flushPendingVirt(st);
+  if (st.isHost && restoring) st.director = null;
+  // Mirror the host's live monster roster: create unknown IDs, remove absent ones.
   const byId = new Map((ms.mons || []).map((m) => [m.id, m]));
   for (const m of st.monsters) {
     const src = byId.get(m.id & 255);
-    if (!src) continue;
+    if (!src || src.type !== m.type) {
+      if (m.alive) {
+        if (st.scene) spawnFxPulse(st, "scan", m.x, m.y, m.z, 0xff3b52, .4);
+        m.alive = false; m.hp = 0; removeMonsterModel(st, m);
+      }
+      continue;
+    }
+    byId.delete(m.id & 255);
     const start=actorPosition(m);
     const correction=restoring || Math.hypot(m.x-src.x,m.y-src.y,m.z-src.z)>10?1:.55;
     if(correction===1) {m.route=null;m.climb=null;m.cast=null;}
@@ -3107,6 +3515,10 @@ LYOKO.applyMonSync = function (ms, restoring=false) {
       m.alive = false;
       removeMonsterModel(st, m);
     }
+  }
+  st.monsters = st.monsters.filter((m) => m.alive);
+  for (const src of byId.values()) {
+    if (src.hp > 0 && LY_MON_DEFS[src.type]) addMonster(st, {id: src.id, type: src.type, x: src.x, y: src.y, z: src.z, hp: src.hp, fresh: !restoring});
   }
 };
 

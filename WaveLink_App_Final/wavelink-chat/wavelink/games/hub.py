@@ -452,7 +452,8 @@ class GameHub:
                 sector=e["sector"],
                 biome=e["sector"],
                 chars=dict(e.get("chars") or {}),
-                o={"mode": e["mode"], "sector": e["sector"], "chars": dict(e.get("chars") or {})},
+                o={"mode": e["mode"], "sector": e["sector"], "chars": dict(e.get("chars") or {}),
+                   **({"layout": e["layout"]} if e.get("layout") is not None else {})},
                 t0=srt.get("spec_t0", e.get("spec_t0")),
                 results=e.get("results"),
                 last_lyoko=[dict(v, ev=[]) for v in srt.get("last", {}).values()],
@@ -709,6 +710,15 @@ class GameHub:
                     if str(a) not in chars:
                         chars[str(a)] = idx % len(L.CHARS)
                 biome = L.resolve_sector(room["o"].get("sector"), seed)
+                room["o"].pop("layout", None)
+                if room["o"].get("mode") == L.MODE_COOP:
+                    # Each warrior exists once per co-op match.
+                    chars.update(L.unique_coop_chars(players, chars))
+                    prev = room.setdefault("lyoko_pairs", {}).get(str(biome))
+                    layout = L.choose_layout(biome, seed, tuple(prev) if prev else None)
+                    if layout is not None:
+                        room["o"]["layout"] = layout
+                        room["lyoko_pairs"][str(biome)] = list(L.tower_layouts()[biome][layout])
             else:
                 biome = None
             room.update(state="playing", players=players, seed=seed, biome=biome, results=None,
@@ -889,6 +899,8 @@ class GameHub:
             c_opt = _clean_lyoko_chars(x.get("chars"))
             if c_opt is not None:
                 clean_o["chars"] = c_opt
+            if type(x.get("layout")) is int and 0 <= x["layout"] < 64:
+                clean_o["layout"] = x["layout"]
             o["o"] = clean_o
         if "biome" in o:
             b_top = _clean_biome(o["biome"], allow_random=False)
@@ -2265,7 +2277,10 @@ class GameHub:
                     v1=max(0, min(255, int(e.get("v1", 0)))) if isinstance(e.get("v1", 0), int) else 0,
                     v2=max(0, min(255, int(e.get("v2", 0)))) if isinstance(e.get("v2", 0), int) else 0,
                 )
-                warrior = room.get("o", {}).get("chars", {}).get(str(self.addr), st.get("char_id"))
+                if room["o"].get("mode") == L.MODE_COOP and "char_id" in st:
+                    warrior = st["char_id"]          # replacements change warriors mid-match
+                else:
+                    warrior = room.get("o", {}).get("chars", {}).get(str(self.addr), st.get("char_id"))
                 if not L.valid_pickup(ev_clean, warrior):
                     continue
                 evs.append(ev_clean)
@@ -2324,8 +2339,15 @@ class GameHub:
                         rt.setdefault("vkind", {})[str(rt["seat"])] = int(ev_c["v2"])
                 if clean_ms is not None:
                     prev_w = rt.get("mon_last_wave")
-                    prev_fl = (rt.get("mon_sync") or {}).get("flags")
+                    prev_ms = rt.get("mon_sync") or {}
+                    prev_fl = prev_ms.get("flags")
                     if prev_w != clean_ms["wave"] or prev_fl != clean_ms["flags"]:
+                        rt["mon_force"] = True
+                    # Captures, conversions, replacements and eliminations should not wait a second.
+                    key = lambda ms: None if not ms.get("mission") else (
+                        ms["mission"]["phase"], ms["mission"]["target"], ms["mission"]["used"],
+                        tuple(ms["mission"]["roster"]), tuple((q["c"], q["o"]) for q in ms["mission"]["converted"]))
+                    if key(prev_ms) != key(clean_ms):
                         rt["mon_force"] = True
                     rt["mon_last_wave"] = clean_ms["wave"]
                     rt["mon_sync"] = clean_ms
@@ -2475,8 +2497,10 @@ class GameHub:
                 st["lastseq"] = p["seq"]
                 seen = rt["seen"].setdefault(seat, {})
                 fresh = []
+                coop = room.get("o", {}).get("mode") == L.MODE_COOP
+                played = p["state"].get("char_id") if coop else room.get("o", {}).get("chars", {}).get(str(src), p["state"].get("char_id"))
                 for e in p["events"]:
-                    if not L.valid_pickup(e, room.get("o", {}).get("chars", {}).get(str(src), p["state"].get("char_id"))):
+                    if not L.valid_pickup(e, played):
                         continue
                     ekey = (e["k"], e["seq"])
                     ts = seen.get(ekey)
@@ -2518,8 +2542,10 @@ class GameHub:
                 live["spec_t0"] = srt["spec_t0"]
                 seen = srt["seen"].setdefault(seat, {})
                 fresh = []
+                played = (p["state"].get("char_id") if live.get("mode") == L.MODE_COOP
+                          else live.get("chars", {}).get(str(src), p["state"].get("char_id")))
                 for e in p["events"]:
-                    if not L.valid_pickup(e, live.get("chars", {}).get(str(src), p["state"].get("char_id"))):
+                    if not L.valid_pickup(e, played):
                         continue
                     ekey = (e["k"], e["seq"])
                     ts = seen.get(ekey)
@@ -2618,6 +2644,8 @@ class GameHub:
                 msg["mode"] = int(room["o"].get("mode", L.MODE_PVP))
                 msg["sector"] = int(room["biome"])
                 msg["chars"] = {str(k): int(v) for k, v in (room["o"].get("chars") or {}).items()}
+                if type(room["o"].get("layout")) is int:
+                    msg["layout"] = int(room["o"]["layout"])
             if room.get("results"):
                 msg["results"] = room["results"]
         return msg
@@ -2795,8 +2823,12 @@ class GameHub:
                 if clean_res is None:
                     self.stats["gc_bad_live"] += 1
                     return
+            layout = o.get("layout")
+            if layout is not None and (type(layout) is not int or not 0 <= layout < 64):
+                self.stats["gc_bad_live"] += 1
+                return
             now_m = self.mono()
-            extra = dict(seed=seed, mode=mode, sector=sector, biome=sector, chars=chars,
+            extra = dict(seed=seed, mode=mode, sector=sector, biome=sector, chars=chars, layout=layout,
                          spec_t0=now_m - el_f - 0.05, results=clean_res)
         now_m = self.mono()
         emit_res = None

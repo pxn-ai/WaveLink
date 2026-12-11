@@ -84,6 +84,11 @@ Tarantula by lolo_ivens. WaveLink separated the foreleg cannons and hind legs.
 The blue Manta uses a separate wing deformation from William's mount.
 https://sketchfab.com/3d-models/tarantula-91d1b09f0728451bab846e9dc066a8e4
 
+Scyphozoa by lolo_ivens. The mesh, materials and skeleton are unchanged; WaveLink
+scales it to four-unit tentacles and drives the supplied bones at runtime (hover,
+tentacle waves and the capture IK).
+https://sketchfab.com/3d-models/scyphozoa-368307dc1add438990516f0747096c8b
+
 Overboard by jackzerobear159. The game normalizes the deck to riding scale.
 The Overbike and Overwing are WaveLink meshes based on the supplied stills.
 https://sketchfab.com/3d-models/overboard-ebe7ed6951844ebeaefcc27a4b9abba5
@@ -98,3 +103,7 @@ https://sketchfab.com/licenses
 
 WaveLink created the bundled Hornet and the playable Carthage sector,
 including its arena, labyrinth, access galleries, core and interface balcony.
+
+tower-sites.json holds the surveyed co-op tower sites and arrival layouts for
+each sector. It is generated from the collision data above; rebuild it from the
+app root with: node tools/build_lyoko_tower_sites.cjs

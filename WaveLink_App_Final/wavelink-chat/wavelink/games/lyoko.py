@@ -7,7 +7,10 @@ angles, 5 Lyoko Warriors, PvP elimination, and Co-op X.A.N.A. wave sync.
 
 from __future__ import annotations
 
+import json
+import random
 import struct
+from pathlib import Path
 
 KIND_STATE = 0x20
 KIND_MON_SYNC = 0x21
@@ -52,6 +55,9 @@ EV_NAMES = {
     10: "mon_cast",    # host starts a telegraph, a/b/c = aim point, tgt = monster ID, v1 = attack, v2 = target seat
     11: "xana_fire",   # host-fired attack from a possessed warrior
     9: "player_hurt",  # by = mon_id, tgt = victim seat, v1 = dmg
+    12: "swap",        # co-op replacement request: by = seat, tgt = char_id (255 = spectate), v1 = nonce
+    13: "virt",        # (re)virtualization: by = seat, tgt = char_id, a/b/c = landing point, v1 = kind
+    14: "edevirt",     # host-resolved defeat of an entity: by = killer, tgt = char_id, a/b/c = xyz, v1 = outcome
 }
 EV_CODES = {name: code for code, name in EV_NAMES.items()}
 
@@ -97,6 +103,50 @@ def _u8(v: int) -> int:
 
 def _u16(v: int) -> int:
     return max(0, min(65535, int(v)))
+
+
+# Surveyed co-op tower layouts (tools/build_lyoko_tower_sites.cjs). The host picks one per match
+# and every station loads the same file, so only the layout index travels with the start message.
+TOWER_SITES = Path(__file__).resolve().parent.parent / "web" / "static" / "models" / "lyoko" / "tower-sites.json"
+_layout_cache: dict | None = None
+
+
+def tower_layouts() -> dict[int, list[tuple[int, int]]]:
+    """Ordered (corrupted, clean) site pairs per sector; empty when the survey file is missing."""
+    global _layout_cache
+    if _layout_cache is None:
+        try:
+            data = json.loads(TOWER_SITES.read_text())
+            _layout_cache = {i: [tuple(int(v) for v in lay["t"][:2]) for lay in sec.get("layouts") or ()]
+                             for i, sec in enumerate(data.get("sectors") or ())}
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+            _layout_cache = {}
+    return _layout_cache
+
+
+def choose_layout(sector: int, seed: int, previous: tuple[int, int] | None = None) -> int | None:
+    """Seeded layout choice that avoids the previous match's tower pair (either way round)."""
+    pairs = tower_layouts().get(sector) or []
+    if not pairs:
+        return None
+    rng = random.Random((int(seed) * 2654435761 + 0x5EED + sector) & 0xFFFFFFFF)
+    fresh = [i for i, p in enumerate(pairs) if previous is None or set(p) != set(previous)]
+    other = [i for i, p in enumerate(pairs) if tuple(p) != tuple(previous or ())]
+    return rng.choice(fresh or other or list(range(len(pairs))))
+
+
+def unique_coop_chars(players: list[int], chars: dict[str, int]) -> dict[str, int]:
+    """Co-op uses each warrior at most once: later duplicates take the first free warrior,
+    keeping Aelita for last so the AI ally can fill her role."""
+    out, taken = {}, set()
+    for addr in players:
+        c = chars.get(str(addr))
+        if c is None or c in taken or c not in range(len(CHARS)):
+            free = [x for x in (0, 2, 3, 4, 1) if x not in taken]
+            c = free[0] if free else 0
+        out[str(addr)] = c
+        taken.add(c)
+    return out
 
 
 def resolve_sector(opt_sector: int, seed: int) -> int:
@@ -246,32 +296,103 @@ def unpack_state(data: bytes):
     }
 
 
-# Optional host mission snapshot, appended after the ordinary monster records.
-# Phase, target seat, phase age in tenths, captor and captive positions, captive HP and flags.
-MISSION = struct.Struct(">BBBBH9hHBHB")
+# Optional host mission snapshot, appended after the ordinary monster records (version 2, 36 bytes):
+#   phase (B), target char_id (B, 255 = none), n_converted (B), diverted (B), phase age in tenths (H),
+#   Scyphozoa, captive and AI-ally positions (9h, centimetres), captive HP (H), captive flags (B),
+#   ally HP (H), ally flags (B), registry (B: one bit per character used this match, 0x80 = AI ally),
+#   roster (4B: status | respawns_left << 3 | char_id << 5 per seat, 0xFF = no seat),
+#   corrupted-Aelita code progress in tenths of a second (B, 0..30).
+# Each corrupted warrior follows as 8 bytes: char_id | owner_seat << 3 (7 = abandoned), x, y, z (h), HP (B).
+MISSION = struct.Struct(">BBBBH9hHBHBB4BB")
+assert MISSION.size == 36
+# Version 1 (30 bytes, seat-addressed, no registry or roster) is still decoded.
+MISSION_V1 = struct.Struct(">BBBBH9hHBHB")
 CONVERTED = struct.Struct(">BhhhB")
 MISSION_AXES = ("sx", "sy", "sz", "x", "y", "z", "ax", "ay", "az")
+MISSION_PHASES = range(6)  # waiting, stalking, grabbing, possessed, reaching, returning
+NO_CHAR = 7
+ROSTER_NONE = 0xFF
+
+
+def _roster_byte(b) -> bool:
+    return 0 <= b <= 255 and (b & 7) <= 4 and (b >> 5) in (0, 1, 2, 3, 4, NO_CHAR)
 
 
 def clean_mission(raw):
+    """Validate and normalise a co-op mission snapshot (current or legacy field names)."""
     if not isinstance(raw, dict):
         return None
     try:
-        phase, seat = int(raw["phase"]), int(raw["seat"])
-        converted = raw["converted"]
-        if phase not in (0, 1, 2, 3, 5) or seat not in (0, 1, 2, 3, 4, 255) or not isinstance(converted, list) or len(converted)>4:
+        phase = int(raw["phase"])
+        target = int(raw["target"] if raw.get("target") is not None else raw["seat"])
+        converted = raw.get("converted", [])
+        if (phase not in MISSION_PHASES or target not in (*range(len(CHARS)), 255)
+                or not isinstance(converted, list) or len(converted) > len(CHARS) - 1):
             return None
         allies = []
         for q in converted:
-            owner = int(q["seat"])
-            if owner not in range(4) or any(w["seat"]==owner for w in allies):
+            char = int(q["c"] if q.get("c") is not None else q["seat"])
+            owner = int(q["o"] if q.get("o") is not None else q.get("seat", NO_CHAR))
+            if char not in range(len(CHARS)) or owner not in (0, 1, 2, 3, NO_CHAR) or any(a["c"] == char for a in allies):
                 return None
-            allies.append(dict(seat=owner,hp=_u8(q["hp"]), **{k:_i16(q[k])/100 for k in ("x","y","z")}))
-        return dict(phase=phase, seat=seat, converted=allies, diverted=int(bool(raw["diverted"])),
-                    ahp=min(300,_u16(raw["ahp"])), aflags=_u8(raw["aflags"]), age=_u16(raw["age"]),
-                    hp=min(300,_u16(raw["hp"])), flags=_u8(raw["flags"]), **{k: _i16(raw[k])/100 for k in MISSION_AXES})
-    except (ValueError, OverflowError, TypeError, KeyError):
+            allies.append(dict(c=char, o=owner, hp=_u8(q["hp"]), **{k: _i16(q[k]) / 100 for k in ("x", "y", "z")}))
+        roster = raw.get("roster") or []
+        if not isinstance(roster, (list, tuple)) or len(roster) > 4:
+            return None
+        roster = [int(b) for b in roster]
+        if not all(_roster_byte(b) for b in roster):
+            return None
+        used = int(raw.get("used", 0))
+        code = int(raw.get("code", 0))
+        if not 0 <= used <= 255 or not 0 <= code <= 255:
+            return None
+        return dict(phase=phase, target=target, converted=allies, diverted=int(bool(raw.get("diverted", 0))),
+                    ahp=min(300, _u16(raw["ahp"])), aflags=_u8(raw["aflags"]), age=_u16(raw["age"]),
+                    hp=min(300, _u16(raw["hp"])), flags=_u8(raw["flags"]), used=used & 0x9F,
+                    roster=roster, code=min(30, code), **{k: _i16(raw[k]) / 100 for k in MISSION_AXES})
+    except (ValueError, OverflowError, TypeError, KeyError, AttributeError):
         return None
+
+
+def pack_mission(objective) -> bytes:
+    roster = list(objective["roster"]) + [ROSTER_NONE] * (4 - len(objective["roster"]))
+    parts = [MISSION.pack(objective["phase"], objective["target"], len(objective["converted"]), objective["diverted"],
+                          objective["age"], *(_i16(objective[k]) for k in MISSION_AXES), objective["hp"],
+                          objective["flags"], objective["ahp"], objective["aflags"], objective["used"],
+                          *roster, objective["code"])]
+    for q in objective["converted"]:
+        parts.append(CONVERTED.pack(q["c"] | q["o"] << 3, _i16(q["x"]), _i16(q["y"]), _i16(q["z"]), q["hp"]))
+    return b"".join(parts)
+
+
+def unpack_mission(data: bytes, off: int):
+    """Decode the snapshot at ``off`` (version by length); ``None`` if malformed."""
+    rest = len(data) - off
+    if rest < 3:
+        return None
+    n = data[off + 2]
+    if n > len(CHARS) - 1:
+        return None
+    if rest == MISSION.size + n * CONVERTED.size:
+        (phase, target, n, diverted, age, *vals) = MISSION.unpack_from(data, off)
+        coords, (hp, bits, ahp, aflags, used, *roster), code = vals[:9], vals[9:-1], vals[-1]
+        roster = list(roster)
+        while roster and roster[-1] == ROSTER_NONE:
+            roster.pop()
+        converted = [dict(c=b & 7, o=(b >> 3) & 7, x=x / 100, y=y / 100, z=z / 100, hp=h)
+                     for b, x, y, z, h in CONVERTED.iter_unpack(data[off + MISSION.size:])]
+        raw = dict(phase=phase, target=target, converted=converted, diverted=diverted, age=age, hp=hp, flags=bits,
+                   ahp=ahp, aflags=aflags, used=used, roster=roster, code=code)
+    elif rest == MISSION_V1.size + n * CONVERTED.size:
+        phase, seat, n, diverted, age, *coords, hp, bits, ahp, aflags = MISSION_V1.unpack_from(data, off)
+        converted = [dict(seat=i, x=x / 100, y=y / 100, z=z / 100, hp=h)
+                     for i, x, y, z, h in CONVERTED.iter_unpack(data[off + MISSION_V1.size:])]
+        raw = dict(phase=phase, seat=seat, converted=converted, diverted=diverted, age=age, hp=hp, flags=bits,
+                   ahp=ahp, aflags=aflags)
+    else:
+        return None
+    raw.update(zip(MISSION_AXES, (v / 100 for v in coords)))
+    return clean_mission(raw)
 
 
 def pack_mon_sync(
@@ -307,11 +428,7 @@ def pack_mon_sync(
         ))
     objective = clean_mission(mission)
     if objective is not None:
-        parts.append(MISSION.pack(objective["phase"], objective["seat"], len(objective["converted"]), objective["diverted"], objective["age"],
-                                  *(_i16(objective[k]) for k in MISSION_AXES), objective["hp"], objective["flags"],
-                                  objective["ahp"], objective["aflags"]))
-        for q in objective["converted"]:
-            parts.append(CONVERTED.pack(q["seat"], _i16(q["x"]), _i16(q["y"]), _i16(q["z"]), q["hp"]))
+        parts.append(pack_mission(objective))
     return b"".join(parts)
 
 
@@ -339,16 +456,7 @@ def unpack_mon_sync(data: bytes):
             })
     extra = {}
     if len(data) > end:
-        if len(data) < end + MISSION.size:
-            return None
-        phase, seat, n, diverted, age, *coords, hp, bits, ahp, aflags = MISSION.unpack_from(data, end)
-        if n > 4 or len(data) != end + MISSION.size + n*CONVERTED.size:
-            return None
-        converted = [dict(seat=i,x=x/100,y=y/100,z=z/100,hp=h) for i,x,y,z,h in
-                     CONVERTED.iter_unpack(data[end+MISSION.size:])]
-        objective = clean_mission(dict(phase=phase, seat=seat, converted=converted, diverted=diverted, age=age, hp=hp, flags=bits,
-                                       ahp=ahp, aflags=aflags,
-                                       **dict(zip(MISSION_AXES, (v/100 for v in coords)))))
+        objective = unpack_mission(data, end)
         if objective is None:
             return None
         extra["mission"] = objective
@@ -398,4 +506,17 @@ def smoke_verify() -> dict:
     ])
     um = unpack_mon_sync(mon_pkt)
     assert um is not None and len(um["mons"]) == 2 and um["mons"][1]["type"] == 3
-    return {"head_bytes": len(base), "ev_bytes": len(pkt), "mon_bytes": len(mon_pkt)}
+    # Mission snapshot v2: Aelita targeted, one abandoned corrupted warrior, a 2-seat roster.
+    mission = dict.fromkeys(MISSION_AXES, 1.5)
+    mission.update(phase=4, target=1, age=7, hp=100, flags=4, ahp=0, aflags=0, diverted=0, used=0x07, code=0,
+                   roster=[0 | 3 << 3 | 0 << 5, 1 | 2 << 3 | 2 << 5],
+                   converted=[{"c": 2, "o": NO_CHAR, "x": 3.0, "y": 0.5, "z": -2.0, "hp": 64}])
+    mission_pkt = pack_mon_sync(r3, 2, 60, 1, 150, 22000, [], mission)
+    um = unpack_mon_sync(mission_pkt)
+    assert um is not None and um["mission"] == clean_mission(mission)
+    assert len(mission_pkt) == MON_HEAD.size + MISSION.size + CONVERTED.size
+    # Version 1 packets (seat-addressed) still decode.
+    v1 = MON_HEAD.pack(KIND_MON_SYNC, r3, 1, 100, 0, 0, 0, 0) + MISSION_V1.pack(3, 0, 0, 0, 10, *([0] * 9), 100, 4, 0, 0)
+    legacy = unpack_mon_sync(v1)
+    assert legacy is not None and legacy["mission"]["target"] == 0 and legacy["mission"]["phase"] == 3
+    return {"head_bytes": len(base), "ev_bytes": len(pkt), "mon_bytes": len(mon_pkt), "mission_bytes": len(mission_pkt)}
