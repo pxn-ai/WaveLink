@@ -119,6 +119,7 @@ function bodyHeading(actor) {
 }
 
 function visitActorBodies(actor,visit,heading=bodyHeading(actor)) {
+  if(actor.scyphozoa) {visit(0,2.0,0,1.14,2.9);return;}
   const monster=actor.type!=null;
   const sn=Math.sin(heading||0),cs=Math.cos(heading||0);
   const base=monster?monsterFeetY(actor)-actor.y:0;
@@ -161,10 +162,11 @@ function worldContacts(st,p,r,h,actor) {
       meshContacts(p,r,h,t.hull,t.hullCells);
     }
     if (st.carthageSolid) meshContacts(p,r,h,st.carthageSolid.coords,st.carthageSolid.cells);
-    if (st.towerSolid && Math.abs(p.x)<19+r && Math.abs(p.z)<15+r) {
-      p.y-=st.towerY;
+    for (const site of st.towers || []) {
+      if (!st.towerSolid || Math.abs(p.x-site.x)>19+r || Math.abs(p.z-site.z)>15+r) continue;
+      p.x-=site.x;p.y-=site.y;p.z-=site.z;
       meshContacts(p,r,h,st.towerSolid.coords,st.towerSolid.cells);
-      p.y+=st.towerY;
+      p.x+=site.x;p.y+=site.y;p.z+=site.z;
     }
     for (const pk of st.pickups || []) {
       if (pk.kind===3 || pk.cd>0 || (!actor.vehicleT && OWN_VEHICLE[actor.charId]===pk.kind)
@@ -175,11 +177,12 @@ function worldContacts(st,p,r,h,actor) {
     }
   }
   const collide=other=>{
-    if (other===actor || !other.alive || !!actor.inTower!==!!other.inTower
+    if (other===actor || !other.alive || !!actor.inTower!==!!other.inTower || (actor.inTower && actor.towerIndex!==other.towerIndex)
         || Math.abs(p.x-other.x)>5+r || Math.abs(p.z-other.z)>5+r) return;
     visitActorBodies(other,(x,y,z,pr,ph)=>bodyContact(p,r,h,other.x+x,other.y+y,other.z+z,pr,ph));
   };
   for (const other of st.warriors) collide(other);
+  if(st.allyAelita) collide(st.allyAelita);
   for (const other of st.monsters || []) collide(other);
 }
 

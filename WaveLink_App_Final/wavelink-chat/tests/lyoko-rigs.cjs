@@ -15,7 +15,7 @@ global.document = {createElement: () => ({getContext: () => ({
 })})};
 
 for (const file of ["vendor/three.min.js", "vendor/GLTFLoader.js", "lyoko-world.js", "lyoko-physics.js", "lyoko-vehicles.js",
-                    "lyoko-encounters.js", "lyoko.js"]) {
+                    "lyoko-encounters.js", "lyoko-mission.js", "lyoko.js"]) {
   vm.runInThisContext(fs.readFileSync(path.join(root, file), "utf8"), {filename: file});
 }
 const fetchBlob = global.fetch;
