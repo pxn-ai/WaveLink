@@ -455,7 +455,7 @@ class GameHub:
                 o={"mode": e["mode"], "sector": e["sector"], "chars": dict(e.get("chars") or {})},
                 t0=srt.get("spec_t0", e.get("spec_t0")),
                 results=e.get("results"),
-                last_lyoko=[dict(v) for v in srt.get("last", {}).values()],
+                last_lyoko=[dict(v, ev=[]) for v in srt.get("last", {}).values()],
                 vkind=dict(srt.get("vkind", {})),
                 mon_sync=dict(srt["mon_sync"]) if srt.get("mon_sync") else None,
             )
@@ -489,6 +489,8 @@ class GameHub:
             if room["g"] == "race":
                 d["finish"] = {str(k): v for k, v in rt.get("finish", {}).items()}
             if room["g"] == "lyoko":
+                if room["state"] == "playing":
+                    d["last_lyoko"] = [dict(v, ev=[]) for v in rt.get("last", {}).values()]
                 if rt.get("mon_sync"):
                     d["mon_sync"] = dict(rt["mon_sync"])
                 if rt.get("vkind"):

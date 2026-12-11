@@ -168,6 +168,7 @@ def pack_state(
             _u8(e.get("v1", 0)),
             _u8(e.get("v2", 0)),
         ))
+    # Preserve the legacy header. Excess life points follow the vehicle byte.
     if "vehicle_hp" in st or hp > 255:
         parts.append(bytes([max(0, min(150, int(st.get("vehicle_hp", 0))))]))
     if hp > 255:
@@ -258,7 +259,7 @@ def clean_mission(raw):
     try:
         phase, seat = int(raw["phase"]), int(raw["seat"])
         converted = raw["converted"]
-        if not 0 <= phase <= 5 or seat not in (0, 1, 2, 3, 4, 255) or not isinstance(converted, list) or len(converted)>4:
+        if phase not in (0, 1, 2, 3, 5) or seat not in (0, 1, 2, 3, 4, 255) or not isinstance(converted, list) or len(converted)>4:
             return None
         allies = []
         for q in converted:

@@ -252,9 +252,15 @@ def part2_rf_air():
         check("spectator receives mounted HP independently of rider HP",
               any(frame.get("state", {}).get("vehicle_hp") == 73 and frame["state"]["hp"] == 95
                   for frame in carol_evs))
+        for station, group in ((bob, "rooms"), (carol, "live")):
+            snapshot = next(x for x in station.hub.snapshot()[group] if x["r"] == rid)
+            frames = snapshot["last_lyoko"]
+            check("reopening receives current warriors without replaying old actions",
+                  any(f["s"] == 0 and f["state"].get("vehicle_hp") == 73 for f in frames)
+                  and all(f["ev"] == [] for f in frames))
 
         # Host finishes match -> over & rematch
-        fin = {"winner": "Alice", "reason": "Target score reached", "wave": 1,
+        fin = {"winner": "Alice", "reason": "Last warrior standing", "wave": 1,
                "res": [{"s": 0, "a": 1, "name": "Alice", "char_id": 0, "score": 100, "kills": 4, "deaths": 0},
                        {"s": 1, "a": 2, "name": "Bob", "char_id": 3, "score": 40, "kills": 1, "deaths": 2}]}
         alice.hub.lyoko_post(rid, {"x": 3.5, "y": 0, "z": -4.2}, finish=fin)

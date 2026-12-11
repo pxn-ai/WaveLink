@@ -222,13 +222,10 @@ async function openLyokoWorld(st, room) {
       w.pitch=room.mine.pitch ?? w.pitch;
     } else if (!w.remote) Object.assign(w,st.spawnPads[i%st.spawnPads.length]);
   });
-  if (st.isHost && room.mon_sync?.mission) {
-    st.wave=room.mon_sync.wave; st.elapsed=Math.max(st.elapsed,room.mon_sync.t/1000);
-    applyMissionSnapshot(st,room.mon_sync.mission);
-  }
+  if (st.isHost && room.mon_sync) st.elapsed=Math.max(st.elapsed,room.mon_sync.t/1000);
   spawnMonstersForWave(st,st.wave);
   st.worldReady=true;
-  if (st.pendingMonSync || room.mon_sync) LYOKO.applyMonSync(st.pendingMonSync || room.mon_sync);
+  if (st.pendingMonSync || room.mon_sync) LYOKO.applyMonSync(st.pendingMonSync || room.mon_sync,true);
   st.pendingMonSync=null;
 }
 
@@ -463,6 +460,7 @@ function performPrimary(st,w,yaw,pitch) {
   const projectile=spawnProjectile(st,w.seat,ch,w.x+dx*.85+Math.cos(yaw)*offset,w.y+1.22+dy*.5,w.z+dz*.85-Math.sin(yaw)*offset,dx*speed,dy*speed,dz*speed,def.dmg,life,[.42,.75,.5,.95,.72][ch]);
   projectile.space=combatSpace(w);
   if(ch===2) projectile.hand=hand;
+  return projectile;
 }
 
 function telekinesisTarget(st,w) {

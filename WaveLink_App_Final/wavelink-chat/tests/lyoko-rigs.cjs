@@ -91,6 +91,16 @@ async function main() {
     const bounds = new THREE.Box3().setFromObject(model.root, true);
     assert(m.parts.charge.visible && bounds.min.toArray().every(Number.isFinite), def.name);
   }
-  console.log("PASS five warrior GLBs, four fitted mounts, eight enemy GLBs and articulated attack poses");
+  Object.assign(st,{webgl:true,isHost:true,exterior:new THREE.Group(),warriors:[{seat:0,charId:1,x:3,y:0,z:1}],
+    mission:newLyokoMission()});
+  await makeMissionActors(st);
+  const art=st.scyArt;
+  assert(art.bones.length>8 && !art.root.visible,"Scyphozoa has articulated tentacles");
+  Object.assign(st.mission,{phase:LY_PHASE.grabbing,seat:0,sx:3,sy:1,sz:1});
+  animateScyphozoa(st,1/60);
+  assert(art.root.visible && art.bones.some(({b,rest})=>Math.abs(b.rotation.z-rest)>.03));
+  Object.assign(st.mission,{phase:LY_PHASE.returning,age:3.1});
+  animateScyphozoa(st,1/60);assert(!art.root.visible);
+  console.log("PASS five warrior GLBs, four fitted mounts, eight patrol monsters and the Scyphozoa grab rig");
 }
 main().catch(error => {console.error(error); process.exitCode=1;});
