@@ -109,9 +109,12 @@ async function openLyokoWorld(st, room) {
     const coords=new Int16Array(await response.arrayBuffer());
     return {coords,cells:terrainCells(coords)};
   });
-  const tasks = [terrainPromise,loadSolid("tower"),slug ? null : loadSolid("carthage")];
+  // Surveyed co-op tower layouts (tools/build_lyoko_tower_sites.cjs). Missing data keeps the legacy layout.
+  const sitesPromise = st.mode===1 && !st.legacyLayout
+    ? fetch(LY_ASSET_DIR+"tower-sites.json").then(r=>r.ok?r.json():null).catch(()=>null) : Promise.resolve(null);
+  const tasks = [terrainPromise,loadSolid("tower"),slug ? null : loadSolid("carthage"),sitesPromise];
   if (is3D) tasks.push(slug ? loadWorldObject(slug+"-map") : null, loadWorldObject("tower-outside"), loadWorldObject("tower-inside"));
-  const [terrain, towerSolid, carthageSolid, map, tower, chamber] = await Promise.all(tasks);
+  const [terrain, towerSolid, carthageSolid, siteData, map, tower, chamber] = await Promise.all(tasks);
   if (LYOKO.state !== st) {
     for (const obj of [map,tower,chamber]) disposeLyokoObject(obj);
     return;
@@ -149,16 +152,27 @@ async function openLyokoWorld(st, room) {
   st.towerY=groundHeightAt(st,0,Infinity,0,0) ?? 0;
   st.towers=[{x:0,y:st.towerY,z:0}];
   if (st.mode===1) {
-    // Surveyed tower sites have a walkable approach on the +Z side.
-    const [x,z]=[[7,-65],[4,34],[-125,-23],[-59,-95],[-51,0]][st.sector];
-    st.towers.push({x,y:groundHeightAt(st,x,Infinity,z,0),z});
+    const layout=chooseTowerLayout(st,siteData);
+    if (layout) {
+      // Corrupted tower, uncorrupted tower and the team's arrival area from the survey.
+      st.layout=layout;
+      st.towers=layout.towers;
+      st.towerY=st.towers[0].y;
+      st.spawnPads=layout.pads.map(([x,y,z])=>({x,y:y+0.05,z,yaw:Math.atan2(st.towers[0].x-x,st.towers[0].z-z)+Math.PI,pitch:0.08}));
+      st.pickups=layout.items.map(([x,y,z],id)=>({x,y,z,kind:id,id,cd:0}));
+    } else {
+      // Legacy layout: the red tower at the sector origin, a surveyed site for the clean tower.
+      const [x,z]=[[7,-65],[4,34],[-125,-23],[-59,-95],[-51,0]][st.sector];
+      st.towers.push({x,y:groundHeightAt(st,x,Infinity,z,0),z});
+    }
+    st.carthageNav=null;
     st.mission=newLyokoMission();
     makeMissionActors(st);
   }
   if (is3D) {
     buildWayTower(st,st.exterior,mulberry32(st.seed));
     const tw=st.towerMesh;
-    tw.grp.position.y=st.towerY;
+    tw.grp.position.set(st.towers[0].x,st.towers[0].y,st.towers[0].z);
     tw.facade.visible=false;
     tw.beamMesh.visible=false;
     tower.scale.setScalar(.025);
@@ -223,10 +237,31 @@ async function openLyokoWorld(st, room) {
     } else if (!w.remote) Object.assign(w,st.spawnPads[i%st.spawnPads.length]);
   });
   if (st.isHost && room.mon_sync) st.elapsed=Math.max(st.elapsed,room.mon_sync.t/1000);
-  spawnMonstersForWave(st,st.wave);
+  if (st.mode===1 && !room.mon_sync) spawnMonstersForWave(st,st.wave);
   st.worldReady=true;
+  // The Carthage AI navigator (~0.3 s to build) is prepared while the team virtualizes,
+  // rather than the first time an AI warrior needs a route.
+  if (st.isHost && st.mode===1 && st.sector===4 && typeof carthageNav==="function") {
+    setTimeout(()=>{ if (LYOKO.state===st && !st.carthageNav) carthageNav(st); },60);
+  }
   if (st.pendingMonSync || room.mon_sync) LYOKO.applyMonSync(st.pendingMonSync || room.mon_sync,true);
   st.pendingMonSync=null;
+  // Each warrior visibly virtualizes on its pad at the start of a match (not on a resume).
+  if (!st.resumed && typeof startVirtualization==="function") {
+    const team=st.mode===1 ? missionEntities(st) : st.warriors;
+    team.forEach((w,i)=>{ if (w.alive) startVirtualization(st,w,0,.08*i); });
+  }
+}
+
+// Pick the host-selected layout for this sector (room option "layout").
+function chooseTowerLayout(st, data) {
+  const sector=data?.sectors?.[st.sector];
+  if (!sector?.layouts?.length || st.legacyLayout) return null;
+  const index=Number.isInteger(st.layoutIndex) ? st.layoutIndex : Math.abs(st.seed|0);
+  const layout=sector.layouts[index % sector.layouts.length];
+  const site=([x,y,z])=>({x,y,z});
+  return {index:index % sector.layouts.length, towers:[site(sector.sites[layout.t[0]]),site(sector.sites[layout.t[1]])],
+    pads:layout.pads, items:layout.items, sep:layout.sep, spawn:layout.spawn, diameter:sector.diameter};
 }
 
 function buildDigitalSea(st) {
@@ -345,12 +380,12 @@ function towerInteraction(st,w) {
 }
 
 function canUseTowerTerminal(st, warrior) {
-  return st.mode===1 && warrior?.charId===1 && warrior.alive && warrior.inTower &&
-    !warrior.towerIndex && st.mission?.phase>0 && !missionControlsWarrior(st,warrior);
+  return st.mode===1 && warrior?.charId===1 && warrior.alive && warrior.inTower && !warrior.corrupt &&
+    !warrior.towerIndex && st.mission?.phase>0 && !missionControlsWarrior(st,warrior) && !(warrior.virtT>0);
 }
 
 function handleTowerInteraction(st,w) {
-  const action=missionControlsWarrior(st,w) ? "" : towerInteraction(st,w);
+  const action=missionControlsWarrior(st,w) || w?.virtT>0 || w?.gone ? "" : towerInteraction(st,w);
   const held=LYOKO.keys.has("f") || st.touchBtns.code;
   if (w && held && !st.interactionHeld && action && action!=="terminal") {
     if (action==="enter" || action==="exit") {

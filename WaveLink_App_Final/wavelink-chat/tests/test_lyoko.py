@@ -144,6 +144,41 @@ def part1_codecs():
             assert decoded["state"]["hp"] == hp and decoded["ping"] == ping
     pkt_bad = b"\x20" + b"\x00" * 32 + bytes([L.MAX_EVENTS + 1])
     check("unpack_state rejects invalid event count", L.unpack_state(pkt_bad) is None)
+    check("mission snapshot v2 (36 bytes + 8 per corrupted warrior) round-trips; v1 still decodes",
+          res["mission_bytes"] == 14 + 36 + 8, res)
+    for kind, fields in (("swap", {"by": 2, "tgt": 255, "v1": 9}), ("virt", {"by": 1, "tgt": 3, "v1": 1}),
+                         ("edevirt", {"by": 254, "tgt": 2, "v1": 3})):
+        ev = dict(seq=7, k=kind, a=-41.5, b=6.05, c=109.0, v2=0, **fields)
+        got = L.unpack_state(L.pack_state(b"abc", 1, 3, 77, {}, [ev]))["events"][0]
+        check(f"co-op lifecycle event '{kind}' survives the radio codec",
+              all(got[k] == v for k, v in ev.items() if k not in ("a", "b", "c"))
+              and all(abs(got[k] - ev[k]) < .01 for k in ("a", "b", "c")))
+    full = dict.fromkeys(L.MISSION_AXES, -12.5)
+    full.update(phase=3, target=1, age=300, hp=300, flags=7, ahp=0, aflags=0, diverted=1, used=0x1F, code=30,
+                roster=[b for b in (0 | 3 << 3 | 0 << 5, 2 | 0 << 3 | 2 << 5, 3 | 0 << 3 | 7 << 5, 4 | 0 << 3 | 7 << 5)],
+                converted=[{"c": c, "o": o, "x": 1.0 * c, "y": 0.0, "z": -1.0, "hp": 100} for c, o in ((0, 0), (2, 7), (3, 1), (4, 7))])
+    pkt = L.pack_mon_sync(b"abc", 15, 0, 3, 999, 123456, [{"id": i + 1, "type": i % 8, "x": 0, "y": 0, "z": 0, "hp": 9}
+                                                           for i in range(L.MAX_MONS)], full)
+    check("largest co-op sync (10 monsters, 4 corrupted warriors, full roster) fits one 1024-byte frame and round-trips",
+          len(pkt) == 14 + 90 + 36 + 32 and len(pkt) < 1024 and L.unpack_mon_sync(pkt)["mission"] == L.clean_mission(full),
+          len(pkt))
+    bad = dict(full, roster=[0xE7])                       # status 7 is not a roster state
+    check("mission cleaner rejects malformed roster, duplicate corrupted warriors and unknown phases",
+          L.clean_mission(bad) is None
+          and L.clean_mission(dict(full, converted=full["converted"][:1] * 2)) is None
+          and L.clean_mission(dict(full, phase=9)) is None)
+    check("co-op warriors are unique; Aelita is kept for the AI ally when possible",
+          L.unique_coop_chars([10, 11, 12], {"10": 0, "11": 0, "12": 0}) == {"10": 0, "11": 2, "12": 3})
+    layouts = L.tower_layouts()
+    check("every sector has surveyed co-op tower layouts", all(len(layouts.get(s, [])) >= 2 for s in range(5)),
+          {k: len(v) for k, v in layouts.items()})
+    prev, repeats = None, 0
+    for seed in range(200):
+        i = L.choose_layout(1, seed, prev)
+        repeats += prev is not None and set(layouts[1][i]) == set(prev)
+        prev = layouts[1][i]
+    check("seeded layout choice never repeats the previous tower pair where alternatives exist",
+          repeats == 0 and L.choose_layout(1, 42) == L.choose_layout(1, 42))
 
 
 # ============================================================================ 2. Simulated RF Air
@@ -282,9 +317,13 @@ def part2_rf_air():
               alice.hub.rooms[coop_rid]["state"] == "playing"
               and alice.hub.rooms[coop_rid]["biome"] == 4
               and len(alice.hub.rooms[coop_rid]["players"]) == 1)
+        check("Co-op start carries a surveyed tower layout for the resolved sector",
+              type(alice.hub.rooms[coop_rid]["o"].get("layout")) is int
+              and 0 <= alice.hub.rooms[coop_rid]["o"]["layout"] < len(L.tower_layouts()[4]))
         mission = dict.fromkeys(L.MISSION_AXES, 2.25)
-        mission.update(phase=3, seat=4, converted=[dict(seat=0,x=1.,y=2.,z=3.,hp=70)], diverted=0, age=55,
-                       hp=273, flags=4, ahp=273, aflags=4)
+        mission.update(phase=3, target=1, converted=[dict(c=0, o=7, x=1., y=2., z=3., hp=70)], diverted=0, age=55,
+                       hp=273, flags=4, ahp=273, aflags=4, used=0x83, roster=[1 | 2 << 3 | 2 << 5], code=12)
+        mission = L.clean_mission(mission)
         alice.hub.lyoko_post(
             coop_rid,
             {"t": 500, "x": 0.0, "y": 0.0, "z": 8.0, "yaw": 0.0, "pitch": 0.0, "hp": 100, "char_id": 1},
@@ -340,8 +379,10 @@ async def _browser_checks(base_a, base_b, base_c, alice, bob, carol):
               if resp.status >= 400 else None)
 
     async with async_playwright() as p:
+        # LYOKO_CHROME selects a system Chrome/Chromium when Playwright's own browser is not installed.
         browser = await p.chromium.launch(
             headless=True,
+            executable_path=os.environ.get("LYOKO_CHROME") or None,
             args=["--use-gl=angle", "--use-angle=swiftshader", "--enable-webgl", "--ignore-gpu-blocklist"],
         )
         try:
@@ -421,18 +462,25 @@ async def _browser_checks(base_a, base_b, base_c, alice, bob, carol):
                   and desk_hud["skySample"] and desk_hud["skySample"]["avgR"] >= 120 and desk_hud["skySample"]["avgG"] >= 70,
                   desk_hud)
 
+            # Co-op opens with the virtualization sequence: input is locked until the avatar has assembled.
+            virt0 = await da.evaluate("(() => { const w = LYOKO.state.warriors[0]; return {virtT: w.virtT, protectT: w.protectT, kind: w.transition?.kind}; })()")
+            await da.wait_for_function("() => !(LYOKO.state.warriors[0].virtT > 0) && LYOKO.state.warriors[0].transition?.done", timeout=30000)
+            check("Co-op start virtualizes the warrior with an input lock and spawn protection",
+                  virt0["kind"] == "virt" and (virt0["virtT"] or 0) > 0 and (virt0["protectT"] or 0) >= (virt0["virtT"] or 0), virt0)
             # Test Warrior movement + Angel Wings ability + Fire
             x0, z0 = await da.evaluate("[LYOKO.state.warriors[0].x, LYOKO.state.warriors[0].z]")
             await da.keyboard.down("w")
             await da.wait_for_function(
                 f"() => Math.hypot(LYOKO.state.warriors[0].x - ({x0}), LYOKO.state.warriors[0].z - ({z0})) > 0.25",
-                timeout=5000,
+                timeout=15000,
             )
             await da.wait_for_function("""() => {
               const model = LYOKO.state.warriors[0].model;
               return model.activeAction === model.actions.run;
             }""")
             await da.keyboard.up("w")
+            # Spawn protection disables attacks and abilities for its ~2 s (brief: no exploitation).
+            await da.wait_for_function("() => !(LYOKO.state.warriors[0].protectT > 0)", timeout=30000)
             await da.keyboard.press("e")
             await da.wait_for_function("() => LYOKO.state.warriors[0].model.wings.userData.open > 0.9")
             await da.wait_for_function(
@@ -639,10 +687,118 @@ def part3_playwright_browser():
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+# ============================================================================ 4. Co-op overhaul in the real renderer
+async def _coop_overhaul_checks(base):
+    """Drive one solo co-op match through capture, corruption and replacement in WebGL."""
+    from playwright.async_api import async_playwright
+    errors = []
+    async with async_playwright() as p:
+        browser = await p.chromium.launch(
+            headless=True, executable_path=os.environ.get("LYOKO_CHROME") or None,
+            args=["--use-gl=angle", "--use-angle=swiftshader", "--enable-webgl", "--ignore-gpu-blocklist"])
+        try:
+            ctx = await browser.new_context(viewport={"width": 1280, "height": 800}, has_touch=False, is_mobile=False)
+            pg = await ctx.new_page()
+            pg.on("pageerror", lambda e: errors.append(f"pageerror: {e}"))
+            pg.on("console", lambda m: errors.append(f"console.error: {m.text}") if m.type == "error" else None)
+            await pg.goto(base)
+            await pg.wait_for_function("() => typeof LYOKO !== 'undefined'", timeout=15000)
+            await pg.click("#gcBtn")
+            await pg.wait_for_selector(".poster.p-lyoko")
+            await pg.click(".poster.p-lyoko [data-lymode='1']")
+            await pg.click(".poster.p-lyoko [data-lychar='1']")
+            await pg.click(".poster.p-lyoko [data-lysec='0']")
+            await pg.click(".poster.p-lyoko .go")
+            await pg.wait_for_selector(".lobby.lyoko .primary")
+            await pg.click(".lobby.lyoko .primary")
+            await pg.wait_for_function("""() => { const st = LYOKO.state;
+              return st && st.worldReady && st.warriors[0].model?.source === "glb" && st.warriors[0].transition?.done; }""",
+                                       timeout=60000)
+            start = await pg.evaluate("""(() => { const st = LYOKO.state, w = st.warriors[0];
+              const room = GC?.rooms?.find?.(r => r.r === st.rid) || null;
+              return {layout: st.layout?.index, roomLayout: st.room?.o?.layout ?? null, towers: st.towers.map(t => [t.x, t.z]),
+                pips: document.querySelectorAll('#lyLives i.on').length, sub: document.querySelector('#lySub')?.textContent || '',
+                arrow: !document.querySelector('#lyArrow').hidden, ally: !!st.allyAelita, used: st.mission.roster.used,
+                scyLoaded: !!st.scyArt, tentacles: st.scyArt?.tentacles.length}; })()""")
+            check("co-op match uses the host's surveyed tower layout and shows lives, objective line and tower arrow",
+                  start["layout"] is not None and start["layout"] == start["roomLayout"] and start["pips"] == 3
+                  and "Aelita" in start["sub"] and start["arrow"] and not start["ally"] and start["used"] == 2
+                  and start["scyLoaded"] and start["tentacles"] == 8, start)
+            # Bring the Scyphozoa to its strike point behind the player and let the host logic run.
+            await pg.evaluate("""(() => { const st = LYOKO.state, w = st.warriors[0], m = st.mission, f = bodyHeading(w);
+              st.monsters.forEach(mo => { mo.hp = 0; mo.alive = false; });
+              Object.assign(m, {phase: LY_PHASE.stalking, age: 0, target: 1, sx: w.x - Math.sin(f) * SCY.strikeBack,
+                sy: w.y + SCY.strikeHeight, sz: w.z - Math.cos(f) * SCY.strikeBack, vx: 0, vy: 0, vz: 0}); })()""")
+            await pg.wait_for_function("() => LYOKO.state.mission.phase === LY_PHASE.grabbing && LYOKO.state.mission.age > 1.6",
+                                       timeout=90000, polling=100)
+            hold = await pg.evaluate("""(() => { const st = LYOKO.state, w = st.warriors[0], art = st.scyArt;
+              return {visible: art.root.visible, weights: art.tentacles.map(c => +c.weight.toFixed(2)),
+                lifted: +(w.y - (w.capture?.floor ?? w.y)).toFixed(2), pulses: art.pulses.filter(p => p.sprite.visible).length,
+                alert: document.querySelector('#lyAlert')?.textContent || '', banner: document.querySelector('#lyBanner')?.textContent || '',
+                finite: art.chains.every(c => c.bones.every(b => [b.quaternion.x, b.quaternion.y, b.quaternion.z, b.quaternion.w].every(Number.isFinite)))}; })()""")
+            hold.update(await pg.evaluate("""(() => { const st = LYOKO.state, gl = st.renderer.getContext();
+              st.renderer.render(st.scene, st.cam);
+              const px = new Uint8Array(4); let lit = 0;
+              for (let k = 0; k < 9; k++) { gl.readPixels(Math.floor(st.cv.width * (.1 + k * .1)), Math.floor(st.cv.height * .5), 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); lit += px[0] + px[1] + px[2] > 30; }
+              const progs = st.renderer.info.programs || [];
+              return {lit, programs: progs.length, glError: gl.getError()}; })()"""))
+            check("capture renders the IK hold: all eight tentacles engaged, victim lifted, transfer pulses, HUD warning",
+                  hold["visible"] and min(hold["weights"]) > .6 and hold["lifted"] > .3 and hold["pulses"] > 0
+                  and hold["finite"] and "held" in hold["banner"] and hold["lit"] >= 5 and hold["glError"] == 0, hold)
+            await pg.wait_for_function("() => LYOKO.state.warriors[0].corrupt === true", timeout=90000, polling=100)
+            await pg.wait_for_function("() => (LYOKO.state.warriors[0].model?.fx?.uniforms.uLyCorrupt.value || 0) > .6",
+                                       timeout=60000, polling=100)
+            corrupt = await pg.evaluate("""(() => { const st = LYOKO.state, w = st.warriors[0], rs = st.mission.roster.seats[0];
+              const cards = [...document.querySelectorAll('#lyChoice .ly-wcard')].map(c => c.className.replace('ly-wcard ', ''));
+              return {hp: w.hp, status: rs.status, choice: !document.querySelector('#lyChoice').hidden, cards,
+                phase: st.mission.phase, others: st.scene.children.length}; })()""")
+            check("corrupted Aelita gains +200 LP (300) and the player gets the warrior choice with Aelita marked",
+                  corrupt["hp"] == 300 and corrupt["status"] == 2 and corrupt["choice"]
+                  and len(corrupt["cards"]) == 5 and corrupt["cards"][1] == "xana"
+                  and all(c == "free" for i, c in enumerate(corrupt["cards"]) if i != 1), corrupt)
+            await pg.click("#lyChoice [data-pick='2']")
+            await pg.click("#lyChoice [data-choice='go']")
+            await pg.wait_for_function("""() => { const st = LYOKO.state, w = st.warriors[0];
+              return w.charId === 2 && w.transition?.kind === 'virt' && !w.transition.done && w.model; }""", timeout=60000, polling=100)
+            await pg.wait_for_function("() => (LYOKO.state.warriors[0].model?.fx?.uniforms.uLyReveal.value ?? 0) > .35",
+                                       timeout=30000, polling=50)
+            swap = await pg.evaluate("""(() => { const st = LYOKO.state, w = st.warriors[0], rs = st.mission.roster.seats[0];
+              const orphan = (st.orphans || []).find(o => o.charId === 1);
+              return {char: w.charId, status: rs.status, used: st.mission.roster.used, virtT: w.virtT, protectT: w.protectT,
+                orphan: !!orphan && orphan.corrupt && !orphan.gone, choice: !document.querySelector('#lyChoice').hidden,
+                avail: availableChars(st), aelitaHp: orphan?.hp,
+                sameModel: orphan && orphan.model && w.model && orphan.model.root === w.model.root}; })()""")
+            check("replacement Yumi virtualizes with protection; corrupted Aelita stays as an abandoned XANA entity; registry updated",
+                  swap["char"] == 2 and swap["status"] == 0 and swap["used"] & 0b111 == 0b110 and swap["orphan"]
+                  and swap["virtT"] > 0 and swap["protectT"] >= swap["virtT"] and not swap["choice"]
+                  and swap["avail"] == [0, 3, 4] and not swap["sameModel"], swap)
+            await pg.wait_for_function("() => LYOKO.state.warriors[0].transition?.done", timeout=60000, polling=100)
+            await pg.click("[data-act='leave']")
+            await ctx.close()
+        finally:
+            await browser.close()
+    check("zero browser page errors during the co-op overhaul flow", not errors, errors[:6])
+
+
+def part4_coop_overhaul_browser():
+    print("4. Co-op overhaul in the WebGL renderer: capture, corruption, replacement")
+    air, nodes, tmp = make_stations(1, ebn0=28, key="lyoko-coop-key", seed=31)
+    port = free_port()
+    srv = serve(nodes[0], "127.0.0.1", port)
+    try:
+        asyncio.run(_coop_overhaul_checks(f"http://127.0.0.1:{port}"))
+    finally:
+        srv.shutdown()
+        for nd in nodes:
+            nd.stop()
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def main():
     part1_codecs()
     part2_rf_air()
     part3_playwright_browser()
+    part4_coop_overhaul_browser()
     n = sum(RESULTS)
     print(f"Code Lyoko test suite: {'PASS' if all(RESULTS) else 'FAIL'} ({n}/{len(RESULTS)} checks)")
     return 0 if all(RESULTS) else 1

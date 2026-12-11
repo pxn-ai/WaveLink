@@ -119,7 +119,8 @@ function bodyHeading(actor) {
 }
 
 function visitActorBodies(actor,visit,heading=bodyHeading(actor)) {
-  if(actor.scyphozoa) {visit(0,2.0,0,1.14,2.9);return;}
+  // The Scyphozoa's origin is its body centre; its collision capsule wraps the head mass.
+  if(actor.scyphozoa) {visit(0,-1.25,0,1.15,2.5);return;}
   const monster=actor.type!=null;
   const sn=Math.sin(heading||0),cs=Math.cos(heading||0);
   const base=monster?monsterFeetY(actor)-actor.y:0;
@@ -177,12 +178,13 @@ function worldContacts(st,p,r,h,actor) {
     }
   }
   const collide=other=>{
-    if (other===actor || !other.alive || !!actor.inTower!==!!other.inTower || (actor.inTower && actor.towerIndex!==other.towerIndex)
+    if (!other || other===actor || !other.alive || other.gone || !!actor.inTower!==!!other.inTower || (actor.inTower && actor.towerIndex!==other.towerIndex)
         || Math.abs(p.x-other.x)>5+r || Math.abs(p.z-other.z)>5+r) return;
     visitActorBodies(other,(x,y,z,pr,ph)=>bodyContact(p,r,h,other.x+x,other.y+y,other.z+z,pr,ph));
   };
   for (const other of st.warriors) collide(other);
   if(st.allyAelita) collide(st.allyAelita);
+  for (const other of st.orphans || []) collide(other);
   for (const other of st.monsters || []) collide(other);
 }
 

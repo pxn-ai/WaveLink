@@ -14,8 +14,8 @@ global.document = {createElement: () => ({getContext: () => ({
   createRadialGradient: () => ({addColorStop() {}}), fillRect() {},
 })})};
 
-for (const file of ["vendor/three.min.js", "vendor/GLTFLoader.js", "lyoko-world.js", "lyoko-physics.js", "lyoko-vehicles.js",
-                    "lyoko-encounters.js", "lyoko-mission.js", "lyoko.js"]) {
+for (const file of ["vendor/three.min.js", "vendor/GLTFLoader.js", "lyoko-world.js", "lyoko-physics.js", "lyoko-nav.js", "lyoko-vehicles.js",
+                    "lyoko-encounters.js", "lyoko-director.js", "lyoko-mission.js", "lyoko-scyphozoa.js", "lyoko-avatar.js", "lyoko.js"]) {
   vm.runInThisContext(fs.readFileSync(path.join(root, file), "utf8"), {filename: file});
 }
 const fetchBlob = global.fetch;
@@ -91,16 +91,109 @@ async function main() {
     const bounds = new THREE.Box3().setFromObject(model.root, true);
     assert(m.parts.charge.visible && bounds.min.toArray().every(Number.isFinite), def.name);
   }
-  Object.assign(st,{webgl:true,isHost:true,exterior:new THREE.Group(),warriors:[{seat:0,charId:1,x:3,y:0,z:1}],
-    mission:newLyokoMission()});
-  await makeMissionActors(st);
-  const art=st.scyArt;
-  assert(art.bones.length>8 && !art.root.visible,"Scyphozoa has articulated tentacles");
-  Object.assign(st.mission,{phase:LY_PHASE.grabbing,seat:0,sx:3,sy:1,sz:1});
-  animateScyphozoa(st,1/60);
-  assert(art.root.visible && art.bones.some(({b,rest})=>Math.abs(b.rotation.z-rest)>.03));
-  Object.assign(st.mission,{phase:LY_PHASE.returning,age:3.1});
-  animateScyphozoa(st,1/60);assert(!art.root.visible);
-  console.log("PASS five warrior GLBs, four fitted mounts, eight patrol monsters and the Scyphozoa grab rig");
+  await checkScyphozoa(st);
+  await checkAvatarEffects(st);
+  console.log("PASS five warrior GLBs, four fitted mounts, eight patrol monsters, the Scyphozoa capture rig and avatar effects");
+}
+
+const finite = q => [q.x, q.y, q.z, q.w].every(Number.isFinite);
+
+// The Scyphozoa: eight measured tentacles about four units long, NaN-safe animation and a
+// staged IK capture whose contacts land on the victim's own skeleton and stay outside it.
+async function checkScyphozoa(st) {
+  const model = await LYOKO.loadModel(LY_CHARS[1].slug, {targetHeight: 1.80});
+  const captive = {seat: 0, charId: 1, x: 3, y: LY_COOP.lift, z: 1, alive: true, hp: 100, model, yaw: Math.PI, facing: 0,
+    vx: 0, vy: 0, vz: 0, grounded: false};
+  model.root.position.set(captive.x, captive.y, captive.z);
+  Object.assign(st, {webgl: true, isHost: true, scene: new THREE.Scene(), exterior: new THREE.Group(), warriors: [captive],
+    allyAelita: null, orphans: [], mission: newLyokoMission(), elapsed: 1, seed: 7});
+  await loadScyphozoa(st);
+  const art = st.scyArt;
+  assert(art && !art.root.visible, "Scyphozoa loads hidden");
+  assert.equal(art.tentacles.length, 8, "eight tentacle chains");
+  for (const c of art.tentacles) {
+    assert.equal(c.bones.length, 7, c.key + " has seven bones");
+    assert(c.total > 3.6 && c.total < 4.4, c.key + " is about four units long (" + c.total.toFixed(2) + ")");
+  }
+  assert.deepEqual([...new Set(art.tentacles.map(c => c.role))].sort(), ["arms", "head", "hips", "waist"]);
+  // Hold geometry exactly as the host places it: behind and above the suspended victim.
+  Object.assign(st.mission, {phase: LY_PHASE.grabbing, target: 1, age: 2,
+    sx: captive.x, sy: captive.y - LY_COOP.lift + LY_COOP.lift + SCY.holdHeight, sz: captive.z - SCY.holdBack, heading: 0});
+  for (const dt of [NaN, 0, undefined, -1, Infinity]) animateScyphozoa(st, dt);
+  for (let i = 0; i < 90; i++) {
+    st.elapsed += 1/60;
+    applyCapturePose(st, captive, 1/60);
+    animateScyphozoa(st, 1/60);
+  }
+  assert(art.root.visible, "visible while holding");
+  for (const c of art.chains) for (const b of c.bones) assert(finite(b.quaternion), c.key + " stays finite");
+  const anchors = victimAnchors(st, captive);
+  art.root.updateMatrixWorld(true);
+  for (const c of art.tentacles) {
+    readChainJoints(c);
+    const tip = c.joints[c.joints.length - 1];
+    const goal = captureTargets(c, anchors, new THREE.Vector3(st.mission.sx, st.mission.sy + scyRootOffset(), st.mission.sz)).tip;
+    if (process.env.RIG_DEBUG) console.log("  ", c.key, c.role, "tip error", tip.distanceTo(goal).toFixed(3));
+    assert(tip.distanceTo(goal) < .45, `${c.key} (${c.role}) reaches its contact: ${tip.distanceTo(goal).toFixed(2)}`);
+    // No joint passes through the torso column.
+    for (const j of c.joints) {
+      const inside = j.y > anchors.body.y0 + .05 && j.y < anchors.body.headY && Math.hypot(j.x - anchors.body.x, j.z - anchors.body.z) < anchors.body.r * .8;
+      assert(!inside, c.key + " stays outside the body");
+    }
+  }
+  // Head contacts sit beside the head, not over the face.
+  for (const c of art.tentacles.filter(c => c.role === "head")) {
+    const tip = c.joints[c.joints.length - 1];
+    assert(Math.abs(tip.clone().sub(anchors.head).dot(anchors.right)) > .08, "temple contact, not the face");
+  }
+  // Transfer pulses run during the hold.
+  assert(art.pulses.some(p => p.sprite.visible), "transfer pulses travel to the head contacts");
+  // Leaving: the body fades out once the mission no longer needs it.
+  Object.assign(st.mission, {phase: LY_PHASE.waiting, age: 0});
+  for (let i = 0; i < 90; i++) { st.elapsed += 1/60; animateScyphozoa(st, 1/60); }
+  assert(!art.root.visible, "fades out when idle");
+}
+
+// Virtualization and devirtualization run on per-entity material clones; corruption is an
+// isolated per-entity status effect.
+async function checkAvatarEffects(st) {
+  const a = await LYOKO.loadModel(LY_CHARS[2].slug, {targetHeight: 1.80});
+  const b = await LYOKO.loadModel(LY_CHARS[2].slug, {targetHeight: 1.80});
+  const wa = {seat: 0, charId: 2, x: 0, y: 0, z: 0, alive: true, facing: 0, model: a};
+  const wb = {seat: 1, charId: 2, x: 4, y: 0, z: 0, alive: true, facing: 0, model: b};
+  Object.assign(st, {warriors: [wa, wb], scene: new THREE.Scene(), fragPool: null, elapsed: 5});
+  for (const w of [wa, wb]) { w.model.root.position.set(w.x, w.y, w.z); st.scene.add(w.model.root); }
+  const before = [];
+  b.root.traverse(n => { if (n.isMesh) before.push([n, n.material]); });
+  beginAvatarTransition(st, wa, "virt");
+  beginAvatarTransition(st, wa, "virt");   // duplicate events are idempotent
+  const tr = wa.transition;
+  let sawLines = false, sawFragments = 0, minReveal = 1;
+  for (let i = 0; i < Math.ceil(tr.duration * 60) + 10; i++) {
+    st.elapsed += 1/60;
+    updateAvatarTransitions(st, 1/60);
+    const fx = a.fx;
+    minReveal = Math.min(minReveal, fx.uniforms.uLyReveal.value);
+    sawLines ||= fx.lines.some(l => l.visible);
+    sawFragments = Math.max(sawFragments, tr.fragments?.length || 0);
+  }
+  assert(tr.done && a.fx.uniforms.uLyReveal.value === 1, "assembly completes");
+  assert(minReveal < .05 && sawLines && sawFragments > 20, "framework lines and fragments during assembly");
+  assert(!st.fragPool.items.some(item => item.live), "fragments return to the pool");
+  // Devirtualization runs the reverse sequence and leaves the avatar hidden.
+  beginAvatarTransition(st, wa, "devirt");
+  for (let i = 0; i < 100; i++) { st.elapsed += 1/60; updateAvatarTransitions(st, 1/60); }
+  assert(wa.transition.done && a.fx.uniforms.uLyReveal.value === 0, "deletion completes");
+  // Corruption: only the possessed entity changes.
+  wb.corrupt = false; wa.corrupt = true;
+  for (let i = 0; i < 150; i++) { st.elapsed += 1/60; updateAvatarTransitions(st, 1/60); }
+  assert(a.fx.uniforms.uLyCorrupt.value > .8 * (LY_FX.corruptProfiles[2] ?? 1), "corruption eases in");
+  assert(!b.fx, "the other entity keeps its own materials");
+  b.root.traverse(n => { if (n.isMesh) assert(before.some(([m, mat]) => m === n && mat === n.material)); });
+  const mats = new Set(); a.root.traverse(n => { if (n.isMesh) [].concat(n.material).forEach(m => mats.add(m)); });
+  b.root.traverse(n => { if (n.isMesh) [].concat(n.material).forEach(m => assert(!mats.has(m), "no shared material")); });
+  wa.corrupt = false;
+  for (let i = 0; i < 120; i++) { st.elapsed += 1/60; updateAvatarTransitions(st, 1/60); }
+  assert(a.fx.uniforms.uLyCorrupt.value < .05, "restoration clears the effect");
 }
 main().catch(error => {console.error(error); process.exitCode=1;});
