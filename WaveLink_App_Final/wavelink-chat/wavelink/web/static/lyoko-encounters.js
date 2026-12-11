@@ -288,8 +288,14 @@ function updateMonsterCast(st,m,dt) {
         if(!monsterLineBlocked(st,m,to)) Object.assign(m,to);
       } else advanceGroundMonster(st,m,cast.aim,profile[2],dt);
     }
-    if(me?.alive && !me.inTower && !cast.contact && Math.hypot(m.x-me.x,m.z-me.z)<Math.max(profile[4],name===A.crush?1.85:0)+.62
-        && Math.abs(monsterFeetY(m)+LY_MON_DEFS[m.type].h*.5-me.y-.85)<1.7) {
+    const touches=actor=>actor?.alive && !actor.inTower && !missionControlsWarrior(st,actor) &&
+      Math.hypot(m.x-actor.x,m.z-actor.z)<Math.max(profile[4],name===A.crush?1.85:0)+.62 &&
+      Math.abs(monsterFeetY(m)+LY_MON_DEFS[m.type].h*.5-actor.y-.85)<1.7;
+    if(st.isHost && !cast.allyContact && touches(st.allyAelita)) {
+      damageAIAlly(st,profile[3]);
+      cast.allyContact=true;
+    }
+    if(!cast.contact && touches(me)) {
       if(hurtLocalWarrior(st,profile[3],254)) {
         me.vx+=Math.sin(m.yaw)*8;me.vz+=Math.cos(m.yaw)*8;me.vy=3;
       }

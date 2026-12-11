@@ -390,8 +390,19 @@ async function checkMissionRules() {
   const guest=await sectorState(1,1,[1,0,3]);
   applyMissionSnapshot(guest,missionSnapshot(st));
   assert.equal(guest.warriors[0].hp,273);assert(isPossessed(guest,guest.warriors[1]));
+  const before=guest.warriors[0].x;
+  const frame={...missionSnapshot(st),x:before+3};
+  applyMissionSnapshot(guest,frame);stepMissionReplicas(guest,.05);
+  assert(guest.warriors[0].x>before && guest.warriors[0].x<frame.x);
   LYOKO.state=st;
-  damageCaptive(st,pink,300,third.seat);assert.equal(result.winner,"Lyoko Warriors");
+  Object.assign(pink,{inTower:true,towerIndex:1,x:0,y:LY_INTERIOR_Y+LY_LIFT_HEIGHT,z:-4,codeTime:2.95});
+  const intercept={vx:0,vy:0,vz:-9,dmg:300,ownerSeat:third.seat,x:pink.x,y:pink.y+.9,z:pink.z,rad:.4,space:1};
+  assert(!missionShotContact(st,intercept,intercept),"other tower has an independent interior");
+  Object.assign(third,{inTower:true,towerIndex:1,x:0,y:pink.y,z:-2});
+  assert(canFireInside(st,third));
+  intercept.space=combatSpace(third);
+  assert(missionShotContact(st,intercept,intercept));
+  assert.equal(result.winner,"Lyoko Warriors");
 
   for(let sector=0;sector<5;sector++) {
     for(const index of [0,1]) {

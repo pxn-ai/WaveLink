@@ -1176,7 +1176,6 @@ LYOKO.show = function (room, box) {
     wave: 1,
     waveClearTimer: 0,
     towerPct: mode === 1 ? 100 : 0,
-    towerOwner: 255,
     towerHold: 0,
     deactivated: false,
     teamScore: 0,
@@ -2094,6 +2093,7 @@ function stepFrame(st, now) {
     stepLocalPlayer(st, dt);
   }
   interpolateRemotes(st, dt);
+  stepMissionReplicas(st,dt);
   stepProjectiles(st, dt);
   stepCoopMonsters(st, dt);
   stepModeRules(st, dt);
@@ -2464,7 +2464,7 @@ function stepModeRules(st, dt) {
   st.actionHint=handleTowerInteraction(st,me);
   if(st.mode===0) {
     if(!st.isHost || st.warriors.length<2) return;
-    const survivors=st.warriors.filter(w=>w.alive && !["gone","left"].includes(st.room?.st?.[w.addr]));
+    const survivors=pvpSurvivors(st);
     st.endDelay=survivors.length<=1?(st.endDelay||0)+dt:0;
     if(st.endDelay>=.65) finishMatch(st,survivors[0]?.name || "Draw",survivors.length?"Last warrior standing":"Simultaneous elimination");
     return;
@@ -2479,6 +2479,10 @@ function stepModeRules(st, dt) {
       st.nextCodeRequest=st.elapsed+.8;
     }
   } else st.towerHold=0;
+}
+
+function pvpSurvivors(st) {
+  return st.warriors.filter(w=>w.alive && !["gone","left"].includes(st.room?.st?.[w.addr]));
 }
 
 function triggerCodeLyoko(st,seat) {
@@ -2546,7 +2550,7 @@ function stepVisuals(st, dt) {
   if (st.scene?.fog && st.exterior) st.scene.fog.density=interior?.008:st.sectorInfo.fogDensity*.4;
   if (st.carthageCore) st.carthageCore.rotation.y+=dt*.32;
   if (interior && st.panelData) st.panelData.offset.y=(st.panelData.offset.y+dt*.09)%1;
-  animateScyphozoa(st);
+  animateScyphozoa(st,dt);
   if (st.terminalDisplay && interior) {
     st.terminalDisplay.material.map=st.terminalDisplay.maps[focus.towerIndex||0];
   }
@@ -2565,7 +2569,6 @@ function stepVisuals(st, dt) {
     let col = 0x5ce1ff;
     if (st.deactivated) col = 0xffffff;
     else if (st.mode === 1) col = 0xff1e42;
-    else if (st.towerOwner < st.warriors.length) col = LY_CHARS[st.warriors[st.towerOwner]?.charId || 0]?.color || 0x00f0ff;
     const tw = st.towerMesh;
     tw.auraMat.uniforms.uColor.value.setHex(col);
     tw.ringMat.uniforms.uColor.value.setHex(col);
@@ -2853,15 +2856,15 @@ function updateHud(st) {
   let banner="";
   if(st.mode===1) {
     const m=st.mission, captive=missionActor(st,m.seat);
-    st.dom.topPill.textContent=m.phase===0?"Protect Aelita · Red tower locked":
-      m.phase===3?(captive?.charId===1?"Stop Aelita before Code XANA":"Protect AI Aelita · Recover your teammate"):
-      "Reach the red tower · Code Lyoko";
+    st.dom.topPill.textContent=m.phase===LY_PHASE.waiting?"Protect Aelita · Red tower locked":
+      m.phase===LY_PHASE.possessed?"Stop Aelita before Code XANA":
+      m.converted.length?"Protect Aelita · XANA controls a teammate":"Reach the red tower · Code Lyoko";
     if(m.phase===2) banner="Scyphozoa has "+(captive?.name||"a warrior")+" — shoot its body to break the grab";
     else if(isPossessed(st,focusW)) banner="XANA controls your warrior";
     else if(isContained(st,focusW)) banner="Surrounded — break through the monster cordon";
     else if(!focusW?.alive && focusW) banner="Revirtualizing in "+Math.ceil(focusW.respawnT)+"s";
   } else {
-    st.dom.topPill.textContent=st.warriors.filter(w=>w.alive).length+" remaining · Last warrior standing";
+    st.dom.topPill.textContent=pvpSurvivors(st).length+" remaining · Last warrior standing";
     if(focusW && !focusW.alive) banner="Eliminated";
   }
   st.dom.banner.textContent=banner;st.dom.banner.hidden=!banner;
@@ -3077,9 +3080,9 @@ LYOKO.onEvent = function (ev, data) {
   return false;
 };
 
-LYOKO.applyMonSync = function (ms) {
+LYOKO.applyMonSync = function (ms, restoring=false) {
   const st = LYOKO.state;
-  if (!st || st.mode !== 1 || !ms || (st.isHost && !st.spec)) return;
+  if (!st || st.mode !== 1 || !ms || (st.isHost && !st.spec && !restoring)) return;
   if (!st.worldReady) { st.pendingMonSync=ms; return; }
   if (ms.wave !== undefined && ms.wave !== st.wave) {
     st.wave = ms.wave;
@@ -3093,7 +3096,7 @@ LYOKO.applyMonSync = function (ms) {
     const src = byId.get(m.id & 255);
     if (!src) continue;
     const start=actorPosition(m);
-    const correction=Math.hypot(m.x-src.x,m.y-src.y,m.z-src.z)>10?1:.55;
+    const correction=restoring || Math.hypot(m.x-src.x,m.y-src.y,m.z-src.z)>10?1:.55;
     if(correction===1) {m.route=null;m.climb=null;m.cast=null;}
     m.x=lerp(m.x,src.x,correction);
     m.y=lerp(m.y,src.y,correction);

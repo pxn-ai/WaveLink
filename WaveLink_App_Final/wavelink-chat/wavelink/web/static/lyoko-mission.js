@@ -221,7 +221,10 @@ function firePossessedShot(st,w,yaw,pitch) {
 function damageCaptive(st,w,damage,by) {
   const m=st.mission;
   if(!st.isHost || !isPossessed(st,w)) return;
-  w.hp=Math.max(0,w.hp-damage);m.anger=2.4;m.retaliate=by;
+  w.hp=Math.max(0,w.hp-damage);
+  if(w.charId===1) {
+    m.anger=2.4;m.retaliate=by;w.codeTime=0;
+  }
   if(w.hp>0) return;
   if(w.charId===1) {finishMatch(st,"Lyoko Warriors","Corrupted Aelita was defeated before Code XANA");return;}
   m.converted=m.converted.filter(seat=>seat!==w.seat);
