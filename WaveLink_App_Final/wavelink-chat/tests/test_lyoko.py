@@ -3,7 +3,7 @@
 Tests:
   1. Binary codecs (`lyoko.py` 34B state header, 12B event records, 1 Hz Co-op monster sync)
   2. Simulated RF air with `--key` AES-256-GCM encryption:
-     - PvP + Tower Control (warrior selection, x4 event deduplication, match finish + rematch)
+     - PvP last warrior standing (warrior selection, x4 event deduplication, match finish + rematch)
      - Solo Co-op (1-player start) & multi-station Co-op monster sync
      - Read-only 3D Spectator discovery, live state/monster reception, 0-DGRAM isolation, non-seated rejection
   3. Playwright Desktop (1280x800) + Mobile (390x844 touch):
@@ -137,6 +137,11 @@ def part1_codecs():
         for ping in (None, 123):
             decoded = L.unpack_state(L.pack_state(b"abc", 0, 1, 10, {"vehicle_hp": hp}, [cast], ping))
             assert decoded["state"]["vehicle_hp"] == hp and decoded["ping"] == ping
+    for hp in (201, 255, 256, 273, 300):
+        for ping in (None, 1234):
+            packet = L.pack_state(b"abc", 0, 1, 500, {"hp":hp,"vehicle_hp":0}, [cast], ping)
+            decoded = L.unpack_state(packet)
+            assert decoded["state"]["hp"] == hp and decoded["ping"] == ping
     pkt_bad = b"\x20" + b"\x00" * 32 + bytes([L.MAX_EVENTS + 1])
     check("unpack_state rejects invalid event count", L.unpack_state(pkt_bad) is None)
 
@@ -271,10 +276,13 @@ def part2_rf_air():
               alice.hub.rooms[coop_rid]["state"] == "playing"
               and alice.hub.rooms[coop_rid]["biome"] == 4
               and len(alice.hub.rooms[coop_rid]["players"]) == 1)
+        mission = dict.fromkeys(L.MISSION_AXES, 2.25)
+        mission.update(phase=3, seat=4, converted=[dict(seat=0,x=1.,y=2.,z=3.,hp=70)], diverted=0, age=55,
+                       hp=273, flags=4, ahp=273, aflags=4)
         alice.hub.lyoko_post(
             coop_rid,
             {"t": 500, "x": 0.0, "y": 0.0, "z": 8.0, "yaw": 0.0, "pitch": 0.0, "hp": 100, "char_id": 1},
-            mon_sync={"wave": 2, "tower_pct": 88, "flags": 0, "team_score": 140, "t": 500,
+            mon_sync={"mission":mission, "wave": 2, "tower_pct": 88, "flags": 0, "team_score": 140, "t": 500,
                       "mons": [{"id": 32, "type": 7, "x": 5.0, "y": 1.2, "z": -6.0, "hp": 90}]},
         )
         check("Carol discovers solo Co-op room in Live Now",
@@ -291,7 +299,7 @@ def part2_rf_air():
 
         check("Spectator receives Co-op monster reconciliation over RF while keeping 0 TX",
               wait(lambda: (drain_mons(), len(carol_mons) >= 1 and carol_mons[-1]["wave"] == 2 and carol_mons[-1]["mons"][0]["type"] == 7)[1], 10.0)
-              and carol.hub.stats.get("lyoko_tx", 0) == 0,
+              and carol_mons[-1].get("mission") == mission and carol.hub.stats.get("lyoko_tx", 0) == 0,
               carol_mons[:1])
         alice.hub.lyoko_post(
             coop_rid, {"t": 640, "x": -49.0, "y": -3.0, "z": -64.0},

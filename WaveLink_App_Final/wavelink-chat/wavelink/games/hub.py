@@ -1757,7 +1757,7 @@ class GameHub:
                              or (rt.get("mon_force") and now - rt.get("last_mon_tx", 0.0) >= 0.35))):
                     mon_pkt = L.pack_mon_sync(
                         bytes.fromhex(rid), ms["wave"], ms["tower_pct"], ms["flags"],
-                        ms["team_score"], ms["t"], ms["mons"],
+                        ms["team_score"], ms["t"], ms["mons"], ms.get("mission"),
                     )
 
             if pkt is not None:
@@ -2308,6 +2308,10 @@ class GameHub:
                         mons=mons,
                     )
 
+                    objective = L.clean_mission(mon_sync.get("mission"))
+                    if objective is not None:
+                        clean_ms["mission"] = objective
+
             with rt["plock"]:
                 if all(k in st for k in ("x", "y", "z")):
                     rt["state"] = st
@@ -2424,7 +2428,7 @@ class GameHub:
                              or (rt.get("mon_force") and now - rt.get("last_mon_tx", 0.0) >= 0.35))):
                     mon_pkt = L.pack_mon_sync(
                         bytes.fromhex(rid), ms["wave"], ms["tower_pct"], ms["flags"],
-                        ms["team_score"], ms["t"], ms["mons"],
+                        ms["team_score"], ms["t"], ms["mons"], ms.get("mission"),
                     )
                     rt["last_mon_tx"] = now
                     rt["mon_force"] = False
@@ -2859,7 +2863,7 @@ class GameHub:
                 ms = self.rt[rid]["mon_sync"]
                 mon_pkt = L.pack_mon_sync(
                     bytes.fromhex(rid), ms["wave"], ms["tower_pct"], ms["flags"],
-                    ms["team_score"], ms["t"], ms["mons"],
+                    ms["team_score"], ms["t"], ms["mons"], ms.get("mission"),
                 )
         if live_msg is not None:
             self._send(src, live_msg)

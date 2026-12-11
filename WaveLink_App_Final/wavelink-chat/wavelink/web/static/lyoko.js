@@ -82,11 +82,10 @@ const FLAG_ABILITY = 16;
 const FLAG_ATTACK = 32;
 const OWN_VEHICLE = [0, null, 2, 1, 4];
 const FLAG_INTERIOR = 64;
-const FLAG_TOWER = 128;
+const FLAG_CLEAN_TOWER = 128;
 
 const Y_KILL = -7.8;
-const PVP_TARGET_SCORE = 100;
-const PVP_MAX_TIME_S = 180;
+
 
 const LYOKO = {
   state: null,
@@ -1492,7 +1491,7 @@ function wireControls(st) {
     }
     if (document.pointerLockElement === cv) {
       const me = st.warriors[st.meSeat];
-      if (me) {
+      if (me && !missionControlsWarrior(st,me)) {
         me.yaw -= (e.movementX || 0) * 0.0026;
         me.pitch = clamp(me.pitch - (e.movementY || 0) * 0.0022, -1.25, 1.25);
       }
@@ -1500,7 +1499,7 @@ function wireControls(st) {
       const dx = e.clientX - st.lastMouse.x, dy = e.clientY - st.lastMouse.y;
       st.lastMouse = { x: e.clientX, y: e.clientY };
       const me = st.warriors[st.meSeat];
-      if (me) {
+      if (me && !missionControlsWarrior(st,me)) {
         me.yaw -= dx * 0.005;
         me.pitch = clamp(me.pitch - dy * 0.004, -1.25, 1.25);
       }
@@ -1591,7 +1590,7 @@ function wireControls(st) {
       const dx = e.clientX - st.lookTouch.x, dy = e.clientY - st.lookTouch.y;
       st.lookTouch.x = e.clientX; st.lookTouch.y = e.clientY;
       const me = st.warriors[st.meSeat];
-      if (me) {
+      if (me && !missionControlsWarrior(st,me)) {
         me.yaw -= dx * 0.0075;
         me.pitch = clamp(me.pitch - dy * 0.0055, -1.25, 1.25);
       }
@@ -1676,7 +1675,7 @@ function queueEv(st, ev) {
 
 function dismountWarrior(st) {
   const w=st.warriors[st.meSeat];
-  if (!w || !w.vehicleT) return;
+  if (!w || !w.vehicleT || missionControlsWarrior(st,w)) return;
   w.vehicleT=0; w.flags &= ~FLAG_VEHICLE;
   for(const p of st.pickups) {
     if (p.kind===w.vehicleKind && Math.hypot(w.x-p.x,w.z-p.z)<2) p.cd=Math.max(p.cd,2.5);
@@ -1685,7 +1684,7 @@ function dismountWarrior(st) {
 
 function triggerJump(st) {
   const me = st.warriors[st.meSeat];
-  if (!me || !me.alive || me.frozenT>0) return;
+  if (!me || !me.alive || missionControlsWarrior(st,me) || me.frozenT>0) return;
   if (me.grounded || (me.charId === 1 && me.abilityT > 0)) {
     me.vy = me.charId === 1 && me.abilityT > 0 ? 7.8 : 9.4;
     me.grounded = false;
@@ -1694,7 +1693,7 @@ function triggerJump(st) {
 
 function firePrimary(st) {
   const me = st.warriors[st.meSeat];
-  if (!st.worldReady || !me || !me.alive || me.frozenT>0 || me.inTower || me.fireCd > 0 || (me.charId===4 && me.abilityT>0)) return;
+  if (!st.worldReady || !me || !me.alive || missionControlsWarrior(st,me) || me.frozenT>0 || (me.inTower && !canFireInside(st,me)) || me.fireCd > 0 || (me.charId===4 && me.abilityT>0)) return;
   const cd = LY_CHARS[me.charId] || LY_CHARS[0];
   if (me.charId===2 && st.projectiles.filter(p=>p.ownerSeat===me.seat && p.kind===2 && !p.isMon).length>=2) return;
   me.fireCd = cd.rof;
@@ -1707,7 +1706,7 @@ function firePrimary(st) {
 
 function triggerAbility(st) {
   const me = st.warriors[st.meSeat];
-  if (!st.worldReady || !me || !me.alive || me.frozenT>0 || me.inTower) return;
+  if (!st.worldReady || !me || !me.alive || missionControlsWarrior(st,me) || me.frozenT>0 || me.inTower) return;
   if (me.charId===1 && me.abilityT>0) { me.abilityT=0; return; }
   if (me.cooldown>0) return;
   const target=me.charId===2?telekinesisTarget(st,me):null;
@@ -2118,7 +2117,7 @@ function stepFrame(st, now) {
 
 function stepLocalPlayer(st, dt) {
   const me = st.warriors[st.meSeat];
-  if (!me) return;
+  if (!me || missionControlsWarrior(st,me)) return;
 
   if (me.fireCd > 0) me.fireCd = Math.max(0, me.fireCd - dt);
   if (me.cooldown > 0) me.cooldown = Math.max(0, me.cooldown - dt);
@@ -2128,6 +2127,7 @@ function stepLocalPlayer(st, dt) {
 
 
   if (!me.alive) {
+    if (st.mode===0) {me.flags=0;return;}
     me.respawnT -= dt;
     if (me.respawnT <= 0) {
       const pad = st.spawnPads[me.seat % Math.max(1, st.spawnPads.length)] || { x: 0, y: 0.2, z: 10, yaw: Math.PI };
@@ -2175,6 +2175,7 @@ function stepLocalPlayer(st, dt) {
 
   const cd = LY_CHARS[me.charId] || LY_CHARS[0];
   let topSpd = cd.speed;
+  if (isContained(st,me)) topSpd*=.42;
   if (me.vehicleT > 0) topSpd *= 1.55;
   if (me.charId === 3 && me.abilityT > 0) topSpd *= 2.05; // Ulrich Super Sprint
 
@@ -2267,7 +2268,7 @@ function stepLocalPlayer(st, dt) {
     | (me.abilityT > 0 ? FLAG_ABILITY : 0)
     | (me.attackT > 0 ? FLAG_ATTACK : 0)
     | (me.inTower ? FLAG_INTERIOR : 0)
-    | (st.towerHold > 0 ? FLAG_TOWER : 0);
+    | (me.inTower && me.towerIndex===1 ? FLAG_CLEAN_TOWER : 0);
 }
 
 function devirtualizeWarrior(st, victim, killerSeat) {
@@ -2276,6 +2277,7 @@ function devirtualizeWarrior(st, victim, killerSeat) {
   victim.inTower=false; victim.liftTo=null; victim.levitation=null;
   victim.vehicleT=victim.abilityT=victim.shieldT=0;
   victim.frozenT=victim.venomT=0;
+  victim.flags=0;
   victim.hp = 0;
   victim.alive = false;
   victim.deaths += 1;
@@ -2288,8 +2290,8 @@ function devirtualizeWarrior(st, victim, killerSeat) {
 
 function hurtLocalWarrior(st, dmg, attackerSeat, projectile) {
   const me = st.warriors[st.meSeat];
-  if (!me || !me.alive || st.matchOver) return;
-  if (me.inTower || (me.charId===4 && me.shieldT>0)) return;
+  if (!me || !me.alive || missionControlsWarrior(st,me) || st.matchOver) return;
+  if ((me.inTower && !(projectile?.possessed && projectile.space===combatSpace(me))) || (me.charId===4 && me.shieldT>0)) return;
   if (me.charId===0 && me.shieldT>0 && projectile && ![LY_CAST.vertical,LY_CAST.horizontal].includes(projectile.attack)) {
     const incoming=Math.hypot(projectile.vx,projectile.vz);
     if (incoming>0 && (Math.sin(me.yaw)*projectile.vx+Math.cos(me.yaw)*projectile.vz)/incoming>.3) {
@@ -2324,10 +2326,11 @@ function hurtLocalWarrior(st, dmg, attackerSeat, projectile) {
 
 function interpolateRemotes(st, dt) {
   for (const w of st.warriors) {
-    if (!st.spec && w.seat === st.meSeat) continue;
+    if ((!st.spec && w.seat === st.meSeat) || missionControlsWarrior(st,w)) continue;
     const r = w.remote;
     if (!r) continue;
-    const inside=!!(r.flags & FLAG_INTERIOR);
+    const inside=st.mode===1 && !!(r.flags & FLAG_INTERIOR);
+    w.towerIndex=inside && (r.flags & FLAG_CLEAN_TOWER) ? 1 : 0;
     const start=actorPosition(w);
     const transfer=inside!==!!w.inTower || Math.hypot(r.x-w.x,r.y-w.y,r.z-w.z)>12 || !w.alive;
     const t=transfer ? 1 : clamp(dt*12,0,1);
@@ -2377,7 +2380,7 @@ function stepProjectiles(st, dt) {
     p.y += p.vy * dt;
     p.z += p.vz * dt;
     if (p.mesh) {
-      p.mesh.visible=!st.warriors[st.spec?st.specFollow:st.meSeat]?.inTower;
+      p.mesh.visible=(p.space||0)===combatSpace(st.warriors[st.spec?st.specFollow:st.meSeat]);
       p.mesh.position.set(p.x, p.y, p.z);
       if (p.spinY) p.mesh.rotation.y += p.spinY * dt;
     }
@@ -2385,9 +2388,10 @@ function stepProjectiles(st, dt) {
     let hit = p.life <= 0;
     let impacted = false;
     if (!hit && p.isMon && p.attack>=0) hit=stepMonsterShot(st,p,start,dt);
-    if (!hit && !p.isMon && monsterLineBlocked(st,start,p,true)) hit=true;
+    if (!hit && !p.space && !p.isMon && monsterLineBlocked(st,start,p,true)) hit=true;
+    if(!hit && !p.isMon && st.mode===1) hit=missionShotContact(st,p,start);
     // Check monster hits (when projectile belongs to a Warrior)
-    if (!hit && !p.isMon && st.mode === 1) {
+    if (!hit && !p.space && !p.isMon && !p.possessed && st.mode === 1) {
       let victim=null,contact=null;
       for(const m of st.monsters) {
         if(!m.alive || p.struck?.has(m.id)) continue;
@@ -2408,8 +2412,8 @@ function stepProjectiles(st, dt) {
     }
 
     // Victim-decided PvP or Monster hit against local player
-    if (!hit && (!p.isMon || p.attack<0) && me && me.alive && p.ownerSeat !== st.meSeat) {
-      if (p.isMon || st.mode === 0) {
+    if (!hit && (!p.isMon || p.attack<0) && me && me.alive && (p.space||0)===combatSpace(me) && p.ownerSeat !== st.meSeat) {
+      if (p.isMon || p.possessed || st.mode === 0) {
         const d = Math.hypot(p.x - me.x, p.y - (me.y + 0.9), p.z - me.z);
         if ((d <= p.rad + 0.55 || mountedShotContact(me,p,start)) && !p.struck?.has("player"+me.seat)) {
           if (!p.isMon && p.kind===2) {p.struck.add("player"+me.seat);p.life=Math.min(p.life,.79);}
@@ -2441,20 +2445,15 @@ function stepCoopMonsters(st, dt) {
     stepMonsterEncounter(st,m,dt);
     const transferred=Math.hypot(m.x-start.x,m.z-start.z)>8;
     resolveActorMotion(st,m,transferred ? actorPosition(m) : start);
-    if (Math.hypot(m.x,m.z)<5.6 && st.isHost) {
-      st.towerPct=Math.max(0,st.towerPct-dt*1.4);
-    }
   }
 
   // Wave progression (host authoritative; solo co-op is host)
   if ((st.isHost || st.spec === false && st.warriors.length === 1) && aliveCount === 0 && !st.deactivated) {
-    if (st.wave < 5) {
-      st.waveClearTimer += dt;
-      if (st.waveClearTimer >= 2.2) {
-        st.waveClearTimer = 0;
-        st.wave += 1;
-        spawnMonstersForWave(st, st.wave);
-      }
+    st.waveClearTimer += dt;
+    if (st.waveClearTimer >= 2.2) {
+      st.waveClearTimer = 0;
+      st.wave = st.wave%5+1;
+      spawnMonstersForWave(st, st.wave);
     }
   }
 }
@@ -2462,61 +2461,31 @@ function stepCoopMonsters(st, dt) {
 function stepModeRules(st, dt) {
   if (st.matchOver) return;
   const me = !st.spec ? st.warriors[st.meSeat] : null;
-  const aliveMons = st.monsters.filter((m) => m.alive).length;
-
   st.actionHint=handleTowerInteraction(st,me);
-  if (st.mode === 0) { // PvP + Tower Control
-    if (me?.alive && st.interaction==="terminal" && st.interactionHeld) {
-      if (st.towerOwner !== me.seat) {
-        st.towerOwner = me.seat;
-        lyPlaySfx("tower");
-        queueEv(st, { k: "tower_flip", a: 0, b: 0, c: 0, by: me.seat, tgt: 255, v1: 100, v2: 0 });
-      }
-      st.towerPct = 100;
-    }
-    if (st.towerOwner < st.warriors.length && st.warriors[st.towerOwner]) {
-      st.warriors[st.towerOwner].score += 3.0 * dt;
-    }
-    if (st.isHost) {
-      const top = [...st.warriors].sort((a, b) => b.score - a.score)[0];
-      if ((top && top.score >= PVP_TARGET_SCORE) || st.elapsed >= PVP_MAX_TIME_S) {
-        finishMatch(st, top ? top.name : "Draw", top && top.score >= PVP_TARGET_SCORE ? "Target score reached" : "Time limit reached");
-      }
-    }
-  } else { // Co-op: Way Tower Deactivation ("Code: Lyoko") & X.A.N.A. failure
-    const canDeactivate = !st.deactivated && (st.wave >= 5 && aliveMons === 0 || (st.wave >= 4 && aliveMons <= 1));
-    const holdingCode=st.interaction==="terminal" && st.interactionHeld && canUseTowerTerminal(st,me);
-    if (canDeactivate && holdingCode) {
-      st.towerHold = Math.min(3.0, st.towerHold + dt);
-      if (st.towerHold >= 3.0 && !st.deactivated) {
-        triggerCodeLyoko(st, st.meSeat);
-      }
-    } else {
-      st.towerHold = Math.max(0, st.towerHold - dt * 1.5);
-    }
-    if (st.isHost && st.towerPct <= 0 && !st.deactivated) {
-      finishMatch(st, "X.A.N.A.", "Way Tower corrupted by X.A.N.A.");
-    }
+  if(st.mode===0) {
+    if(!st.isHost || st.warriors.length<2) return;
+    const survivors=st.warriors.filter(w=>w.alive && !["gone","left"].includes(st.room?.st?.[w.addr]));
+    st.endDelay=survivors.length<=1?(st.endDelay||0)+dt:0;
+    if(st.endDelay>=.65) finishMatch(st,survivors[0]?.name || "Draw",survivors.length?"Last warrior standing":"Simultaneous elimination");
+    return;
   }
+  stepMission(st,dt);
+  if(st.matchOver) return;
+  if(st.interaction==="terminal" && st.interactionHeld && canUseTowerTerminal(st,me)) {
+    st.towerHold=Math.min(LY_CODE_TIME,(st.towerHold||0)+dt);
+    if(st.towerHold>=LY_CODE_TIME && (st.elapsed>=(st.nextCodeRequest||0))) {
+      if(st.isHost) triggerCodeLyoko(st,me.seat);
+      else queueEv(st,{k:"tower_deact",by:me.seat,tgt:255,a:me.x,b:me.y,c:me.z,v1:0,v2:0});
+      st.nextCodeRequest=st.elapsed+.8;
+    }
+  } else st.towerHold=0;
 }
 
-function triggerCodeLyoko(st, bySeat) {
-  if (st.deactivated) return;
-  st.deactivated = true;
-  st.towerPct = 100;
-  lyPlaySfx("win");
-  st.dom.flash?.classList.add("on");
-  setTimeout(() => st.dom.flash?.classList.remove("on"), 950);
-  if (bySeat === st.meSeat) {
-    queueEv(st, { k: "tower_deact", a: 0, b: 0, c: 0, by: bySeat, tgt: 255, v1: st.wave, v2: 0 });
-  }
-  if (st.isHost) {
-    setTimeout(() => {
-      if (LYOKO.state === st && !st.matchOver) {
-        finishMatch(st, "Lyoko Warriors", "CODE: LYOKO — Return to the Past!");
-      }
-    }, 900);
-  }
+function triggerCodeLyoko(st,seat) {
+  const w=seat===4?st.allyAelita:st.warriors[seat];
+  if(!st.isHost || st.matchOver || !canUseTowerTerminal(st,w) || towerInteraction(st,w)!=="terminal") return;
+  st.deactivated=true;lyPlaySfx("win");
+  finishMatch(st,"Lyoko Warriors","Aelita entered Code Lyoko in the corrupted tower");
 }
 
 function finishMatch(st, winner, reason) {
@@ -2577,6 +2546,11 @@ function stepVisuals(st, dt) {
   if (st.scene?.fog && st.exterior) st.scene.fog.density=interior?.008:st.sectorInfo.fogDensity*.4;
   if (st.carthageCore) st.carthageCore.rotation.y+=dt*.32;
   if (interior && st.panelData) st.panelData.offset.y=(st.panelData.offset.y+dt*.09)%1;
+  animateScyphozoa(st);
+  if (st.terminalDisplay && interior) {
+    st.terminalDisplay.material.map=st.terminalDisplay.maps[focus.towerIndex||0];
+  }
+  for(const mat of st.cleanTowerGlow||[]) mat.uniforms.uTime.value=st.elapsed;
   // Update pickup spinners
   for (const pk of st.pickups) {
     if (!pk.mesh) continue;
@@ -2612,8 +2586,8 @@ function stepVisuals(st, dt) {
     }
   }
 
-  // Warriors (embedded GLB animation playback + upgraded anime procedural rigs)
-  for (const w of st.warriors) {
+  // Warriors and the optional AI Aelita share one animation path.
+  for (const w of st.allyAelita?[...st.warriors,st.allyAelita]:st.warriors) {
     const mod = w.model;
     if (!mod || !mod.root) continue;
     if((st.spec || w.seat!==st.meSeat) && w.frozenT>0) w.frozenT=Math.max(0,w.frozenT-dt);
@@ -2623,7 +2597,12 @@ function stepVisuals(st, dt) {
       mod.ice.position.y=.9;mod.ice.scale.set(.57,1.01,.52);mod.root.add(mod.ice);
     }
     if(mod.ice) mod.ice.visible=w.frozenT>0;
-    mod.root.visible = w.alive && !!w.inTower===interior;
+    mod.root.visible = w.alive && !!w.inTower===interior && (!interior || w.towerIndex===focus?.towerIndex);
+    if(isPossessed(st,w) && !mod.xanaMark) {
+      mod.xanaMark=new THREE.Mesh(new THREE.TorusGeometry(.42,.045,6,32),new THREE.MeshBasicMaterial({color:0xff2445}));
+      mod.xanaMark.rotation.x=Math.PI/2;mod.xanaMark.position.y=1.94;mod.root.add(mod.xanaMark);
+    }
+    if(mod.xanaMark) mod.xanaMark.visible=isPossessed(st,w);
     if (!w.alive) continue;
     mod.root.position.set(w.x, w.y, w.z);
     const spd=Math.hypot(w.vx,w.vz);
@@ -2844,7 +2823,7 @@ function updateHud(st) {
   if (focusW) {
     const cd = LY_CHARS[focusW.charId] || LY_CHARS[0];
     st.dom.wName.textContent = st.spec ? `${focusW.name} (${cd.name})` : cd.name;
-    st.dom.lpBar.style.width = `${clamp(focusW.hp, 0, 100)}%`;
+    st.dom.lpBar.style.width = `${clamp(focusW.hp/(isPossessed(st,focusW) && focusW.charId===1?300:100)*100,0,100)}%`;
     st.dom.lpVal.textContent = Math.round(focusW.hp);
     st.dom.lpWrap.classList.toggle("low", focusW.hp <= 25);
     const canFly = focusW.vehicleT>0 || ([1,4].includes(focusW.charId) && focusW.abilityT>0);
@@ -2867,35 +2846,26 @@ function updateHud(st) {
     }
   }
 
-  if (st.mode === 1) {
-    const aliveM = st.monsters.filter((m) => m.alive).length;
-    st.dom.topPill.innerHTML = `<span class="t-red">WAVE ${st.wave}/5</span> · ${aliveM} Monsters · Tower ${Math.round(st.towerPct)}%`;
-    st.dom.twrFill.style.width = `${clamp(st.towerPct, 0, 100)}%`;
-    const canDeact = st.wave >= 5 && aliveM === 0 || (st.wave >= 4 && aliveM <= 1);
-    const showCode=canDeact && st.interaction==="terminal" && canUseTowerTerminal(st,focusW);
-    st.dom.codeBar.hidden = !showCode && st.towerHold <= 0;
-    const pct = Math.round((st.towerHold / 3.0) * 100);
-    st.dom.codePct.textContent = `${pct}%`;
-    st.dom.codeFill.style.width = `${pct}%`;
-    if (canDeact && !st.deactivated) {
-      st.dom.banner.textContent = "Way Tower vulnerable · Reach the upper terminal";
-      st.dom.banner.hidden = false;
-    } else if (focusW && !focusW.alive) {
-      st.dom.banner.textContent = `DEVIRTUALIZED — RESPAWNING (${Math.ceil(focusW.respawnT)}s)`;
-      st.dom.banner.hidden = false;
-    } else {
-      st.dom.banner.hidden = true;
-    }
+  st.dom.twrBar.hidden=true;
+  st.dom.codeBar.hidden=!(canUseTowerTerminal(st,focusW) && st.interaction==="terminal");
+  const pct=Math.round((st.towerHold||0)/LY_CODE_TIME*100);
+  st.dom.codePct.textContent=pct+"%";st.dom.codeFill.style.width=pct+"%";
+  let banner="";
+  if(st.mode===1) {
+    const m=st.mission, captive=missionActor(st,m.seat);
+    st.dom.topPill.textContent=m.phase===0?"Protect Aelita · Red tower locked":
+      m.phase===3?(captive?.charId===1?"Stop Aelita before Code XANA":"Protect AI Aelita · Recover your teammate"):
+      "Reach the red tower · Code Lyoko";
+    if(m.phase===2) banner="Scyphozoa has "+(captive?.name||"a warrior")+" — shoot its body to break the grab";
+    else if(isPossessed(st,focusW)) banner="XANA controls your warrior";
+    else if(isContained(st,focusW)) banner="Surrounded — break through the monster cordon";
+    else if(!focusW?.alive && focusW) banner="Revirtualizing in "+Math.ceil(focusW.respawnT)+"s";
   } else {
-    const left = Math.max(0, Math.ceil(PVP_MAX_TIME_S - st.elapsed));
-    const ow = st.towerOwner < st.warriors.length ? st.warriors[st.towerOwner].name : "Neutral";
-    st.dom.topPill.innerHTML = `<span class="t-cyan">${esc(ow)}</span> · ${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`;
-    st.dom.twrFill.style.width = st.towerOwner < 4 ? "100%" : "0%";
-    st.dom.banner.hidden = !focusW || focusW.alive;
-    if (focusW && !focusW.alive) st.dom.banner.textContent = `DEVIRTUALIZED (${Math.ceil(focusW.respawnT)}s)`;
+    st.dom.topPill.textContent=st.warriors.filter(w=>w.alive).length+" remaining · Last warrior standing";
+    if(focusW && !focusW.alive) banner="Eliminated";
   }
-
-  if (!st.spec && focusW?.alive && (st.actionHint || focusW.inTower)) {
+  st.dom.banner.textContent=banner;st.dom.banner.hidden=!banner;
+  if (!st.spec && focusW?.alive && !missionControlsWarrior(st,focusW) && (st.actionHint || focusW.inTower)) {
     st.dom.banner.hidden=false;
     st.dom.banner.textContent=st.actionHint ? "[F] "+st.actionHint : focusW.liftTo!=null?"Tower lift":focusW.y>LY_INTERIOR_Y+15?"Approach the terminal or take the lift down":"Walk to the central lift";
   }
@@ -2938,14 +2908,17 @@ function drawRadar(st) {
   // Way Tower dot
   c.fillStyle = st.mode === 1 ? "#ff2a4b" : "#00e5ff";
   c.beginPath(); c.arc(cx, cy, 4, 0, Math.PI * 2); c.fill();
+  if(st.towers?.[1]) {
+    const site=st.towers[1];c.fillStyle="#63edff";c.beginPath();c.arc(cx+site.x*scale,cy+site.z*scale,4,0,Math.PI*2);c.fill();
+  }
   for (const m of st.monsters) {
     if (!m.alive) continue;
     c.fillStyle = "#ff4769";
     c.fillRect(cx + m.x * scale - 2, cy + m.z * scale - 2, 4, 4);
   }
-  for (const wr of st.warriors) {
+  for (const wr of st.allyAelita?[...st.warriors,st.allyAelita]:st.warriors) {
     if (!wr.alive) continue;
-    c.fillStyle = LY_CHARS[wr.charId]?.hex || "#fff";
+    c.fillStyle = isPossessed(st,wr)?"#ff2841":LY_CHARS[wr.charId]?.hex || "#fff";
     c.beginPath();
     c.arc(cx + wr.x * scale, cy + wr.z * scale, wr.seat === st.meSeat ? 4 : 3, 0, Math.PI * 2);
     c.fill();
@@ -2973,9 +2946,17 @@ function draw2DFallback(st) {
     c.arc(cx, cy, 13 * sc, 0, Math.PI * 2);
     c.stroke();
   }
-  for (const wr of st.warriors) {
+  for(const [i,site] of (st.towers||[]).entries()) {
+    c.fillStyle=st.mode===1 && !i?"#ff294a":"#64ecff";
+    c.fillRect(cx+site.x*sc-4,cy+site.z*sc-4,8,8);
+  }
+  const m=st.mission;
+  if(m && (m.phase===1 || m.phase===2)) {
+    c.fillStyle="#844b92";c.beginPath();c.arc(cx+m.sx*sc,cy+m.sz*sc,5,0,Math.PI*2);c.fill();
+  }
+  for (const wr of st.allyAelita?[...st.warriors,st.allyAelita]:st.warriors) {
     if (!wr.alive) continue;
-    c.fillStyle = LY_CHARS[wr.charId]?.hex || "#fff";
+    c.fillStyle = isPossessed(st,wr)?"#ff2841":LY_CHARS[wr.charId]?.hex || "#fff";
     c.beginPath(); c.arc(cx + wr.x * sc, cy + wr.z * sc, 8, 0, Math.PI * 2); c.fill();
   }
   for (const m of st.monsters) {
@@ -3002,11 +2983,12 @@ function postLocalState(st, finish = null) {
     },
     ev: st.outEvents.splice(0, 6),
   };
-  if (st.isHost && st.mode === 1) {
+  if (st.isHost && st.mode === 1 && st.mission) {
     payload.mon = {
       wave: st.wave,
       tower_pct: Math.round(st.towerPct),
-      flags: st.deactivated ? 1 : 0,
+      flags: (st.deactivated ? 1 : 0) | (st.mission.phase<<1),
+      mission: missionSnapshot(st),
       team_score: Math.round(st.teamScore),
       t: Math.round(st.elapsed * 1000),
       mons: st.monsters.slice(0, 10).map((m) => ({
@@ -3030,9 +3012,11 @@ LYOKO.onEvent = function (ev, data) {
       w.charId = data.state.char_id ?? w.charId;
     }
     for (const e of (data.ev || [])) {
-      if (e.k === "fire" && w && (st.spec || w.seat !== st.meSeat)) {
+      if (e.k==="xana_fire" && w && !st.isHost && st.room.players[data.s]===st.room.h && missionActor(st,e.by)) {
+        firePossessedShot(st,missionActor(st,e.by),e.a,e.b);
+      } else if (e.k === "fire" && w && !missionControlsWarrior(st,w) && (st.spec || w.seat !== st.meSeat)) {
         performPrimary(st,w,e.a,e.b);
-      } else if (e.k === "ability" && (st.spec || e.by !== st.meSeat)) {
+      } else if (e.k === "ability" && !missionControlsWarrior(st,w) && (st.spec || e.by !== st.meSeat)) {
         const aw = st.warriors[e.by];
         if (e.v1===2 && aw) {
           const target=st.mode===1?st.monsters.find(m=>(m.id&255)===e.tgt):st.warriors[e.tgt];
@@ -3070,11 +3054,14 @@ LYOKO.onEvent = function (ev, data) {
       } else if (e.k === "mon_hit" && st.mode === 1) {
         const mon = st.monsters.find((m) => (m.id & 255) === e.tgt);
         if (mon && (st.spec || e.by !== st.meSeat)) damageMonster(st, mon, (e.v2 & 1) ? e.v1 / 2 : e.v1, !!(e.v2 & 1), e.by, !!(e.v2 & 2));
-      } else if (e.k === "tower_flip" && st.mode === 0) {
-        st.towerOwner = e.by;
-        lyPlaySfx("tower");
-      } else if (e.k === "tower_deact" && st.mode === 1) {
-        triggerCodeLyoko(st, e.by);
+      } else if(e.k==="tower_deact" && st.isHost && e.by===data.s && w && st.mode===1) {
+        const r=data.state;
+        if(r && r.char_id===1 && (r.flags&FLAG_ALIVE) && (r.flags&FLAG_INTERIOR) && !(r.flags&FLAG_CLEAN_TOWER) &&
+            !missionControlsWarrior(st,w)) {
+          const atTerminal={...w,x:r.x,y:r.y,z:r.z,inTower:true,towerIndex:0,alive:true};
+          if(towerInteraction(st,atTerminal)==="terminal" && canUseTowerTerminal(st,atTerminal))
+            finishMatch(st,"Lyoko Warriors","Aelita entered Code Lyoko in the corrupted tower");
+        }
       }
     }
     return true;
@@ -3100,7 +3087,7 @@ LYOKO.applyMonSync = function (ms) {
   }
   if (ms.tower_pct !== undefined) st.towerPct = ms.tower_pct;
   if (ms.team_score !== undefined) st.teamScore = ms.team_score;
-  if ((ms.flags & 1) && !st.deactivated) triggerCodeLyoko(st, 0);
+  if(ms.mission) applyMissionSnapshot(st,ms.mission);
   const byId = new Map((ms.mons || []).map((m) => [m.id, m]));
   for (const m of st.monsters) {
     const src = byId.get(m.id & 255);

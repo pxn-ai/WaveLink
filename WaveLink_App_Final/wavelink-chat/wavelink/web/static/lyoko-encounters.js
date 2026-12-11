@@ -30,8 +30,11 @@ function encounterRoster(sector, wave) {
 
 function nearestWarrior(st, m) {
   let best=null, distance=Infinity;
-  for (const w of st.warriors) {
-    if (!w.alive || w.inTower) continue;
+  const targets=loyalTargets(st);
+  const guards=targets.filter(w=>w.charId!==1);
+  const interrupted=st.mission?.anger>0 && targets.find(w=>w.seat===st.mission.retaliate);
+  if(interrupted) return interrupted;
+  for (const w of guards.length?guards:targets) {
     const d=Math.hypot(w.x-m.x,w.z-m.z,w.y+.8-m.y);
     if (d<distance) { best=w; distance=d; }
   }
@@ -276,7 +279,7 @@ function updateMonsterCast(st,m,dt) {
   const count=name===A.cannons?4:name===A.burst||name===A.krabLaser?3:1;
   while(cast.shots<count && since>=cast.shots*.14) {releaseMonsterShot(st,m);cast.shots++;}
   if([A.crush,A.rush,A.dive,A.stomp].includes(name)) {
-    const w=st.warriors[cast.seat],me=!st.spec?st.warriors[st.meSeat]:null;
+    const w=missionActor(st,cast.seat),me=!st.spec?st.warriors[st.meSeat]:null;
     if(w && name!==A.stomp) {
       if(name===A.dive) {
         const h=cast.aim.y-m.y,dx=cast.aim.x-m.x,dz=cast.aim.z-m.z,len=Math.max(.1,Math.hypot(dx,h,dz));
@@ -337,6 +340,14 @@ function stepMonsterEncounter(st,m,dt) {
   if(m.type===1) {
     const face=m.cast?.name===LY_CAST.freeze?1:m.cast?.name===LY_CAST.ring?2:0;
     m.faceYaw=lerpAngle(m.faceYaw||0,face*Math.PI/2,1-Math.exp(-dt*8));
+  }
+  const captive=missionActor(st,st.mission?.seat);
+  if(st.mission?.phase===LY_PHASE.stalking && captive?.alive && !captive.inTower && !m.cast && m.id%3!==0 && ![2,7].includes(m.type)) {
+    const a=(m.id%5)*Math.PI*2/5;
+    const spot={x:captive.x+Math.sin(a)*3.3,z:captive.z+Math.cos(a)*3.3};
+    if(Math.hypot(m.x-spot.x,m.z-spot.z)>.9) advanceGroundMonster(st,m,spot,LY_MON_DEFS[m.type].spd*1.12,dt);
+    m.yaw=Math.atan2(captive.x-m.x,captive.z-m.z);
+    return;
   }
   const airborne=m.type===2 || m.type===7;
   const dx=w.x-m.x,dz=w.z-m.z,d=Math.hypot(dx,dz);
@@ -605,7 +616,15 @@ function stepMonsterShot(st,p,start,dt) {
       }
     }
   }
-  if(!me?.alive || me.inTower) return false;
+  const ally=st.allyAelita;
+  if(st.isHost && ally?.alive && !ally.inTower && !missionControlsWarrior(st,ally)
+      && projectileDistance(p,start,{x:ally.x,y:ally.y+.85,z:ally.z},id===A.horizontal?5.1:1,id===A.vertical?5.1:1)<=p.rad+.55
+      && !(p.pool && p.allyTick>st.elapsed)) {
+    damageAIAlly(st,p.dmg);
+    if(!p.pool) return true;
+    p.allyTick=st.elapsed+.85;
+  }
+  if(!me?.alive || me.inTower || missionControlsWarrior(st,me)) return false;
   const distance=projectileDistance(p,start,{x:me.x,y:me.y+(p.pool?.18:.88),z:me.z},
     id===A.horizontal?5.1:1,id===A.vertical?5.1:1);
   if ((distance>p.rad+.55 && !mountedShotContact(me,p,start,id===A.horizontal?5.1:1,id===A.vertical?5.1:1))

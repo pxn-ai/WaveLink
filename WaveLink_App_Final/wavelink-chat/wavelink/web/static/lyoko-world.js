@@ -147,6 +147,14 @@ async function openLyokoWorld(st, room) {
     buildCarthageMap(st);
   }
   st.towerY=groundHeightAt(st,0,Infinity,0,0) ?? 0;
+  st.towers=[{x:0,y:st.towerY,z:0}];
+  if (st.mode===1) {
+    // Surveyed tower sites have a walkable approach on the +Z side.
+    const [x,z]=[[7,-65],[4,34],[-125,-23],[-59,-95],[-51,0]][st.sector];
+    st.towers.push({x,y:groundHeightAt(st,x,Infinity,z,0),z});
+    st.mission=newLyokoMission();
+    makeMissionActors(st);
+  }
   if (is3D) {
     buildWayTower(st,st.exterior,mulberry32(st.seed));
     const tw=st.towerMesh;
@@ -166,6 +174,20 @@ async function openLyokoWorld(st, room) {
     const door=new THREE.Mesh(new THREE.CylinderGeometry(1.88,1.96,2.7,20,1,true,-.42,.84),tw.portalMat);
     door.position.y=1.35;
     tw.grp.add(door);
+    if (st.mode===1) {
+      const site=st.towers[1], clean=tw.grp.clone(true);
+      clean.position.set(site.x,site.y,site.z);
+      clean.traverse(part=>{
+        if (part.material===tw.auraMat || part.material===tw.ringMat) {
+          part.material=part.material.clone();
+          part.material.uniforms.uColor.value.setHex(0x63edff);
+          (st.cleanTowerGlow??=[]).push(part.material);
+        } else if(part.material===tw.portalMat) {
+          part.material=part.material.clone();part.material.color.setHex(0x63edff);
+        }
+      });
+      st.exterior.add(clean);
+    }
     buildLyokoTowerInterior(st,chamber);
     for (const pk of st.pickups) {
       pk.mesh=buildPickupMesh(pk.kind,st.grad);
@@ -185,7 +207,8 @@ async function openLyokoWorld(st, room) {
     if (i === st.meSeat && room.mine) {
       const flags=room.mine.flags;
       if (flags!==undefined) {
-        w.inTower=!!(flags & FLAG_INTERIOR);
+        w.inTower=st.mode===1 && !!(flags & FLAG_INTERIOR);
+        w.towerIndex=w.inTower && (flags & FLAG_CLEAN_TOWER) ? 1 : 0;
         w.grounded=!!(flags & FLAG_GROUNDED);
         w.vehicleT=!w.inTower && OWN_VEHICLE[w.charId]!=null && (flags & FLAG_VEHICLE) ? 1 : 0;
         w.vehicleHp=room.mine.vehicle_hp ?? (w.vehicleT ? VEHICLE_MAX_HP : 0);
@@ -199,6 +222,10 @@ async function openLyokoWorld(st, room) {
       w.pitch=room.mine.pitch ?? w.pitch;
     } else if (!w.remote) Object.assign(w,st.spawnPads[i%st.spawnPads.length]);
   });
+  if (st.isHost && room.mon_sync?.mission) {
+    st.wave=room.mon_sync.wave; st.elapsed=Math.max(st.elapsed,room.mon_sync.t/1000);
+    applyMissionSnapshot(st,room.mon_sync.mission);
+  }
   spawnMonstersForWave(st,st.wave);
   st.worldReady=true;
   if (st.pendingMonSync || room.mon_sync) LYOKO.applyMonSync(st.pendingMonSync || room.mon_sync);
@@ -283,10 +310,24 @@ function buildLyokoTowerInterior(st, walls) {
   const terminal=new T.Mesh(new T.PlaneGeometry(2.55,1.28),new T.MeshBasicMaterial({map:tex,side:T.DoubleSide}));
   terminal.position.set(0,LY_LIFT_HEIGHT+1.55,-4.6);
   room.add(terminal);
+  const cleanDisplay=image.cloneNode(false), cleanContext=cleanDisplay.getContext("2d");
+  cleanContext.drawImage(image,0,0); cleanContext.fillStyle="#0c375c"; cleanContext.fillRect(14,97,484,91);
+  cleanContext.fillStyle="#a4fffa";cleanContext.textAlign="center";cleanContext.font="bold 48px monospace";
+  cleanContext.fillText("CODE XANA",256,164);
+  const cleanTex=new T.CanvasTexture(cleanDisplay);cleanTex.colorSpace=T.SRGBColorSpace;
+  st.disposables.push(cleanTex,tex);
+  st.terminalDisplay={material:terminal.material,maps:[tex,cleanTex]};
   const light=new T.PointLight(0x94e5ff,32,45,1);
   light.position.y=16; room.add(light);
   room.visible=false;
   st.scene.add(room); st.interior=room;
+}
+
+function entranceTower(st,w) {
+  return (st.towers||[]).findIndex(site=>{
+    const dx=w.x-site.x,dz=w.z-site.z;
+    return (Math.hypot(dx,dz)<3.5 || (Math.abs(dx)<2 && dz>0 && dz<6.3)) && Math.abs(w.y-site.y)<3;
+  });
 }
 
 function towerInteraction(st,w) {
@@ -299,24 +340,28 @@ function towerInteraction(st,w) {
     if (r < 1.9) return upper ? "descend" : "ascend";
     if (!upper && w.z>3.3) return "exit";
   } else {
-    if ((r<3.5 || (Math.abs(w.x)<2 && w.z>0 && w.z<6.3)) && Math.abs(w.y-st.towerY)<3) return "enter";
+    const site=entranceTower(st,w);
+    if (st.mode===1 && (site===1 || (site===0 && st.mission?.phase>0))) return "enter";
     if (st.transfers?.some(([x,y,z])=>Math.hypot(w.x-x,w.z-z)<2 && Math.abs(y-w.y)<2)) return "transfer";
   }
   return "";
 }
 
 function canUseTowerTerminal(st, warrior) {
-  return warrior && (warrior.charId === 1 || !st.warriors.some(w => w.charId === 1));
+  return st.mode===1 && warrior?.charId===1 && warrior.alive && warrior.inTower &&
+    !warrior.towerIndex && st.mission?.phase>0 && !missionControlsWarrior(st,warrior);
 }
 
 function handleTowerInteraction(st,w) {
-  const action=towerInteraction(st,w);
+  const action=missionControlsWarrior(st,w) ? "" : towerInteraction(st,w);
   const held=LYOKO.keys.has("f") || st.touchBtns.code;
   if (w && held && !st.interactionHeld && action && action!=="terminal") {
     if (action==="enter" || action==="exit") {
+      if (action==="enter") w.towerIndex=entranceTower(st,w);
+      const site=st.towers[w.towerIndex||0];
       w.inTower=action==="enter";
-      w.x=0; w.z=w.inTower?4.5:5.9;
-      w.y=w.inTower?LY_INTERIOR_Y:(groundHeightAt(st,0,Infinity,w.z,0)??st.towerY);
+      w.x=w.inTower?0:site.x; w.z=w.inTower?4.5:site.z+5.9;
+      w.y=w.inTower?LY_INTERIOR_Y:(groundHeightAt(st,w.x,site.y+.8,w.z,0)??site.y);
       w.vehicleT=w.abilityT=w.shieldT=0;
       w.flags &= ~(FLAG_VEHICLE | FLAG_ABILITY | FLAG_SHIELD);
       w.yaw=w.inTower?0:Math.PI; w.pitch=0;
@@ -330,15 +375,11 @@ function handleTowerInteraction(st,w) {
     }
     resolveActorMotion(st,w,actorPosition(w));
     w.vx=w.vy=w.vz=0;
-    w.flags=(w.flags & ~FLAG_INTERIOR) | (w.inTower?FLAG_INTERIOR:0);
+    w.flags=(w.flags & ~(FLAG_INTERIOR|FLAG_CLEAN_TOWER)) | (w.inTower?FLAG_INTERIOR:0) | (w.inTower&&w.towerIndex?FLAG_CLEAN_TOWER:0);
   }
   st.interactionHeld=held;
   st.interaction=action;
-  let terminal = "Claim tower";
-  if (st.mode === 1) {
-    terminal = w?.charId === 1 ? "Hold to enter Code Lyoko" : "Hold to contact Aelita";
-    if (!canUseTowerTerminal(st, w)) terminal = "Aelita must use the terminal";
-  }
+  const terminal=w?.towerIndex ? "Uncorrupted tower" : canUseTowerTerminal(st,w) ? "Hold to enter Code Lyoko" : "Aelita must use the terminal";
   const labels = {
     enter: "Enter tower", exit: "Exit tower", ascend: "Ride lift up", descend: "Ride lift down",
     terminal, transfer: "Transfer to next island",
@@ -420,6 +461,7 @@ function performPrimary(st,w,yaw,pitch) {
   const hand=ch===2 && st.projectiles.some(p=>p.ownerSeat===w.seat && p.hand==="TessenR")?"TessenL":"TessenR";
   const offset=ch===2 ? (hand==="TessenR"?.25:-.25) : 0;
   const projectile=spawnProjectile(st,w.seat,ch,w.x+dx*.85+Math.cos(yaw)*offset,w.y+1.22+dy*.5,w.z+dz*.85-Math.sin(yaw)*offset,dx*speed,dy*speed,dz*speed,def.dmg,life,[.42,.75,.5,.95,.72][ch]);
+  projectile.space=combatSpace(w);
   if(ch===2) projectile.hand=hand;
 }
 

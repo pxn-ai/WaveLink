@@ -19,7 +19,7 @@ const GC_BIOMES = [
 ];
 GC.biomeName = (b) => (GC_BIOMES.find((x) => x[0] === b) || GC_BIOMES[0])[2];
 const GC_LYOKO_MODES = [
-  [0, "PvP + Tower"],
+  [0, "Last Warrior Standing"],
   [1, "X.A.N.A. Co-op"],
 ];
 const GC_LYOKO_SECTORS = [
@@ -257,7 +257,7 @@ GC.renderHome = function () {
       <section class="poster p-lyoko">
         <canvas class="bg" aria-hidden="true"></canvas>
         <h2>Code <em>Lyoko</em></h2>
-        <p class="tag">3D cel-shaded virtual arena across 5 Sectors. Battle in PvP Tower Control or defend the Way Tower from X.A.N.A. waves solo or in co-op.</p>
+        <p class="tag">Survive elimination in PvP, or protect Aelita and reach the corrupted tower in co-op.</p>
         <div class="pick">${GC.pickHtml("lyoko")}</div>
         <div class="ly-opts">
           <div class="ly-modes" role="group" aria-label="Mode">${GC_LYOKO_MODES.map(([id, lbl]) =>

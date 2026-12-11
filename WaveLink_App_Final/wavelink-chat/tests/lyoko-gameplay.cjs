@@ -7,10 +7,12 @@ const root = path.resolve(__dirname, "../wavelink/web/static");
 const assets = path.join(root, "models/lyoko");
 const context = { beginPath() {}, moveTo() {}, lineTo() {}, closePath() {}, fill() {} };
 
+let result;
+global.api=async (url,body)=>{if(body.fin) result=body.fin;};
 global.window = { addEventListener() {} };
 global.document = { createElement: () => ({ getContext: () => context }) };
 global.fetch = async url => new Response(fs.readFileSync(path.join(assets, path.basename(url))));
-for (const file of ["lyoko-world.js", "lyoko-physics.js", "lyoko-vehicles.js", "lyoko-encounters.js", "lyoko.js"]) {
+for (const file of ["lyoko-world.js", "lyoko-physics.js", "lyoko-vehicles.js", "lyoko-encounters.js", "lyoko-mission.js", "lyoko.js"]) {
   vm.runInThisContext(fs.readFileSync(path.join(root, file), "utf8"), { filename: file });
 }
 
@@ -22,10 +24,10 @@ function warrior(charId, seat = 0) {
   };
 }
 
-async function sectorState(sector) {
+async function sectorState(sector,mode=0,chars=[0]) {
   const st = {
-    sector, seed: 67, mode: 0, wave: 1, meSeat: 0, dom: {}, joy: { x: 0, y: 0 },
-    touchBtns: {}, warriors: [warrior(0)], monsters: [], projectiles: [], outEvents: [], elapsed: 0,
+    sector, seed: 67, mode, wave: 1, meSeat: 0, dom: {}, joy: { x: 0, y: 0 },
+    touchBtns: {}, warriors: chars.map((id,i)=>warrior(id,i)), monsters: [], projectiles: [], outEvents: [], elapsed: 0,
   };
   LYOKO.state = st;
   LYOKO.keys.clear();
@@ -45,7 +47,7 @@ function interact(st, w) {
 }
 
 async function checkMap(sector) {
-  const st = await sectorState(sector);
+  const st = await sectorState(sector,1,[1]);
   const w = st.warriors[0];
   for (const { x, y, z } of [...st.spawnPads, ...st.pickups]) {
     const height = groundHeightAt(st, x, y + .1, z, 0);
@@ -69,6 +71,8 @@ async function checkMap(sector) {
   }
 
   Object.assign(w, { x: 0, y: st.towerY, z: 2.5 });
+  assert.equal(towerInteraction(st,w),"","red tower locked before arrival");
+  st.mission.phase=LY_PHASE.stalking;
   interact(st, w);
   assert(w.inTower && (w.flags & FLAG_INTERIOR));
   w.z = 0;
@@ -79,15 +83,12 @@ async function checkMap(sector) {
   assert.equal(towerInteraction(st, w), "terminal");
   LYOKO.keys.add("f");
   stepModeRules(st, 1 / 60);
-  assert.equal(st.towerOwner, w.seat);
-  Object.assign(st, { mode: 1, wave: 5, towerHold: 0 });
-  st.warriors.push(warrior(1, 1));
-  stepModeRules(st, 1 / 60);
-  assert.equal(st.towerHold, 0, "Aelita enters the code when she is on the team");
-  st.warriors.pop();
-  for (let i = 0; i < 185; i++) stepModeRules(st, 1 / 60);
-  assert(st.deactivated);
-  assert.equal(st.outEvents.filter(e => e.k === "tower_deact").length, 1);
+  assert(canUseTowerTerminal(st,w));
+  w.charId=3;stepModeRules(st,1/60);assert.equal(st.towerHold,0);
+  w.charId=1;st.isHost=true;
+  for(let i=0;i<185;i++) stepModeRules(st,1/60);
+  assert.equal(result.winner,"Lyoko Warriors");
+  st.isHost=false;
   LYOKO.keys.clear();
   handleTowerInteraction(st, w);
   w.z = 0;
@@ -309,7 +310,9 @@ async function checkSolidContacts() {
   m.x=7;resolveActorMotion(st,m,start);
   assert(m.x-w.x>=1.439,"monster pursuit cannot move through the warrior");
   for(let sector=0;sector<4;sector++) {
-    const map=await sectorState(sector),actor=map.warriors[0];
+    const map=await sectorState(sector,1,[1]),actor=map.warriors[0];
+    map.mission.phase=LY_PHASE.stalking;
+    map.monsters=[];
     assert.equal(map.killY,map.terrain.meta.seaY);
     Object.assign(actor,{x:0,y:map.towerY,z:9,yaw:0});
     LYOKO.keys.add("w");
@@ -352,12 +355,76 @@ async function checkVehicleShield() {
   console.log("PASS vehicle absorption, destruction, reboarding, replacement, reconnect and spectator HP");
 }
 
+async function checkMissionRules() {
+  const arena=await sectorState(1,0,[0,1,3]);arena.isHost=true;
+  const [odd,aelita,ulrich]=arena.warriors;
+  Object.assign(odd,{x:0,y:arena.towerY,z:3});interact(arena,odd);assert(!odd.inTower);
+  odd.score=999;arena.elapsed=999;stepModeRules(arena,.8);assert(!arena.matchOver);
+  devirtualizeWarrior(arena,odd,1);advance(arena,240);
+  assert(!odd.alive && !arena.matchOver);devirtualizeWarrior(arena,aelita,2);
+  stepModeRules(arena,.8);assert.equal(result.winner,ulrich.name);
+
+  const st=await sectorState(1,1,[1,0,3]);st.isHost=true;st.monsters=[];
+  const [pink,friend,third]=st.warriors,m=st.mission;
+  const until=(condition,seconds=30)=>{
+    for(let i=0;i<seconds*30 && !condition();i++){st.elapsed+=1/30;stepMission(st,1/30);}
+    assert(condition(),"expected mission transition, phase="+m.phase+" seat="+m.seat);
+  };
+  assert.equal(nearestWarrior(st,{x:pink.x,y:pink.y,z:pink.z}).charId===1,false);
+  until(()=>m.phase===LY_PHASE.grabbing);
+  assert.equal(m.seat,pink.seat);
+  const shot={x:m.sx,y:m.sy+2.8,z:m.sz,vx:0,vy:0,vz:10,dmg:10,rad:.2,ownerSeat:friend.seat};
+  assert(missionShotContact(st,shot,{...shot,z:shot.z-1}));
+  assert(!missionControlsWarrior(st,pink));
+  until(()=>m.phase===LY_PHASE.grabbing && m.seat===friend.seat);
+  until(()=>m.converted.includes(friend.seat));
+  assert(isPossessed(st,friend) && !isPossessed(st,pink));
+  pink.hp=73;
+  until(()=>isPossessed(st,pink),45);
+  assert.equal(pink.hp,273);
+  assert(isPossessed(st,friend) && !isPossessed(st,third));
+  st.meSeat=pink.seat;
+  const xyz=actorPosition(pink),n=st.projectiles.length;
+  LYOKO.keys.add("w");advance(st,20);triggerJump(st);firePrimary(st);triggerAbility(st);LYOKO.keys.clear();
+  assert.deepEqual(actorPosition(pink),xyz);assert.equal(st.projectiles.length,n);
+  const guest=await sectorState(1,1,[1,0,3]);
+  applyMissionSnapshot(guest,missionSnapshot(st));
+  assert.equal(guest.warriors[0].hp,273);assert(isPossessed(guest,guest.warriors[1]));
+  LYOKO.state=st;
+  damageCaptive(st,pink,300,third.seat);assert.equal(result.winner,"Lyoko Warriors");
+
+  for(let sector=0;sector<5;sector++) {
+    for(const index of [0,1]) {
+      const mission=await sectorState(sector,1,index?[1]:[0]);
+      mission.isHost=true;mission.monsters=[];
+      const runner=index?mission.warriors[0]:mission.allyAelita;
+      assert.equal(runner.charId,1);
+      mission.mission.phase=index?LY_PHASE.possessed:LY_PHASE.stalking;
+      mission.mission.seat=index?0:255;
+      assert.equal(mission.towers.length,2);
+      for(let i=0;i<2000 && !mission.matchOver;i++) stepCodeRunner(mission,runner,index,.05);
+      assert(mission.matchOver,"runner reaches terminal in "+sector);
+      assert.equal(result.winner,index?"X.A.N.A.":"Lyoko Warriors");
+    }
+  }
+  const ai=await sectorState(2,1,[0,2]);ai.isHost=true;ai.monsters=[];
+  assert.equal(missionTarget(ai),ai.warriors[0]);
+  Object.assign(ai.mission,{phase:LY_PHASE.grabbing,converted:[0],seat:4,age:3.49});
+  ai.allyAelita.hp=100;stepMission(ai,.05);
+  assert(isPossessed(ai,ai.allyAelita) && isPossessed(ai,ai.warriors[0]));
+  assert.equal(ai.allyAelita.hp,300);
+  damageCaptive(ai,ai.allyAelita,300,1);
+  assert.equal(result.winner,"Lyoko Warriors");
+  console.log("PASS elimination, rescue, two simultaneous possessions, both AI code routes in five sectors and AI Aelita corruption");
+}
+
 async function main() {
   for (let sector = 0; sector < 5; sector++) await checkMap(sector);
   for(let sector=0;sector<5;sector++) await checkDeployment(sector);
   await checkSolidContacts();
   await checkVehicleShield();
   await checkEncounters();
+  await checkMissionRules();
   const st = await sectorState(4);
   const w = st.warriors[0];
   checkVehicles(st, w);

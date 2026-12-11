@@ -2,7 +2,7 @@
 
 Mirrors the compact binary framing and x4 event-repetition reliability of
 ``wavelink.games.race`` while supporting 3D coordinates, full-rotation look
-angles, 5 Lyoko Warriors, PvP Tower Control, and Co-op X.A.N.A. wave sync.
+angles, 5 Lyoko Warriors, PvP elimination, and Co-op X.A.N.A. wave sync.
 """
 
 from __future__ import annotations
@@ -12,7 +12,7 @@ import struct
 KIND_STATE = 0x20
 KIND_MON_SYNC = 0x21
 
-MODES = ("PvP + Tower Control", "X.A.N.A. Co-op")
+MODES = ("Last Warrior Standing", "X.A.N.A. Co-op")
 MODE_PVP = 0
 MODE_COOP = 1
 
@@ -50,6 +50,7 @@ EV_NAMES = {
     7: "mon_hit",      # by = seat, tgt = mon_id, v1 = dmg, v2 = crit_eye
     8: "tower_deact",  # by = seat, v1 = wave
     10: "mon_cast",    # host starts a telegraph, a/b/c = aim point, tgt = monster ID, v1 = attack, v2 = target seat
+    11: "xana_fire",   # host-fired attack from a possessed warrior
     9: "player_hurt",  # by = mon_id, tgt = victim seat, v1 = dmg
 }
 EV_CODES = {name: code for code, name in EV_NAMES.items()}
@@ -126,7 +127,7 @@ def pack_state(
 
     evs = tuple(events)[:MAX_EVENTS]
     char_id = max(0, min(len(CHARS) - 1, int(st.get("char_id", 0))))
-    hp = max(0, min(100, int(st.get("hp", 100))))
+    hp = max(0, min(300, int(st.get("hp", 100))))
     flags = _u8(st.get("flags", 1))
     score = _u16(st.get("score", 0))
     kills = _u8(st.get("kills", 0))
@@ -139,7 +140,7 @@ def pack_state(
         seq & 0xFFFF,
         int(t_ms),
         char_id,
-        hp,
+        min(hp, 255),
         flags,
         _i16(st.get("x", 0.0)),
         _i16(st.get("y", 0.0)),
@@ -167,8 +168,10 @@ def pack_state(
             _u8(e.get("v1", 0)),
             _u8(e.get("v2", 0)),
         ))
-    if "vehicle_hp" in st:
-        parts.append(bytes([max(0, min(150, int(st["vehicle_hp"])))]))
+    if "vehicle_hp" in st or hp > 255:
+        parts.append(bytes([max(0, min(150, int(st.get("vehicle_hp", 0))))]))
+    if hp > 255:
+        parts.append(bytes([hp - 255]))
     if ping_ms is not None:
         parts.append(LAT.pack(LAT_MARK, int(ping_ms)))
     return b"".join(parts)
@@ -188,7 +191,7 @@ def unpack_state(data: bytes):
         return None
     need = HEAD.size + nev * EVENT.size
     extra = len(data) - need
-    if extra not in (0, 1, LAT.size, 1 + LAT.size):
+    if extra not in (0, 1, 2, LAT.size, 1 + LAT.size, 2 + LAT.size):
         return None
     events = []
     off = HEAD.size
@@ -203,10 +206,15 @@ def unpack_state(data: bytes):
                 "by": by, "tgt": tgt, "v1": v1, "v2": v2,
             })
     vehicle = {}
-    if extra in (1, 1 + LAT.size):
+    if extra in (1, 2, 1 + LAT.size, 2 + LAT.size):
         if data[need] > 150:
             return None
         vehicle["vehicle_hp"] = data[need]
+        need += 1
+    if extra in (2, 2 + LAT.size):
+        if hp != 255 or not 1 <= data[need] <= 45:
+            return None
+        hp += data[need]
         need += 1
     ping = None
     if len(data) == need + LAT.size:
@@ -225,7 +233,7 @@ def unpack_state(data: bytes):
             "yaw": round((yaw_u16 / 65535.0) * _TWO_PI, 4),
             "pitch": round((pitch_i8 / 127.0) * _HALF_PI, 4),
             **vehicle,
-            "hp": min(100, hp),
+            "hp": hp,
             "char_id": char_id,
             "flags": flags,
             "score": score,
@@ -237,6 +245,34 @@ def unpack_state(data: bytes):
     }
 
 
+# Optional host mission snapshot, appended after the ordinary monster records.
+# Phase, target seat, phase age in tenths, captor and captive positions, captive HP and flags.
+MISSION = struct.Struct(">BBBBH9hHBHB")
+CONVERTED = struct.Struct(">BhhhB")
+MISSION_AXES = ("sx", "sy", "sz", "x", "y", "z", "ax", "ay", "az")
+
+
+def clean_mission(raw):
+    if not isinstance(raw, dict):
+        return None
+    try:
+        phase, seat = int(raw["phase"]), int(raw["seat"])
+        converted = raw["converted"]
+        if not 0 <= phase <= 5 or seat not in (0, 1, 2, 3, 4, 255) or not isinstance(converted, list) or len(converted)>4:
+            return None
+        allies = []
+        for q in converted:
+            owner = int(q["seat"])
+            if owner not in range(4) or any(w["seat"]==owner for w in allies):
+                return None
+            allies.append(dict(seat=owner,hp=_u8(q["hp"]), **{k:_i16(q[k])/100 for k in ("x","y","z")}))
+        return dict(phase=phase, seat=seat, converted=allies, diverted=int(bool(raw["diverted"])),
+                    ahp=min(300,_u16(raw["ahp"])), aflags=_u8(raw["aflags"]), age=_u16(raw["age"]),
+                    hp=min(300,_u16(raw["hp"])), flags=_u8(raw["flags"]), **{k: _i16(raw[k])/100 for k in MISSION_AXES})
+    except (ValueError, OverflowError, TypeError, KeyError):
+        return None
+
+
 def pack_mon_sync(
     room3: bytes,
     wave: int,
@@ -245,6 +281,7 @@ def pack_mon_sync(
     team_score: int,
     t_ms: int,
     mons=(),
+    mission=None,
 ) -> bytes:
     """Pack a lightweight 1 Hz Co-op X.A.N.A. monster reconciliation packet."""
     recs = tuple(mons)[:MAX_MONS]
@@ -267,6 +304,13 @@ def pack_mon_sync(
             _i16(m.get("z", 0.0)),
             _u8(m.get("hp", 0)),
         ))
+    objective = clean_mission(mission)
+    if objective is not None:
+        parts.append(MISSION.pack(objective["phase"], objective["seat"], len(objective["converted"]), objective["diverted"], objective["age"],
+                                  *(_i16(objective[k]) for k in MISSION_AXES), objective["hp"], objective["flags"],
+                                  objective["ahp"], objective["aflags"]))
+        for q in objective["converted"]:
+            parts.append(CONVERTED.pack(q["seat"], _i16(q["x"]), _i16(q["y"]), _i16(q["z"]), q["hp"]))
     return b"".join(parts)
 
 
@@ -275,7 +319,8 @@ def unpack_mon_sync(data: bytes):
     if len(data) < MON_HEAD.size or data[0] != KIND_MON_SYNC:
         return None
     _, room3, wave, tower_pct, flags, n_mons, team_score, t_ms = MON_HEAD.unpack_from(data, 0)
-    if n_mons > MAX_MONS or len(data) != MON_HEAD.size + n_mons * MON_REC.size:
+    end = MON_HEAD.size + n_mons * MON_REC.size
+    if n_mons > MAX_MONS or len(data) < end:
         return None
     mons = []
     off = MON_HEAD.size
@@ -291,7 +336,23 @@ def unpack_mon_sync(data: bytes):
                 "z": z / 100.0,
                 "hp": hp,
             })
+    extra = {}
+    if len(data) > end:
+        if len(data) < end + MISSION.size:
+            return None
+        phase, seat, n, diverted, age, *coords, hp, bits, ahp, aflags = MISSION.unpack_from(data, end)
+        if n > 4 or len(data) != end + MISSION.size + n*CONVERTED.size:
+            return None
+        converted = [dict(seat=i,x=x/100,y=y/100,z=z/100,hp=h) for i,x,y,z,h in
+                     CONVERTED.iter_unpack(data[end+MISSION.size:])]
+        objective = clean_mission(dict(phase=phase, seat=seat, converted=converted, diverted=diverted, age=age, hp=hp, flags=bits,
+                                       ahp=ahp, aflags=aflags,
+                                       **dict(zip(MISSION_AXES, (v/100 for v in coords)))))
+        if objective is None:
+            return None
+        extra["mission"] = objective
     return {
+        **extra,
         "room": room3,
         "wave": wave,
         "tower_pct": min(100, tower_pct),
