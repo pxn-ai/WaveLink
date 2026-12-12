@@ -166,43 +166,14 @@ async function openLyokoWorld(st, room) {
       st.towers.push({x,y:groundHeightAt(st,x,Infinity,z,0),z});
     }
     st.carthageNav=null;
-    st.mission=newLyokoMission();
+    st.mission=newLyokoMission(st.seed);
   }
   parkVehicles(st);
   if(st.mode===1) makeMissionActors(st,st.pendingMonSync?.mission || room.mon_sync?.mission);
   if (is3D) {
-    buildWayTower(st,st.exterior,mulberry32(st.seed));
-    const tw=st.towerMesh;
-    tw.grp.position.set(st.towers[0].x,st.towers[0].y,st.towers[0].z);
-    tw.facade.visible=false;
-    tw.beamMesh.visible=false;
-    tower.scale.setScalar(.025);
-    const wrapper=new THREE.Group();
-    wrapper.position.set(-.7,0,7.8);
-    wrapper.add(tower);
-    tw.grp.add(wrapper);
-    tw.auraMesh.scale.set(.84,.91,.84);
-    tw.auraMesh.position.y=10.1;
-    // A transparent doorway in the roots, facing the arrival route.
-    tw.portalMat.opacity=.32;
-    tw.portalMat.depthWrite=false;
-    const door=new THREE.Mesh(new THREE.CylinderGeometry(1.88,1.96,2.7,20,1,true,-.42,.84),tw.portalMat);
-    door.position.y=1.35;
-    tw.grp.add(door);
-    if (st.mode===1) {
-      const site=st.towers[1], clean=tw.grp.clone(true);
-      clean.position.set(site.x,site.y,site.z);
-      clean.traverse(part=>{
-        if (part.material===tw.auraMat || part.material===tw.ringMat) {
-          part.material=part.material.clone();
-          part.material.uniforms.uColor.value.setHex(0x63edff);
-          (st.cleanTowerGlow??=[]).push(part.material);
-        } else if(part.material===tw.portalMat) {
-          part.material=part.material.clone();part.material.color.setHex(0x63edff);
-        }
-      });
-      st.exterior.add(clean);
-    }
+    st.towerArt=[buildWayTower(st.exterior,tower,st.towers[0],st.mode===1)];
+    st.towerMesh=st.towerArt[0];
+    if (st.mode===1) st.towerArt.push(buildWayTower(st.exterior,tower.clone(true),st.towers[1],false));
     buildLyokoTowerInterior(st,chamber);
     for (const pk of st.pickups) {
       pk.mesh=buildPickupMesh(pk.kind,st.grad);
@@ -295,65 +266,279 @@ function buildDigitalSea(st) {
   st.exterior.add(mesh); st.seaMat=material;
 }
 
+// Preserve the imported tower's alignment with the collision mesh and doorway.
+// The soft aura spans the silhouette in camera-facing space. Normal blending
+// keeps the red visible against the white sky in the Desert and Ice sectors.
+function buildWayTower(world, model, site, corrupted) {
+  const T=THREE, grp=new T.Group();
+  grp.position.set(site.x,site.y,site.z);
+  model.scale.setScalar(.025);
+  const wrapper=new T.Group();
+  wrapper.position.set(-.7,0,7.8);
+  wrapper.add(model);
+  grp.add(wrapper);
+  const auraMat=new T.ShaderMaterial({
+    transparent:true,depthWrite:false,side:T.DoubleSide,
+    uniforms:{uTime:{value:0},uColor:{value:new T.Color(corrupted?0xff1026:0x8ddfff)}},
+    vertexShader:`
+      varying vec2 vPlane;
+      void main(){
+        vec3 center=modelMatrix[3].xyz;
+        vec2 front=cameraPosition.xz-center.xz;
+        front/=max(length(front),.001);
+        vec2 offset=vec2(front.y,-front.x)*position.x;
+        vPlane=vec2(position.x,position.y+12.);
+        gl_Position=projectionMatrix*viewMatrix*vec4(center+vec3(offset.x,position.y,offset.y),1.);
+      }`,
+    fragmentShader:`
+      uniform float uTime;
+      uniform vec3 uColor;
+      varying vec2 vPlane;
+      void main(){
+        float x=vPlane.x, y=vPlane.y;
+        float flow=y*1.6-uTime*3.+sin(x*3.1-y*.8+uTime);
+        float flicker=.5+.3*sin(flow)+.2*sin(2.6*flow+x*2.);
+        float crown=max(0.,y-20.85);
+        float edge=length(vec2(max(abs(x)-1.71,0.),crown*.58));
+        float glow=exp(-edge*(1.9-.8*flicker));
+        float mist=sin(x*19.+sin(flow)*.9+sin(y*1.3-uTime*2.));
+        float wisps=pow(.5+.5*mist,4.)*flicker;
+        float intensity=(glow*(.84+.25*wisps)+.11*wisps*exp(-edge*.48));
+        intensity*=smoothstep(.2,4.8,y)*(1.-smoothstep(23.,25.,y))*(1.-smoothstep(4.,5.,abs(x)));
+        vec3 tint=mix(uColor,vec3(1.),(.1+.42*wisps)*glow*glow);
+        gl_FragColor=vec4(tint,clamp(intensity,0.,1.));
+        #include <colorspace_fragment>
+      }`
+  });
+  const aura=new T.Mesh(new T.PlaneGeometry(10,26),auraMat);
+  aura.position.y=12;
+  grp.add(aura);
+  // The imported shaft is opaque. Tint just its grazing angles so the
+  // exterior glow wraps over the edge instead of ending in a hard cut.
+  const rim=new T.Mesh(new T.CylinderGeometry(1.81,1.81,18.94,64,1,true),new T.ShaderMaterial({
+    uniforms:auraMat.uniforms,transparent:true,depthWrite:false,
+    vertexShader:`
+      varying float vRim;
+      void main(){
+        vec4 p=modelViewMatrix*vec4(position,1.);
+        vRim=pow(1.-max(0.,dot(normalMatrix*normal,normalize(-p.xyz))),1.65);
+        gl_Position=projectionMatrix*p;
+      }`,
+    fragmentShader:`
+      uniform vec3 uColor;
+      varying float vRim;
+      void main(){
+        gl_FragColor=vec4(uColor,.05+.81*vRim);
+        #include <colorspace_fragment>
+      }`
+  }));
+  rim.position.y=11.44;
+  grp.add(rim);
+  world.add(grp);
+  return {grp,auraMat};
+}
+
+function towerTexture(width,height,draw) {
+  const canvas=document.createElement("canvas");
+  canvas.width=width; canvas.height=height;
+  draw(canvas.getContext("2d"));
+  const map=new THREE.CanvasTexture(canvas);
+  map.colorSpace=THREE.SRGBColorSpace;
+  map.anisotropy=4;
+  return map;
+}
+
+function drawTowerLift(c) {
+  c.translate(512,512);
+  const glass=c.createRadialGradient(0,0,0,0,0,512);
+  glass.addColorStop(0,"#7389bd");
+  glass.addColorStop(.85,"#485884");
+  glass.addColorStop(.99,"#263466");
+  glass.addColorStop(1,"#879fd6");
+  c.fillStyle=glass; c.fillRect(-512,-512,1024,1024);
+  c.shadowColor="#97cbff"; c.shadowBlur=38;
+  c.strokeStyle=c.fillStyle="#e2efff";
+  for(const angle of [Math.PI,0,.65,-.65]) {
+    c.save();c.rotate(angle);
+    c.fillRect(-49,362,98,150);
+    c.restore();
+  }
+  for(const [radius,width] of [[386,72],[202,63],[46,38],[486,2]]) {
+    c.beginPath();c.arc(0,0,radius,0,Math.PI*2);
+    c.lineWidth=width;c.stroke();
+  }
+}
+
+function drawTowerCode(c,xana) {
+  const fade=c.createLinearGradient(0,0,0,384);
+  fade.addColorStop(0,"rgba(156,206,255,.24)");
+  fade.addColorStop(.5,"rgba(34,54,149,.76)");
+  fade.addColorStop(1,"rgba(125,158,255,.18)");
+  c.fillStyle=fade;c.fillRect(0,0,512,384);
+  c.textAlign="center";c.shadowColor="#82caff";c.shadowBlur=13;
+  c.font="900 82px sans-serif";c.fillStyle="#e9fbff";
+  c.fillText("C O D E",256,176);
+  c.fillStyle=xana?"#ff633c":"#b5f9ff";
+  c.fillText(xana?"X A N A":"L Y O K O",256,267);
+  c.shadowBlur=0;c.fillStyle="rgba(197,222,255,.28)";
+  for(let y=0;y<384;y+=5) c.fillRect(0,y,512,2);
+}
+
 function buildLyokoTowerInterior(st, walls) {
-  const T=THREE, room=new T.Group();
+  const T=THREE,room=new T.Group();
   room.name="Way Tower interior";
   room.position.y=LY_INTERIOR_Y;
-  // The supplied interior contains the panel geometry with plain white materials.
-  // Draw the display on each panel in its UV space and retain the dark outer shell.
-  const glyphs=document.createElement("canvas"); glyphs.width=128; glyphs.height=256;
-  const ink=glyphs.getContext("2d");
-  ink.fillStyle="#123b61"; ink.fillRect(0,0,128,256);
-  ink.font="10px monospace";
-  const rng=mulberry32(508);
-  for(let row=0;row<24;row++) for(let col=0;col<5;col++) {
-    ink.fillStyle=rng()>.6?"#6ec6e5":"#3480af";
-    ink.fillText(rng()>.5?"01":"10",col*25+3,row*11);
-  }
-  const dataTex=new T.CanvasTexture(glyphs);dataTex.wrapS=dataTex.wrapT=T.RepeatWrapping;
-  dataTex.colorSpace=T.SRGBColorSpace;st.panelData=dataTex;
+  const time={value:0};
+  // One atlas for all the data windows. Keep the GLB's curved panel rows,
+  // but vary which rows light up and move their bits behind fixed borders.
+  const bits=towerTexture(256,256,c=>{
+    const rng=mulberry32(508);
+    c.font="bold 16px monospace";
+    for(let y=0;y<16;y++) for(let x=0;x<24;x++){
+      if (y>=7 && y<=10 && x<18) continue;
+      c.fillStyle=rng()>.4?"#c7f4ff":"#639ccc";
+      c.fillText(rng()>.5?"0":"1",9+x*10,14+y*16);
+    }
+  });
+  bits.wrapT=T.RepeatWrapping;
+  st.disposables.push(bits);
+  const windows=new T.ShaderMaterial({
+    uniforms:{clock:time,bits:{value:bits}},side:T.DoubleSide,transparent:true,depthWrite:false,
+    vertexShader:`
+      varying vec2 vUvPanel;
+      varying vec3 vPos;
+      void main(){
+        vUvPanel=uv;
+        vPos=(modelMatrix*vec4(position,1.)).xyz;
+        gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);
+      }`,
+    fragmentShader:`
+      uniform sampler2D bits;
+      uniform float clock;
+      varying vec2 vUvPanel;
+      varying vec3 vPos;
+      void main(){
+        vec2 p=vUvPanel;
+        float light=.5+.5*sin(vPos.x*.78+vPos.y*.43+vPos.z*.83+clock*.82);
+        float edge=max(abs(p.x-.5),abs(p.y-.5));
+        float frame=smoothstep(.478,.497,edge);
+        float digit=texture2D(bits,vec2(p.x,p.y+.04*clock)).a;
+        vec3 col=mix(vec3(.018,.052,.24),vec3(.22,.72,1.),p.y*p.y*.54+digit*.56+frame*.97);
+        gl_FragColor=vec4(col,.32+light*.58);
+        #include <colorspace_fragment>
+      }`
+  });
+  // A second, dimmer layer behind the model gives the gaps depth, including
+  // the open shaft above and below the two stops.
+  const midnight=new T.ShaderMaterial({
+    uniforms:windows.uniforms,side:T.DoubleSide,
+    vertexShader:windows.vertexShader,
+    fragmentShader:`
+      uniform sampler2D bits;
+      uniform float clock;
+      varying vec3 vPos;
+      void main(){
+        float angle=atan(vPos.x,vPos.z);
+        vec2 cell=vec2(angle*6.3661977,vPos.y*.69-clock*.045);
+        float light=.5+.5*sin(dot(floor(cell),vec2(13.4,19.8))+clock*.5);
+        vec2 p=fract(cell)*1.44-.22;
+        float edge=max(abs(p.x-.5),abs(p.y-.5));
+        float frame=smoothstep(.462,.499,edge);
+        float data=texture2D(bits,p).a;
+        float haze=pow(.5+.5*cos(3.*angle+.2*clock),4.);
+        vec3 col=vec3(.002,.006,.045)+haze*vec3(.009,.019,.12);
+        col+=vec3(.03,.126,.29)*(.15+light*.46)*(.25+frame*.55+data*.67)*(1.-smoothstep(.49,.51,edge));
+        gl_FragColor=vec4(col,1.);
+        #include <colorspace_fragment>
+      }`
+  });
   walls.traverse(part=>{
     if(!part.isMesh) return;
-    const m=part.material, back=m.name==="Material.001";
-    if(back) {m.color.setHex(0x0c203f);m.side=T.DoubleSide;return;}
-    m.color.setHex(0x61b6ef);m.emissive.setHex(0x215281);m.emissiveIntensity=.65;
-    m.map=dataTex;m.emissiveMap=dataTex;m.side=T.DoubleSide;
+    part.material=part.material.name==="Material.001"?midnight:windows;
   });
   room.add(walls);
-  const glow=new T.MeshBasicMaterial({color:0x8bfcff});
-  const diskMat=new T.MeshStandardMaterial({color:0x1061a4,emissive:0x083775,roughness:.38});
+  // Close the open ends of the imported wall with a receding shaft.
+  const shaft=new T.Mesh(new T.CylinderGeometry(12,12,156,64),midnight);
+  shaft.position.y=12;room.add(shaft);
+  const surface=new T.MeshBasicMaterial({map:towerTexture(1024,1024,drawTowerLift),side:T.DoubleSide,toneMapped:false});
+  const rim=new T.MeshBasicMaterial({color:0x354076,side:T.DoubleSide});
+  const platform=new T.CircleGeometry(6.6,112);
   for (const y of [0,LY_LIFT_HEIGHT]) {
-    const disk=new T.Mesh(new T.CylinderGeometry(6.6,6.35,.26,80),diskMat);
-    disk.position.y=y-.13;
-    room.add(disk);
-    for (const radius of [1.35,3.7,6.45]) {
-      const rim=new T.Mesh(new T.TorusGeometry(radius,.035,6,96),glow);
-      rim.rotation.x=Math.PI/2;
-      rim.position.y=y+.025;
-      room.add(rim);
+    const disk=new T.Mesh(platform,y?surface.clone():surface);
+    disk.rotation.x=-Math.PI/2;disk.position.y=y;room.add(disk);
+    const band=new T.Mesh(new T.CylinderGeometry(6.6,6.51,.24,112,1,true),rim);
+    band.position.y=y-.12;room.add(band);
+    if(y) {
+      disk.material.transparent=true; disk.material.depthWrite=false; disk.renderOrder=1;
+      st.upperDisk=disk;
     }
   }
-  const image=document.createElement("canvas"); image.width=512; image.height=256;
-  const c=image.getContext("2d");
-  c.fillStyle="#0c375c"; c.fillRect(0,0,512,256);
-  c.strokeStyle="#80f7ff"; c.lineWidth=4; c.strokeRect(7,7,498,242);
-  c.fillStyle="#a4fffa"; c.textAlign="center"; c.font="28px monospace"; c.fillText("TOWER INTERFACE",256,78);
-  c.font="bold 54px monospace"; c.fillText("CODE LYOKO",256,164);
-  const tex=new T.CanvasTexture(image); tex.colorSpace=T.SRGBColorSpace;
-  const terminal=new T.Mesh(new T.PlaneGeometry(2.55,1.28),new T.MeshBasicMaterial({map:tex,side:T.DoubleSide}));
-  terminal.position.set(0,LY_LIFT_HEIGHT+1.55,-4.6);
-  room.add(terminal);
-  const cleanDisplay=image.cloneNode(false), cleanContext=cleanDisplay.getContext("2d");
-  cleanContext.drawImage(image,0,0); cleanContext.fillStyle="#0c375c"; cleanContext.fillRect(14,97,484,91);
-  cleanContext.fillStyle="#a4fffa";cleanContext.textAlign="center";cleanContext.font="bold 48px monospace";
-  cleanContext.fillText("CODE XANA",256,164);
-  const cleanTex=new T.CanvasTexture(cleanDisplay);cleanTex.colorSpace=T.SRGBColorSpace;
-  st.disposables.push(cleanTex,tex);
-  st.terminalDisplay={material:terminal.material,maps:[tex,cleanTex]};
+  const rays=new T.Mesh(new T.CylinderGeometry(1.6,1.6,LY_LIFT_HEIGHT,48,1,true),
+    new T.ShaderMaterial({
+      uniforms:{clock:time},side:T.DoubleSide,transparent:true,depthWrite:false,blending:T.AdditiveBlending,
+      vertexShader:`
+        varying vec2 coord;
+        void main(){coord=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
+      fragmentShader:`
+        varying vec2 coord;
+        uniform float clock;
+        void main(){
+          float line=sin(coord.x*314.159+clock)*.5+.5;
+          float wave=sin(coord.y*8.-clock*2.)*.5+.5;
+          gl_FragColor=vec4(.36,.58,1.,.026+.058*pow(line,8.)+.04*wave);
+        }`
+    }));
+  rays.position.y=LY_LIFT_HEIGHT/2; room.add(rays);
+  const maps=[false,true].map(xana=>towerTexture(512,384,c=>drawTowerCode(c,xana)));
+  st.disposables.push(...maps);
+  const terminal=new T.Mesh(new T.PlaneGeometry(1.23,.92),new T.MeshBasicMaterial({
+    map:maps[0],side:T.DoubleSide,transparent:true,depthWrite:false
+  }));
+  terminal.position.set(.72,LY_LIFT_HEIGHT+1.51,-4.85);
+  terminal.renderOrder=3;
+  terminal.rotation.x=-.11;
+  const progress=new T.Mesh(new T.PlaneGeometry(1.2,.025),new T.MeshBasicMaterial({color:0xbaffff}));
+  progress.position.set(0,-.37,.006);
+  progress.renderOrder=4;progress.material.transparent=true;
+  terminal.add(progress); room.add(terminal);
+  st.terminalDisplay={terminal,maps,progress,time};
   const light=new T.PointLight(0x94e5ff,32,45,1);
-  light.position.y=16; room.add(light);
-  room.visible=false;
-  st.scene.add(room); st.interior=room;
+  light.position.y=16;room.add(light);
+  room.visible=false;st.scene.add(room);st.interior=room;
+}
+
+const LY_TERMINAL_POSE={
+  chest:[.06,-.09,0],head:[-.08,-.19,0],upperArmR:[-1.19,0,-.22],
+  forearmR:[-.81,0,0],handR:[-.96,0,0]
+};
+
+function updateTowerInterior(st,focus) {
+  const {terminal,maps,progress,time}=st.terminalDisplay;
+  time.value=st.elapsed;
+  terminal.material.map=maps[focus.towerIndex||0];
+  const coder=entityByChar(st,1);
+  const here=coder?.alive && coder.inTower && coder.towerIndex===focus.towerIndex;
+  const held=here ? coder.codeTime || (focus.towerIndex?st.mission?.code:st.towerHold) || 0 : 0;
+  // A floating interface comes to the operator's hand throughout the existing
+  // interaction radius. Keep this a visual action, with no input or position lock.
+  const reach=clamp(held/.24,0,1);
+  terminal.position.x=lerp(.72,here?coder.x+.56:.72,reach);
+  terminal.position.z=lerp(-4.85,here?coder.z-.56:-4.85,reach);
+  if(reach && coder.model?.root?.getObjectByName) {
+    const model=coder.model;
+    model.root.rotation.y=lerpAngle(model.root.rotation.y,Math.PI,reach);
+    for(const name of Object.keys(LY_TERMINAL_POSE)) {
+      const bone=model.root.getObjectByName(name);
+      if(bone) savePoseBone(model,bone);
+    }
+    applyPoseLayer(model,LY_TERMINAL_POSE,reach);
+  }
+  progress.visible=held>0;
+  progress.scale.x=clamp(held/LY_CODE_TIME,0,1);
+  progress.position.x=.6*(progress.scale.x-1);
+  // Fade the upper surface only while the lift travels through it.
+  const below=LY_INTERIOR_Y+LY_LIFT_HEIGHT-focus.y;
+  st.upperDisk.material.opacity=focus.liftTo!=null ? .08+.92*clamp((below-2)/2,0,1) : 1;
 }
 
 function entranceTower(st,w) {

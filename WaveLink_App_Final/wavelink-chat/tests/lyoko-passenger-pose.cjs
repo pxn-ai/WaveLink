@@ -40,7 +40,7 @@ async function main() {
       passenger=await LYOKO.loadModel("aelita");
     const d={charId:id,model,x:0,y:0,z:0,alive:true,vehicleT:1,vx:0,vy:0,vz:0,yaw:Math.PI,grounded:true};
     const a={...rideSocket(d),charId:1,model:passenger,passengerOf:id,alive:true,vx:0,vy:0,vz:0,grounded:false};
-    st.warriors=[d,a];
+    st.warriors=[d,a];st.ride.driver=id;
     await Promise.all([st.boardAsset,st.mantaAsset]);
     const drive=()=>{for(let i=0;i<80;i++) stepVisuals(st,1/60);
       model.root.updateMatrixWorld(true);passenger.root.updateMatrixWorld(true);};
@@ -55,7 +55,19 @@ async function main() {
       const hit=new THREE.Raycaster(from,up.clone().negate()).intersectObject(ve,true)[0];
       return hit?hit.distance-.4:null;
     }
+    function checkGrip() {
+      const back=bone(model,"chest").lerp(bone(model,"head"),kind===0?.16:kind===1?.20:.63);
+      const unbank=model.root.quaternion.clone().invert();
+      for(const [side,sign] of [["L",1],["R",-1]]) {
+        const hand=passenger.root.getObjectByName("hand"+side);
+        const palm=hand.localToWorld(new THREE.Vector3(0,-.055,0)).sub(back).applyQuaternion(unbank);
+        assert(palm.x*sign>.08 && palm.x*sign<.17,"palm stays on its own side of the driver");
+        assert(Math.abs(palm.y)<.055 && palm.z>-.15 && palm.z<-.035,
+          "hands stay braced against the driver's back during motion");
+      }
+    }
     function checkPlatform() {
+      checkGrip();
       for(const side of ["L","R"]) {
         if(kind===1) {
           const seat=contact("thigh"+side);
@@ -68,12 +80,32 @@ async function main() {
       }
     }
     checkPlatform();
-    Object.assign(d,{x:2,z:3,facing:.85,vx:3,vz:1,turnRate:2.3,grounded:false});
+    st.warriors.reverse(); // passengers may render before the vehicles on other stations
+    Object.assign(d,{x:2,z:3,facing:.85,vx:8,vz:4,turnRate:2.3,grounded:false});
     Object.assign(a,rideSocket(d),{vx:d.vx,vz:d.vz});
     drive();
     assert(Math.abs(model.root.rotation.z-passenger.root.rotation.z)<.005,"passenger follows vehicle bank");
     checkPlatform();
-    console.log("PASS mounted rig, deck/seat and bank",LY_CHARS[id].name);
+    st.ride=null;
+    Object.assign(a,{passengerOf:null,grounded:true,vx:0,vz:0});
+    drive();
+    assert.equal(passenger.activeAction,passenger.actions.idle);
+    assert.equal(passenger.poseCount,0,"dismount restores the ordinary animation");
+    // Cancel the terminal hold. The hand has no idle track to undo the pose.
+    if(id===4) {
+      const terminal=new THREE.Mesh(),progress=new THREE.Mesh();
+      st.meSeat=0;st.upperDisk=new THREE.Mesh();
+      st.terminalDisplay={terminal,progress,maps:[{},{}],time:{value:0}};
+      Object.assign(a,{inTower:true,towerIndex:0,y:LY_INTERIOR_Y+LY_LIFT_HEIGHT,z:-4});
+      const hand=passenger.root.getObjectByName("handR"), idle=hand.quaternion.clone();
+      st.towerHold=1.5;drive();
+      assert(progress.visible && progress.scale.x===.5 && hand.quaternion.angleTo(idle)>.5);
+      st.towerHold=0;drive();
+      assert(!progress.visible && hand.quaternion.angleTo(idle)<.001);
+      console.log("PASS terminal hand contact, progress and cancellation");
+    }
+    st.ride={stage:"mounted"};
+    console.log("PASS mounted grip, deck/seat, bank and release",LY_CHARS[id].name);
   }
 }
 main().catch(e=>{console.error(e);process.exitCode=1;});

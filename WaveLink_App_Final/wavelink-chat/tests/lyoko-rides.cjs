@@ -115,7 +115,12 @@ for(const id of [0,2,3,4]) {
 }
 {
   const {st,driver,passenger}=fixture(4,{corrupt:true,ai:true});
-  frame(st); // corrupted AI driver offers and corrupted Aelita accepts
+  st.towers[1].x=-24;
+  frame(st);
+  assert(!st.ride,"corrupted Aelita declines a lift when she can walk");
+  st.colliders[0].minX=-12;
+  st.elapsed+=1;
+  frame(st); // corrupted AI driver offers and corrupted Aelita accepts across a gap
   assert.equal(st.ride.stage,"boarding");
   for(let i=0;i<100;i++) frame(st);
   assert.equal(st.ride.stage,"mounted");

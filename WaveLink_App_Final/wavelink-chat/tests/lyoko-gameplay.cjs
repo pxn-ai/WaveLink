@@ -367,8 +367,41 @@ async function checkMissionRules() {
   stepModeRules(arena,.8);assert.equal(result.winner,ulrich.name);
   console.log("PASS PvP last-warrior-standing and no respawns");
 
+  let encounters=0;
+  const times=new Set();
+  for(let seed=0;seed<10000;seed++) {
+    const m=newLyokoMission(seed), repeat=newLyokoMission(seed);
+    assert.equal(m.encounter,repeat.encounter);
+    assert.equal(m.unlockAt,repeat.unlockAt);
+    assert(m.unlockAt>=15 && m.unlockAt<=45);
+    if(m.encounter) {encounters++;times.add(Math.floor(m.unlockAt));}
+  }
+  assert(encounters>6800 && encounters<7200 && times.size===30);
+  const quiet=await sectorState(1,1,[1]);quiet.isHost=true;
+  const q=quiet.mission, quietRunner=quiet.warriors[0];
+  q.encounter=false;
+  Object.assign(quietRunner,towerDoor(quiet.towers[0]));
+  q.age=q.unlockAt-.01;stepScyphozoaHost(quiet,.01);
+  assert.equal(towerInteraction(quiet,quietRunner),"");
+  q.age=q.unlockAt;stepScyphozoaHost(quiet,.01);
+  assert.equal(q.phase,LY_PHASE.clear);assert.equal(towerInteraction(quiet,quietRunner),"enter");
+  q.age=1000;stepScyphozoaHost(quiet,.01);assert.equal(q.target,255);
+  const copy=await sectorState(1,1,[1]);applyMissionSnapshot(copy,missionSnapshot(quiet),true);
+  assert(!copy.mission.arrived && copy.mission.phase===LY_PHASE.clear);
+  const coder=copy.warriors[0];Object.assign(coder,{inTower:true,towerIndex:0});
+  assert(canUseTowerTerminal(copy,coder));
+  copy.isHost=true;
+  Object.assign(coder,{x:0,y:LY_INTERIOR_Y+LY_LIFT_HEIGHT,z:-4.5});
+  LYOKO.keys.add("f");
+  for(let i=0;i<185 && !copy.matchOver;i++) stepModeRules(copy,1/60);
+  LYOKO.keys.clear();
+  assert.equal(copy.mission.phase,LY_PHASE.clear);
+  assert(copy.matchOver && result.winner==="Lyoko Warriors");
+  console.log("PASS randomized co-op schedule",encounters,"of 10000, quiet unlock, replication and Code Lyoko victory");
+
   // --- Scyphozoa targets Aelita first even when she is AI-controlled.
   const ai=await sectorState(1,1,[0,2]);ai.isHost=true;ai.monsters=[];
+  ai.mission.encounter=true;
   assert(ai.allyAelita && ai.allyAelita.charId===1,"AI Aelita joins a team without Aelita");
   assert.equal(chooseScyTarget(ai),ai.allyAelita,"the AI Aelita is the first target, not a human warrior");
   assert.equal(ai.mission.roster.used,(1<<0)|(1<<2)|(1<<1),"registry holds both humans and the AI Aelita");
@@ -404,7 +437,8 @@ async function checkMissionRules() {
     assert(condition(),"expected mission transition "+label+", phase="+m.phase+" target="+m.target+" age="+m.age.toFixed(2));
   };
   assert.equal(chooseScyTarget(st),pink);
-  until(()=>m.phase===LY_PHASE.stalking,25,"arrival");
+  m.encounter=true;
+  until(()=>m.phase===LY_PHASE.stalking,LY_COOP.latest+1,"arrival");
   const victimAt=Math.hypot(m.sx-pink.x,m.sz-pink.z);
   assert(victimAt>=8,"the Scyphozoa never appears on top of its victim ("+victimAt.toFixed(1)+")");
   assert(m.sy>pink.y+3,"it arrives above the victim");
@@ -619,8 +653,9 @@ async function checkLayouts() {
         if(index2) {runner.corrupt=true;run.mission.phase=LY_PHASE.possessed;run.mission.target=1;}
         else run.mission.phase=LY_PHASE.stalking;
         run.mission.age=-1e9;
-        runner.cooldown=Infinity; // Prove ordinary ground + shared transfer reachability.
+        runner.cooldown=index2?0:Infinity; // Corrupted Aelita must choose ground even with wings available.
         for(let i=0;i<5000 && !run.matchOver;i++) {run.elapsed+=.05;stepCodeRunner(run,runner,index2,.05);}
+        if(index2) assert.equal(runner.cooldown,0,"corrupted Aelita used wings on a walkable layout");
         assert(run.matchOver,`${index2?"corrupted":"loyal"} runner reaches tower ${index2} in ${s.name} layout ${index}`);
         assert.equal(result.winner,index2?"X.A.N.A.":"Lyoko Warriors");
       }
