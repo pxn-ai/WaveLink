@@ -17,16 +17,22 @@ for (const file of ["lyoko-world.js", "lyoko-physics.js", "lyoko-nav.js", "lyoko
 }
 
 const CFG = {
-  separation: .65,          // minimum tower separation as a share of the practical diameter
+  separation: .65,          // unchanged Carthage survey target
   spawnRange: [.70, .90],   // preferred team distance from the corrupted tower
-  flight: 1.25,             // open sectors: flight detour factor on the straight 3D distance
-  maxSites: 8,
-  minSiteGap: 22,           // minimum straight distance between two candidate sites
+  maxSites: 14,            // broader surface candidates; Carthage keeps the old search
+  minSiteGap: 18,
   transferGap: 9,           // keep rings free
-  layoutsPerPair: 1,
+  transferCost: 4,          // distance-equivalent cost of an explicit forward ring interaction
+  surfacePercentile: .25,  // target the best quartile of valid, spawnable pairs
+  surfaceMaxRatio: .83,    // target at least 75% of the longest validated route
+  minPhysicalSep: [135, 150, 125, 135],      // towers in different regions, not opposite sides of one wall
+  minSpawnRed: 48,         // includes margin for the spread of individual pads
+  minSpawnClean: 33,
+  minSpawnRoute: 34,       // route cost kept meaningful even if a ring is nearby
 };
 
 const round = (v, n = 2) => Math.round(v * 10 ** n) / 10 ** n;
+const persistedSite=(x,y,z)=>({x:round(x,2),y:round(y,3),z:round(z,2)});
 
 function rootSupport(st, s) {
   let support = 0, total = 0;
@@ -92,11 +98,9 @@ function validateSite(st, grid, mainComp, s) {
   return {support};
 }
 
-function practical(st, field, grid, from, to) {
+function surfaceAccessDistance(field, grid, to) {
   const k = nearestWalkable(grid, to.x, to.z, grid.cell * 1.5, to.y);
-  const path = k >= 0 ? field[k] : Infinity;
-  if (!st.terrain) return path;
-  return Math.min(path, CFG.flight * Math.hypot(to.x - from.x, to.y - from.y, to.z - from.z));
+  return k >= 0 ? field[k] : Infinity;
 }
 
 function arrivalLayout(st, grid, comp, anchor, avoid) {
@@ -140,35 +144,57 @@ async function survey(sector) {
   const grid = buildNavGrid(st, {cell: sector === 4 ? 1 : 2, components: false, margin: sector === 4 ? LY_NAV.margin : 0});
   // Transfer rings take a warrior to the next ring in the list.
   if (st.terrain) {
-    const rings = st.transfers.map(([x, y, z]) => nearestWalkable(grid, x, z, 3, y));
+    const rings = st.transfers.map(([x, y, z]) => {
+      const k = nearestWalkable(grid, x, z, 1.95, y);
+      return k >= 0 && Math.abs(navPoint(grid, k).y - y) < 1.9 ? k : -1;
+    });
     rings.forEach((a, i) => {
       const b = rings[(i + 1) % rings.length];
       if (a < 0 || b < 0) return;
       if (!grid.links.has(a)) grid.links.set(a, []);
-      grid.links.get(a).push({to: b, cost: 4});
-      if (!grid.links.has(b)) grid.links.set(b, []);
-      grid.links.get(b).push({to: a, cost: 40});   // reverse travel needs the full ring loop or flight
+      grid.links.get(a).push({to: b, cost: CFG.transferCost});
     });
   }
   navComponents(st, grid);
   const mainComp = grid.sizes.indexOf(Math.max(...grid.sizes));
+  const backwards = g => {
+    const links = new Map();
+    for (const [from, outgoing] of g.links) for (const {to, cost} of outgoing) {
+      if (!links.has(to)) links.set(to, []);
+      links.get(to).push({to:from, cost});
+    }
+    return {...g, links};
+  };
   const walkable = [];
   for (let k = 0; k < grid.comp.length; k++) if (grid.comp[k] === mainComp) walkable.push(k);
   // Candidate pool on a stride, then validate.
   const stride = 1;
   const pool = [];
+  const surveyed = new Set();
   for (const k of walkable) {
     const i = k % grid.w, j = (k - i) / grid.w;
     if (i % stride || j % stride) continue;
-    const s = navPoint(grid, k);
-    const ok = validateSite(st, grid, mainComp, s);
-    if (ok) pool.push({...s, k, support: ok.support});
+    const p = navPoint(grid, k);
+    // A finer placement survey for the two narrow sectors; traversal still uses
+    // the same two-unit grid, collision geometry, and transfer anchors.
+    const offsets=st.terrain && (sector===0 || sector===3)
+      ? [[0,0],[1,0],[0,1],[1,1]] : [[0,0]];
+    for(const [dx,dz] of offsets) {
+      const x=p.x+dx,z=p.z+dz,key=x+":"+z;
+      if(surveyed.has(key)) continue;
+      surveyed.add(key);
+      const y=dx||dz?groundHeightAt(st,x,p.y+1.2,z,0,true):p.y;
+      if(y==null || Math.abs(y-p.y)>.95) continue;
+      const s=st.terrain?persistedSite(x,y,z):{x,y,z};
+      const ok=validateSite(st,grid,mainComp,s);
+      if(ok) pool.push({...s,k,support:ok.support});
+    }
   }
   // Always consider the historical sites so existing play remains available.
   for (const site of legacy) {
     const k = nearestWalkable(grid, site.x, site.z, 2.5, site.y, mainComp);
     if (k < 0) continue;
-    const s = {...navPoint(grid, k), x: site.x, z: site.z, y: site.y};
+    const s = st.terrain?persistedSite(site.x,site.y,site.z):{x:site.x,y:site.y,z:site.z};
     const ok = validateSite(st, grid, mainComp, s);
     if (ok && !pool.some(p => Math.hypot(p.x - s.x, p.z - s.z) < 1)) pool.push({...s, k, support: ok.support, legacy: true});
   }
@@ -181,11 +207,17 @@ async function survey(sector) {
     st.towers = list;
     navBlockTowers(st, copy, {clearEdges: false, components: false});
     st.towers = [];
+    copy.ringsClear=[...grid.links].every(([from, edges])=>Number.isFinite(copy.heights[from])
+      && edges.every(({to})=>Number.isFinite(copy.heights[to])));
+    copy.links=new Map([...grid.links].filter(([from])=>Number.isFinite(copy.heights[from]))
+      .map(([from,edges])=>[from,edges.filter(({to})=>Number.isFinite(copy.heights[to]))]));
     navComponents(st, copy);
     return copy;
   };
   const doorOpen = (g, site) => {
     const k = nearestWalkable(g, site.x, site.z + 8.4, g.cell * 1.5, site.y);
+    const doorY=groundHeightAt(st,site.x,site.y+.8,site.z+5.85,0,true);
+    if(doorY==null || Math.abs(doorY-site.y)>1) return false;
     const largest = g.sizes.indexOf(Math.max(...g.sizes));
     return k >= 0 && g.comp[k] === largest;
   };
@@ -202,7 +234,7 @@ async function survey(sector) {
       const g = withTowers([p]);
       const open = doorOpen(g, p), cut = sector === 4 ? cutOff(g) : 0;
       if (process.env.SURVEY_DEBUG) console.log("  site", p.x, round(p.y, 2), p.z, "door", open, "cut", cut, "limit", Math.round(splitLimit));
-      verdict.set(p, open && cut <= splitLimit);
+      verdict.set(p, open && cut <= splitLimit && g.ringsClear);
     }
     return verdict.get(p);
   };
@@ -212,12 +244,13 @@ async function survey(sector) {
   const first = seeds.find(acceptable);
   if (!first) throw Error("not enough reachable tower sites in sector " + sector);
   const sites = [first];
-  while (sites.length < CFG.maxSites) {
+  const siteCap = st.terrain ? CFG.maxSites : 8;
+  while (sites.length < siteCap) {
     const scored = [];
     for (const p of pool) {
       if (verdict.get(p) === false) continue;
       const gap = Math.min(...sites.map(s => Math.hypot(s.x - p.x, s.z - p.z)));
-      if (gap >= CFG.minSiteGap) scored.push([gap * (.8 + .2 * p.support), p]);
+      if (gap >= (st.terrain ? (sector===0 || sector===3 ? 12 : CFG.minSiteGap) : 22)) scored.push([gap * (.8 + .2 * p.support), p]);
     }
     scored.sort((a, b) => b[0] - a[0]);
     const best = scored.find(([, p]) => acceptable(p));
@@ -225,11 +258,35 @@ async function survey(sector) {
     sites.push(best[1]);
   }
   for (const s of pool.filter(p => p.legacy)) {
-    if (!sites.includes(s) && sites.length < CFG.maxSites + 2 && acceptable(s)) sites.push(s);
+    if (!sites.includes(s) && sites.length < siteCap + 2 && acceptable(s)) sites.push(s);
   }
   if (sites.length < 2) throw Error("not enough reachable tower sites in sector " + sector);
   // Navigable distance fields from each site's door approach.
-  const doorCell = s => nearestWalkable(grid, s.x, s.z + 8.4, grid.cell * 1.5, s.y, mainComp);
+  const doorCellOn = (g,s,comp=-1) => nearestWalkable(g,s.x,s.z+8.4,g.cell*1.5,s.y,comp);
+  const doorCell = s => doorCellOn(grid,s,mainComp);
+  if (sector===3) {
+    // Farthest-point sampling alone can pick both ends of a fast transfer shortcut.
+    // Rank the denser Mountain pool by usable distance in both directions first.
+    const metrics=pool.map(p=>({p, k:doorCell(p)})).filter(q=>q.k>=0);
+    const distances=new Map();
+    for(const {k} of metrics) if(!distances.has(k)) distances.set(k,navDistances(st,grid,k));
+    const best=[];
+    for(let i=0;i<metrics.length;i++) for(let j=0;j<i;j++) {
+      const a=metrics[i],b=metrics[j],physical=Math.hypot(a.p.x-b.p.x,a.p.z-b.p.z);
+      if(physical<CFG.minPhysicalSep[sector]) continue;
+      const sep=Math.min(distances.get(a.k)[b.k],distances.get(b.k)[a.k]);
+      if(Number.isFinite(sep)) best.push({a:a.p,b:b.p,sep,physical});
+    }
+    const accepted=[];
+    const gap=(a,b)=>Math.hypot(a.x-b.x,a.z-b.z);
+    for(const {a,b} of best.sort((u,v)=>v.sep-u.sep || v.physical-u.physical)) {
+      if(accepted.some(([x,y])=>Math.min(Math.max(gap(x,a),gap(y,b)),Math.max(gap(x,b),gap(y,a)))<9)) continue;
+      if(!acceptable(a) || !acceptable(b)) continue;
+      accepted.push([a,b]);
+      for(const p of [a,b]) if(!sites.includes(p)) sites.push(p);
+      if(accepted.length===5) break;
+    }
+  }
   const fields = sites.map(s => navDistances(st, grid, doorCell(s)));
   // Practical diameter over a spread sample of the main floor.
   const sample = [];
@@ -237,22 +294,26 @@ async function survey(sector) {
   for (let n = 0; n < walkable.length; n += sampleStride) sample.push(navPoint(grid, walkable[n]));
   let diameter = 0;
   sites.forEach((s, i) => {
-    for (const p of sample) diameter = Math.max(diameter, practical(st, fields[i], grid, s, p));
+    for (const p of sample) diameter = Math.max(diameter, surfaceAccessDistance(fields[i], grid, p));
   });
   // A second sweep from the sample point farthest from site 0 tightens the estimate.
-  const far = sample.reduce((a, p) => (practical(st, fields[0], grid, sites[0], p) > practical(st, fields[0], grid, sites[0], a) ? p : a), sample[0]);
+  const far = sample.reduce((a, p) => (surfaceAccessDistance(fields[0], grid, p) > surfaceAccessDistance(fields[0], grid, a) ? p : a), sample[0]);
   const farField = navDistances(st, grid, nearestWalkable(grid, far.x, far.z, 3, far.y, mainComp));
-  for (const p of sample) diameter = Math.max(diameter, practical(st, farField, grid, far, p));
+  for (const p of sample) diameter = Math.max(diameter, surfaceAccessDistance(farField, grid, p));
   diameter = Math.min(diameter, 2 * (st.mapRadius || 140));
   // Ordered tower pairs, measured with both towers standing.
   const pairs = [];
   for (let a = 0; a < sites.length; a++) for (let b = 0; b < sites.length; b++) {
-    if (a === b) continue;
+    if (a === b || (st.terrain && Math.hypot(sites[a].x-sites[b].x,sites[a].z-sites[b].z)<CFG.minPhysicalSep[sector])) continue;
     const g = withTowers([sites[a], sites[b]]);
-    if (!doorOpen(g, sites[a]) || !doorOpen(g, sites[b])) continue;
-    const field = navDistances(st, g, nearestWalkable(g, sites[a].x, sites[a].z + 8.4, g.cell * 1.5, sites[a].y));
-    const sep = practical(st, field, g, sites[a], {...sites[b], z: sites[b].z + 8.4});
-    if (Number.isFinite(sep)) pairs.push({a, b, sep, grid: g, field});
+    if (!g.ringsClear || !doorOpen(g, sites[a]) || !doorOpen(g, sites[b])) continue;
+    const ka=doorCellOn(g,sites[a]), kb=doorCellOn(g,sites[b]);
+    const field = navDistances(st, g, ka);
+    const reverse = st.terrain ? backwards(g) : g;
+    const fromSpawnToRed = st.terrain ? navDistances(st, reverse, ka) : field;
+    const directionalSep = field[kb], reverseSep = fromSpawnToRed[kb];
+    const sep = Math.min(directionalSep, reverseSep);
+    if (Number.isFinite(sep)) pairs.push({a, b, sep, directionalSep, reverseSep, grid: g, reverse, field:fromSpawnToRed});
   }
   pairs.sort((p, q) => q.sep - p.sep);
   if (process.env.SURVEY_DEBUG) {
@@ -269,39 +330,77 @@ async function survey(sector) {
     chosen = pairs.filter(p => p.sep >= threshold);
   }
   if (chosen.length < 2) chosen = pairs.slice(0, 2);
+  // Evaluate arrival validity before imposing the surface percentile. A widely separated
+  // pair that leaves no defensible point to deploy all four seats is not a valid layout.
+  if (st.terrain) chosen=pairs;
   // Arrival areas for each pair.
   const layouts = [];
   for (const pair of chosen) {
     const corrupt = sites[pair.a], clean = sites[pair.b];
     const g = pair.grid, largest = g.sizes.indexOf(Math.max(...g.sizes));
-    const cleanField = navDistances(st, g, nearestWalkable(g, clean.x, clean.z + 8.4, g.cell * 1.5, clean.y));
+    const cleanField = navDistances(st, pair.reverse, doorCellOn(g,clean));
     const options = [];
     let tier = -1;
-    for (const [lo, hi] of [CFG.spawnRange, [.6, .95], [.5, 1.0]]) {
+    const bands=st.terrain?[[CFG.minSpawnRoute / diameter, Infinity]]:[CFG.spawnRange,[.6,.95],[.5,1.0]];
+    for (const [lo, hi] of bands) {
       tier++;
       for (const p of sample.concat(walkable.filter((_, n) => n % Math.max(1, Math.floor(walkable.length / 1600)) === 0).map(k => navPoint(grid, k)))) {
         const kp = nearestWalkable(g, p.x, p.z, g.cell, p.y);
         if (kp < 0 || g.comp[kp] !== largest) continue;   // the arrival floor reaches both doors
-        const d = practical(st, pair.field, g, corrupt, p);
+        if (st.terrain && (Math.hypot(corrupt.x-p.x,corrupt.z-p.z)<CFG.minSpawnRed+5
+          || Math.hypot(clean.x-p.x,clean.z-p.z)<CFG.minSpawnClean+5)) continue;
+        const d = pair.field[kp];
         if (d < lo * diameter || d > hi * diameter) continue;
-        const toClean = practical(st, cleanField, g, clean, p);
-        if (toClean < Math.max(30, .25 * diameter)) continue;
-        options.push({p, d, toClean, score: -Math.abs(d / diameter - .8) * 100 + Math.min(toClean, 120) * .05});
+        const toClean = cleanField[kp];
+        if (!Number.isFinite(toClean) || toClean < (st.terrain?CFG.minSpawnRoute:Math.max(30,.25*diameter))) continue;
+        const target=Math.min(.8*diameter,Math.max(72,pair.sep*.92));
+        options.push({p, d, toClean, score:st.terrain
+          ? -Math.abs(d-target)*.55 + Math.min(toClean,180)*.28
+          : -Math.abs(d/diameter-.8)*100+Math.min(toClean,120)*.05});
       }
       if (options.length) break;
     }
-    options.sort((x, y) => y.score - x.score);
-    for (const option of options.slice(0, 40)) {
+    // The nominated Forest deployment anchors completed both ground-only code
+    // runs through actual movement/tower interactions, including near ledges.
+    // They still undergo the normal geometry and spawn checks; scoring takes
+    // over if the terrain changes and the anchors are no longer candidates.
+    const preferred=sector===0 ? [
+      {red:[2.17,-4.83], clean:[2.17,-170.83], x:17.17,z:-126.83},
+      {red:[2.17,-170.83], clean:[-5.83,27.17], x:25.17,z:53.17},
+    ].find(p=>Math.hypot(corrupt.x-p.red[0],corrupt.z-p.red[1])<.1 &&
+      Math.hypot(clean.x-p.clean[0],clean.z-p.clean[1])<.1) : null;
+    const pinned=p=>preferred && Math.hypot(p.x-preferred.x,p.z-preferred.z)<.1 ? 1 : 0;
+    options.sort((x, y) => pinned(y.p)-pinned(x.p) || y.score-x.score);
+    for (const option of options.slice(0, st.terrain?85:40)) {
       const anchor = option.p;
-      const arrival = arrivalLayout(st, grid, mainComp, anchor, [corrupt, clean]);
+      const arrival = arrivalLayout(st, g, largest, anchor, [corrupt, clean]);
       if (!arrival) continue;
-      layouts.push({t: [pair.a, pair.b], sep: round(pair.sep, 1), spawn: round(option.d, 1), toClean: round(option.toClean, 1), tier, ...arrival});
+      const deploy = st.terrain ? arrival.pads.map(([x,y,z]) => ({
+        red: Math.hypot(x-corrupt.x,z-corrupt.z), clean: Math.hypot(x-clean.x,z-clean.z),
+        k: nearestWalkable(g, x, z, g.cell, y, largest),
+      })) : [];
+      if (deploy.some(({red,clean,k})=>red<CFG.minSpawnRed || clean<CFG.minSpawnClean ||
+        k<0 || !Number.isFinite(pair.field[k]) || !Number.isFinite(cleanField[k]) ||
+        pair.field[k]<CFG.minSpawnRoute-5 || cleanField[k]<CFG.minSpawnRoute-5)) continue;
+      layouts.push({t: [pair.a, pair.b], sep: round(pair.sep, 1), spawn: round(option.d, 1), toClean: round(option.toClean, 1), tier,
+        ...(st.terrain ? {routeAB:round(pair.directionalSep,1), routeBA:round(pair.reverseSep,1),
+          physicalSep:round(Math.hypot(corrupt.x-clean.x,corrupt.z-clean.z),1)} : {}), ...arrival});
       break;
     }
   }
   if (!layouts.length) throw Error("no layout in sector " + sector);
-  // Arrivals outside the 70-90% band are kept only where the band yields fewer than two layouts.
-  if (layouts.filter(l => l.tier === 0).length >= 2) {
+  if (st.terrain) {
+    // Choose the best quartile of distinct tower pairs. Preserve random tower assignment
+    // in both orientations whenever safe, and prefer at least two distinct site pairs.
+    const ranked=[...new Map(layouts.map(l=>[l.t.slice().sort((a,b)=>a-b).join(":"),l.sep]))]
+      .sort((a,b)=>b[1]-a[1]);
+    const top=ranked.slice(0,Math.min(4,Math.max(2,Math.ceil(ranked.length*CFG.surfacePercentile))));
+    const eligible=top.filter(([,sep])=>sep>=ranked[0][1]*CFG.surfaceMaxRatio);
+    const keep=new Set((eligible.length>=2?eligible:top.slice(0,2)).map(([key])=>key));
+    for(let i=layouts.length-1;i>=0;i--) if(!keep.has(layouts[i].t.slice().sort((a,b)=>a-b).join(":"))) layouts.splice(i,1);
+  }
+  // Arrivals outside the 70-90% band are kept only where Carthage has too few alternatives.
+  if (!st.terrain && layouts.filter(l => l.tier === 0).length >= 2) {
     for (let i = layouts.length - 1; i >= 0; i--) if (layouts[i].tier !== 0) layouts.splice(i, 1);
   }
   for (const l of layouts) delete l.tier;
@@ -318,13 +417,28 @@ async function survey(sector) {
 }
 
 async function main() {
-  const sectors = [];
+  const file=path.join(assets,"tower-sites.json");
   const only = process.env.SURVEY_ONLY != null ? +process.env.SURVEY_ONLY : -1;
-  for (let sector = 0; sector < 5; sector++) if (only < 0 || only === sector) sectors.push(await survey(sector));
-  if (only >= 0) { console.log("SURVEY_ONLY: not writing"); return; }
-  const out = {version: 1, generator: "tools/build_lyoko_tower_sites.cjs", config: CFG, sectors};
-  fs.writeFileSync(path.join(assets, "tower-sites.json"), JSON.stringify(out));
-  console.log("wrote", path.join(assets, "tower-sites.json"));
+  const preserveCarthage=process.env.SURVEY_REBUILD_CARTHAGE!=="1";
+  const existing=preserveCarthage && fs.existsSync(file)?JSON.parse(fs.readFileSync(file,"utf8")).sectors[4]:null;
+  const sectors = [];
+  for (let sector = 0; sector < 5; sector++) if (only < 0 || only === sector) {
+    if(sector===4 && only<0 && existing) sectors.push(existing);
+    else sectors.push(await survey(sector));
+  }
+  if(only>=0 && process.env.SURVEY_WRITE!=="1") {console.log("SURVEY_ONLY: not writing");return;}
+  const output={version:2,generator:"tools/build_lyoko_tower_sites.cjs",config:CFG,sectors};
+  if(only>=0) {
+    const previous=JSON.parse(fs.readFileSync(file,"utf8"));
+    if(previous.version!==output.version || previous.sectors.length!==5 || only>=5)
+      throw Error("Partial survey requires existing version-2 data and a valid sector");
+    output.sectors=previous.sectors.slice();
+    output.sectors[only]=sectors[0];
+  }
+  const tmp=file+"."+process.pid+".tmp";
+  fs.writeFileSync(tmp,JSON.stringify(output));
+  fs.renameSync(tmp,file);
+  console.log("wrote",file);
 }
 
 main().catch(error => { console.error(error); process.exitCode = 1; });

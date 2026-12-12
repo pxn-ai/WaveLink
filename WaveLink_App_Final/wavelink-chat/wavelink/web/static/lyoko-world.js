@@ -167,8 +167,9 @@ async function openLyokoWorld(st, room) {
     }
     st.carthageNav=null;
     st.mission=newLyokoMission();
-    makeMissionActors(st);
   }
+  parkVehicles(st);
+  if(st.mode===1) makeMissionActors(st,st.pendingMonSync?.mission || room.mon_sync?.mission);
   if (is3D) {
     buildWayTower(st,st.exterior,mulberry32(st.seed));
     const tw=st.towerMesh;
@@ -385,7 +386,7 @@ function canUseTowerTerminal(st, warrior) {
 }
 
 function handleTowerInteraction(st,w) {
-  const action=missionControlsWarrior(st,w) || w?.virtT>0 || w?.gone ? "" : towerInteraction(st,w);
+  const action=missionControlsWarrior(st,w) || w?.virtT>0 || w?.gone || w?.passengerOf!=null ? "" : towerInteraction(st,w);
   const held=LYOKO.keys.has("f") || st.touchBtns.code;
   if (w && held && !st.interactionHeld && action && action!=="terminal") {
     if (action==="enter" || action==="exit") {

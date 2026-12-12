@@ -114,6 +114,34 @@ function vehicleBodies(kind,visit) {
   }
 }
 
+// Rendering, collision, respawns and steering must agree on the parked hull.
+function visitParkedBodies(pk,visit,yaw=pk.yaw ?? Math.atan2(-pk.x,-pk.z)) {
+  const cs=Math.cos(yaw),sn=Math.sin(yaw);
+  vehicleBodies(pk.kind,(x,y,z,r,h)=>visit(pk.x+cs*x+sn*z,pk.y+y+.18,pk.z+cs*z-sn*x,r,h));
+}
+
+function parkVehicles(st) {
+  for(const pk of st.pickups) pk.yaw=Math.atan2(-pk.x,-pk.z);
+  const manta=st.pickups.find(pk=>pk.kind===4);
+  if(!manta) return;
+  const obstacles=st.spawnPads.map(p=>({x:p.x,z:p.z,r:.46}));
+  for(const pk of st.pickups) if(pk.kind<3) {
+    visitParkedBodies(pk,(x,y,z,r)=>obstacles.push({x,z,r}));
+  }
+  // Keep the surveyed pickup position. Try the smallest turns first.
+  const start=manta.yaw;
+  let best=-Infinity;
+  for(let i=0;i<36;i++) {
+    const yaw=start+(i%2 ? 1 : -1)*Math.ceil(i/2)*Math.PI/18;
+    let gap=Infinity;
+    visitParkedBodies(manta,(x,y,z,r)=>{
+      for(const p of obstacles) gap=Math.min(gap,Math.hypot(p.x-x,p.z-z)-p.r-r);
+    },yaw);
+    if(gap>best) {best=gap;manta.yaw=yaw;}
+    if(gap>=.12) break;
+  }
+}
+
 function bodyHeading(actor) {
   return actor.type!=null ? (actor.yaw||0) : actor.facing??((actor.yaw||0)+Math.PI);
 }
@@ -173,13 +201,14 @@ function worldContacts(st,p,r,h,actor) {
       if (pk.kind===3 || pk.cd>0 || (!actor.vehicleT && OWN_VEHICLE[actor.charId]===pk.kind)
           || st.warriors.some(w=>w.vehicleT && OWN_VEHICLE[w.charId]===pk.kind)
           || Math.abs(p.x-pk.x)>5+r || Math.abs(p.z-pk.z)>5+r) continue;
-      const a=Math.atan2(-pk.x,-pk.z),cs=Math.cos(a),sn=Math.sin(a);
-      vehicleBodies(pk.kind,(x,y,z,pr,ph)=>bodyContact(p,r,h,pk.x+cs*x+sn*z,pk.y+y+.18,pk.z+cs*z-sn*x,pr,ph));
+      visitParkedBodies(pk,(x,y,z,pr,ph)=>bodyContact(p,r,h,x,y,z,pr,ph));
     }
   }
   const collide=other=>{
     if (!other || other===actor || !other.alive || other.gone || !!actor.inTower!==!!other.inTower || (actor.inTower && actor.towerIndex!==other.towerIndex)
         || Math.abs(p.x-other.x)>5+r || Math.abs(p.z-other.z)>5+r) return;
+    if ((actor.passengerOf!=null && actor.passengerOf===other.charId) ||
+        (other.passengerOf!=null && other.passengerOf===actor.charId)) return;
     visitActorBodies(other,(x,y,z,pr,ph)=>bodyContact(p,r,h,other.x+x,other.y+y,other.z+z,pr,ph));
   };
   for (const other of st.warriors) collide(other);
@@ -214,7 +243,13 @@ function resolveActorMotion(st,actor,start) {
   for (let step=0;step<count;step++) {
     if (!step || (reach>0 && turn)) {
       parts.length=0;
-      visitActorBodies(actor,(x,y,z,r,h)=>parts.push({x,y,z,r,h}),oldHeading+turn*(step+1)/count);
+      const h=oldHeading+turn*(step+1)/count;
+      visitActorBodies(actor,(x,y,z,r,h)=>parts.push({x,y,z,r,h}),h);
+      // Sweep the passenger's extra clearance with the vehicle. This capsule is
+      // not used by mountedShotContact: hits on Aelita still affect her own HP.
+      const seat=actor.vehicleT && actor.rideCarrying;
+      if(seat) parts.push({x:seat.x*Math.cos(h)+seat.z*Math.sin(h),y:seat.y,
+        z:seat.z*Math.cos(h)-seat.x*Math.sin(h),r:.45,h:1.55});
     }
     const previousY=actor.y;
     actor.x+=dx/count;actor.y+=dy/count;actor.z+=dz/count;

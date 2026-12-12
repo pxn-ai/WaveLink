@@ -111,6 +111,15 @@ async function checkScyphozoa(st) {
   const art = st.scyArt;
   assert(art && !art.root.visible, "Scyphozoa loads hidden");
   assert.equal(art.tentacles.length, 8, "eight tentacle chains");
+  assert.equal(new Set(art.tentacles.map(c => c.phase)).size, 8, "each tentacle has its own phase");
+  const strands = art.materials.filter(m => m.customProgramCacheKey() === "scy-tentacle-feather-v1");
+  assert.equal(strands.length, 1, "only the translucent strand mesh gets the feather shader");
+  assert(strands[0].transparent && !strands[0].depthWrite && strands[0].userData.baseOpacity < 1);
+  // Verify the hook is applied rather than just checking a program label.
+  const shader = {fragmentShader: "#include <normal_fragment_maps>"};
+  strands[0].onBeforeCompile(shader);
+  assert.match(shader.fragmentShader, /scyStrandFacing/);
+
   for (const c of art.tentacles) {
     assert.equal(c.bones.length, 7, c.key + " has seven bones");
     assert(c.total > 3.6 && c.total < 4.4, c.key + " is about four units long (" + c.total.toFixed(2) + ")");

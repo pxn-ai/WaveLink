@@ -2346,6 +2346,7 @@ class GameHub:
                     # Captures, conversions, replacements and eliminations should not wait a second.
                     key = lambda ms: None if not ms.get("mission") else (
                         ms["mission"]["phase"], ms["mission"]["target"], ms["mission"]["used"],
+                        ms["mission"]["aflags"] & 0xF0,
                         tuple(ms["mission"]["roster"]), tuple((q["c"], q["o"]) for q in ms["mission"]["converted"]))
                     if key(prev_ms) != key(clean_ms):
                         rt["mon_force"] = True

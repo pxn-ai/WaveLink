@@ -163,12 +163,73 @@ function directorSpawn(st, groups) {
   return true;
 }
 
+// Host-only role board. Roles change slowly; collision and each attack still
+// run through the individual encounter simulation. Nothing is sent over RF.
+const LY_MON_TACTICS = { interval: .7, supportRange: 24, threatRange: 28, searchTime: 2.2 };
+
+function updateMonsterTactics(st, dt) {
+  const dir=directorState(st);
+  dir.tacticsT=(dir.tacticsT||0)-dt;
+  if(dir.tacticsT>0) return;
+  dir.tacticsT=LY_MON_TACTICS.interval;
+  const actors=missionEntities(st).filter(w=>w.alive && !w.gone && !w.inTower);
+  const aelita=actors.find(w=>w.charId===1);
+  const ms=st.mission;
+  const capture=[LY_PHASE.reaching,LY_PHASE.grabbing].includes(ms?.phase);
+  const stalk=ms?.phase===LY_PHASE.stalking;
+  const captive=capture || stalk ? missionCaptive(st) : null;
+  const escorted=aelita?.corrupt?aelita:null;
+  const loyal=loyalTargets(st).filter(w=>w!==captive);
+  const guards=loyal.filter(w=>w.charId!==1);
+  const team=guards.length?guards:loyal;
+  const dist=(a,b)=>Math.hypot(a.x-b.x,a.z-b.z);
+  const loads=new Map();
+  const used={screen:0,contain:0};
+  for(const m of st.monsters) {
+    if(!m.alive) continue;
+    const previous=m.tactic;
+    const range=LY_MON_TACTICS.supportRange;
+    const xwar=actors.find(w=>w.corrupt && w.charId!==1 && dist(w,m)<range &&
+      (w.attackT>0 || team.some(q=>dist(w,q)<12)));
+    const protectedActor=captive || escorted || xwar;
+    const local=!!protectedActor && dist(m,protectedActor)<range;
+    const ranged=[0,1,3,4,5].includes(m.type);
+    const flank=[2,4,6,7].includes(m.type);
+    let role="pressure";
+    if(local && capture && ranged) role="cover";
+    else if(local && stalk && !ranged && ![2,7].includes(m.type) && used.contain<2 &&
+            dist(m,captive)<10) {role="contain";used.contain++;}
+    else if(local && escorted && ranged && used.screen<2) {role="screen";used.screen++;}
+    else if(local && flank) role="flank";
+    else if(local && xwar && ranged) role="cover";
+    const rank=w=>{
+      const d=dist(m,w), near=protectedActor?dist(protectedActor,w):Infinity;
+      const isVisible=d<LY_MON_TACTICS.threatRange &&
+        !monsterLineBlocked(st,{x:m.x,y:m.y+.7,z:m.z},{x:w.x,y:w.y+.9,z:w.z},true);
+      const rescuer=capture && near<18 && (w.attackT>0 || w.fireCd>0);
+      const lastThreat=ms?.anger>0 && ms.retaliate===w.seat && local && near<16;
+      return d+(loads.get(w)||0)*8+(isVisible?-4:3)-
+        (local && near<14?8:0)-(rescuer?8:0)-(lastThreat?5:0)-(previous?.target===w?3:0);
+    };
+    let target=null,best=Infinity;
+    for(const w of team) {
+      const score=rank(w);
+      if(score<best){best=score;target=w;}
+    }
+    if(target) loads.set(target,(loads.get(target)||0)+1);
+    const side=role==="screen"? (used.screen%2?1:-1) : role==="contain"? (used.contain%2?1:-1) :
+      (previous?.side || (m.id%2?1:-1));
+    m.tactic={role,target,anchor:local?protectedActor:null,side};
+  }
+}
+
 function stepDirector(st, dt) {
   if (st.mode !== 1 || !st.isHost || st.matchOver) return;
   const dir = directorState(st);
   for (const m of st.monsters) if (!m.alive && !m.retiredAt) { m.retiredAt = st.elapsed; dir.recent.set(m.id & 255, st.elapsed); }
   st.monsters = st.monsters.filter(m => m.alive || st.elapsed - (m.retiredAt || 0) < 2);
   const groups = loyalGroups(st);
+  updateMonsterTactics(st,dt);
   // Recycle monsters stranded far from every warrior, unless they are engaged.
   for (const m of st.monsters) {
     if (!m.alive) continue;

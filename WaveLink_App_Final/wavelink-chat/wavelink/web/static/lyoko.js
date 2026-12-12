@@ -399,6 +399,9 @@ LYOKO.loadModel = async function (name, opts = {}) {
           if (cJump) actions.jump = mixer.clipAction(cJump);
           if (cAtk) actions.attack = mixer.clipAction(cAtk);
           if (riggedWarrior && OWN_VEHICLE[charDef.id]!=null) actions.ride=mixer.clipAction(riderClip(OWN_VEHICLE[charDef.id]));
+          if (riggedWarrior && charDef.id===1 && typeof passengerClip==="function") {
+            for(const kind of [0,1,2,4]) actions["passenger"+kind]=mixer.clipAction(passengerClip(kind));
+          }
           if (actions.idle) actions.idle.play();
         }
         let wings = null;
@@ -1130,18 +1133,18 @@ LYOKO.show = function (room, box) {
         <div class="ly-xanabar" id="lyXanaBar" hidden><span id="lyXanaTxt">Corrupted Aelita</span><div><i id="lyXanaFill"></i></div></div>` : ""}
         <div class="ly-towerbar${mode === 1 ? " xana" : ""}" id="lyTwrBar"><i id="lyTwrFill" style="width:${mode === 1 ? 100 : 0}%"></i></div>
         <div class="ly-codebar" id="lyCodeBar" hidden>CODE: LYOKO <span id="lyCodePct">0%</span><div><i id="lyCodeFill" style="width:0%"></i></div></div>
+        <div class="ly-arrow" id="lyArrow" hidden><i></i><span id="lyArrowTxt"></span></div>
+        <div class="ly-banner" id="lyBanner" hidden></div>
+        <div class="ly-alert" id="lyAlert" hidden></div>
       </div>
       <div class="ly-tr">
         <div class="ly-board" id="lyBoard"></div>
         <canvas class="ly-radar" id="lyRadar" width="124" height="124"></canvas>
       </div>
       <div class="ly-cross" id="lyCross" ${spec ? "hidden" : ""}></div>
-      <div class="ly-arrow" id="lyArrow" hidden><i></i><span id="lyArrowTxt"></span></div>
-      <div class="ly-banner" id="lyBanner" hidden></div>
-      <div class="ly-alert" id="lyAlert" hidden></div>
       <div class="ly-keys">${spec
         ? "Drag: Orbit <kbd>1-4</kbd> Follow <kbd>0</kbd> Free Orbit · Scroll/Pinch: Zoom"
-        : "<kbd>WASD</kbd> Move <kbd>Space</kbd> Jump <kbd>Click</kbd> Fire <kbd>E</kbd>/<kbd>RMB</kbd> Ability <kbd>F</kbd> Interact <kbd>G</kbd> Dismount <kbd>Space</kbd>/<kbd>Shift</kbd> Fly up/down <kbd>V</kbd> Shoulder"}</div>
+        : "<kbd>WASD</kbd> Move <kbd>Space</kbd> Jump <kbd>Click</kbd> Fire <kbd>E</kbd>/<kbd>RMB</kbd> Ability <kbd>F</kbd> Interact <kbd>G</kbd> Dismount <kbd>R</kbd> Ride <kbd>B</kbd> Decline <kbd>Space</kbd>/<kbd>Shift</kbd> Fly up/down <kbd>V</kbd> Shoulder"}</div>
     </div>
     ${spec ? `<div class="ly-spec-bar" id="lySpecBar">
       <button type="button" data-cam="-1" aria-pressed="true">Orbit</button>
@@ -1153,6 +1156,8 @@ LYOKO.show = function (room, box) {
       <div class="lt-btns">
         <button type="button" class="lt-btn lt-code" id="ltCode" hidden>HOLD CODE: LYOKO</button>
         <button type="button" class="lt-btn" id="ltDismount" hidden>Dismount</button>
+        <button type="button" class="lt-btn" id="ltRide" hidden>Ride</button>
+        <button type="button" class="lt-btn" id="ltRideDecline" hidden>Decline ride</button>
         <button type="button" class="lt-btn" id="ltCam">CAM</button>
         <button type="button" class="lt-btn" id="ltDown" hidden>Down</button>
         <button type="button" class="lt-btn" id="ltJump">Jump</button>
@@ -1204,6 +1209,8 @@ LYOKO.show = function (room, box) {
       touch: box.querySelector("#lyTouch"),
       ltCode: box.querySelector("#ltCode"),
       dismount: box.querySelector("#ltDismount"),
+      ride: box.querySelector("#ltRide"),
+      rideDecline: box.querySelector("#ltRideDecline"),
       flyDown: box.querySelector("#ltDown"),
       jump: box.querySelector("#ltJump"),
       lives: box.querySelector("#lyLives"),
@@ -1259,6 +1266,9 @@ LYOKO.show = function (room, box) {
     lastPost: 0,
     animId: 0,
   };
+  const aiOptions=new URLSearchParams(window.location?.search||"");
+  st.aiDifficulty=aiOptions.get("lyokoAI")||"normal";
+  st.aiDebugEnabled=aiOptions.get("lyokoDebug")==="1";
   LYOKO.state = st;
 
   // Build Warriors from room players & Warrior selections
@@ -1370,18 +1380,7 @@ LYOKO.show = function (room, box) {
       st.grad = makeToonGradient();
       st.webgl = true;
       // Load Warriors asynchronously via hybrid .glb -> procedural fallback loader
-      st.warriors.forEach((w) => {
-        const slug = LY_CHARS[w.charId]?.slug || "odd";
-        LYOKO.loadModel(slug, { targetHeight: 1.80 }).then((res) => {
-          if (LYOKO.state !== st || !st.scene || !res.root) {
-            disposeLyokoObject(res.root);
-            return;
-          }
-          w.model = res;
-          res.root.position.set(w.x, w.y, w.z);
-          st.scene.add(res.root);
-        });
-      });
+      st.warriors.forEach(w => loadEntityModel(st,w));
     } catch (e) {
       st.webgl = false;
     }
@@ -1682,6 +1681,8 @@ function wireControls(st) {
   bindHold("#ltDown", "down", null);
   bindHold("#ltCode", "code", null);
   st.dom.dismount?.addEventListener("click",()=>dismountWarrior(st));
+  st.dom.ride?.addEventListener("click",()=>rideInput(st));
+  st.dom.rideDecline?.addEventListener("click",()=>rideInput(st,true));
   const camBtn = st.box.querySelector("#ltCam");
   if (camBtn) camBtn.onclick = () => { st.shoulder = -st.shoulder; };
 }
@@ -1691,6 +1692,11 @@ function isTouchDevice() {
 }
 
 function setSpecCam(st, s) {
+  if (st.viewSpectate && !st.spec) {
+    st.specFollowEntity = viewableEntities(st)[s] || null;
+    st.specHtml = "";
+    return;
+  }
   st.specFollow = s;
   st.dom.specBar?.querySelectorAll("[data-cam]").forEach((b) =>
     b.setAttribute("aria-pressed", String(+b.dataset.cam === s)),
@@ -1715,21 +1721,25 @@ LYOKO.onKey = function (e) {
   }
   if (st.viewSpectate) {
     // A player who chose to spectate (or ran out of respawns) follows any entity.
-    if (k === "0") { st.specFollow = -1; return true; }
+    if (k === "0") { setSpecCam(st,-1); return true; }
     if (["1", "2", "3", "4", "5", "6"].includes(k)) {
       const list = viewableEntities(st);
-      if (+k - 1 < list.length) st.specFollowEntity = list[+k - 1];
+      if (+k - 1 < list.length) setSpecCam(st,+k-1);
       return true;
     }
     if (k === "c" && st.mode === 1) { openChoicePanel(st, true); return true; }
     return false;
   }
+  if (k==="r" || k==="b") { if(!e.repeat && typeof rideInput==="function") rideInput(st,k==="b"); return true; }
   if (["w", "a", "s", "d", " ", "e", "q", "f", "g", "v", "shift", "arrowup", "arrowdown", "arrowleft", "arrowright"].includes(k)) {
     if (LYOKO.keys.has(k)) return true;
     LYOKO.keys.add(k);
     if (k === " ") triggerJump(st);
     if (k === "e" || k === "q") triggerAbility(st);
-    if (k === "g") dismountWarrior(st);
+    if (k === "g") {
+      if(st.warriors[st.meSeat]?.passengerOf!=null && typeof rideInput==="function") rideInput(st);
+      else dismountWarrior(st);
+    }
     if (k === "v") st.shoulder = -st.shoulder;
     return true;
   }
@@ -1763,6 +1773,7 @@ function attackLocked(w) { return !!(w && (w.virtT > 0 || w.protectT > 0 || w.go
 function triggerJump(st) {
   const me = st.warriors[st.meSeat];
   if (!me || !me.alive || missionControlsWarrior(st,me) || me.frozenT>0 || lifeLocked(me)) return;
+  if (me.passengerOf!=null) return;
   if (me.grounded || (me.charId === 1 && me.abilityT > 0)) {
     me.vy = me.charId === 1 && me.abilityT > 0 ? 7.8 : 9.4;
     me.grounded = false;
@@ -1772,6 +1783,7 @@ function triggerJump(st) {
 function firePrimary(st) {
   const me = st.warriors[st.meSeat];
   if (!st.worldReady || !me || !me.alive || missionControlsWarrior(st,me) || me.frozenT>0 || attackLocked(me) || (me.inTower && !canFireInside(st,me)) || me.fireCd > 0 || (me.charId===4 && me.abilityT>0)) return;
+  if (me.passengerOf!=null) return;
   const cd = LY_CHARS[me.charId] || LY_CHARS[0];
   if (me.charId===2 && st.projectiles.filter(p=>p.ownerSeat===me.seat && p.kind===2 && !p.isMon).length>=2) return;
   me.fireCd = cd.rof;
@@ -1782,41 +1794,55 @@ function firePrimary(st) {
   queueEv(st, { k: "fire", a: me.yaw, b: me.pitch, c: 0, by: me.seat, tgt: 255, v1: me.charId, v2: 0 });
 }
 
-function triggerAbility(st) {
-  const me = st.warriors[st.meSeat];
-  if (!st.worldReady || !me || !me.alive || missionControlsWarrior(st,me) || me.frozenT>0 || me.inTower || attackLocked(me)) return;
-  if (me.charId===1 && me.abilityT>0) { me.abilityT=0; return; }
-  if (me.cooldown>0) return;
-  const target=me.charId===2?telekinesisTarget(st,me):null;
-  if (me.charId===2 && !target) return;
-  const cd = LY_CHARS[me.charId] || LY_CHARS[0];
-  if (me.charId===3 || me.charId===4) dismountWarrior(st);
-  me.cooldown = cd.cd;
-  lyPlaySfx("ability");
+// Shared active and recharge timing, indexed by warrior ID.
+const LY_ABILITY_TIMING = [
+  {active:4, recharge:18}, {active:10, recharge:30}, {active:1.32, recharge:22},
+  {active:4, recharge:18}, {active:5, recharge:25},
+];
 
-  if (me.charId === 0) { // Odd Energy Shield
-    me.shieldT = 3.0;
-    me.abilityT = 3.0;
-  } else if (me.charId === 1) { // Aelita Angel Wings
-    me.abilityT = 7;
-    me.grounded=false;
-    me.vy=5;
-  } else if (me.charId === 2) {
-    me.abilityT=1.32;
-    if (st.mode===1 || !target.vehicleT) liftTarget(target,me.yaw);
-    if (st.mode===1 && (target.type!==3 || [LY_CAST.vertical,LY_CAST.horizontal].includes(target.cast?.name))) {
-      damageMonster(st,target,18,false,me.seat,[1,4].includes(target.type));
+function tickWarriorAbility(w,dt) {
+  const active=Math.max(0,w.abilityT||0);
+  w.abilityT=Math.max(0,active-dt);
+  // Hold recharge during the active portion, including a frame straddling expiry.
+  const elapsed=w.charId===2?dt:Math.max(0,dt-active);
+  w.cooldown=Math.max(0,(w.cooldown||0)-elapsed);
+  w.shieldT=Math.max(0,(w.shieldT||0)-dt);
+}
+
+function activateWarriorAbility(st,w,target=null,broadcast=true) {
+  if(!w?.alive || w.frozenT>0 || w.inTower || attackLocked(w) || w.abilityT>0 ||
+     w.cooldown>0 || (w.charId===1 && (w.vehicleT>0 || w.passengerOf!=null))) return false;
+  const timing=LY_ABILITY_TIMING[w.charId];
+  if(!timing || (w.charId===2 && !target)) return false;
+  w.abilityT=timing.active;w.cooldown=timing.recharge;
+  if(w.charId===0 || w.charId===4) w.shieldT=w.abilityT;
+  if(w.charId===1) {w.grounded=false;w.vy=5;}
+  if(w.charId===2) {
+    if(st.mode===1 || !target.vehicleT) liftTarget(target,w.yaw);
+    if(st.mode===1 && Number.isInteger(target.type) &&
+       (target.type!==3 || [LY_CAST.vertical,LY_CAST.horizontal].includes(target.cast?.name))) {
+      damageMonster(st,target,18,false,w.seat,[1,4].includes(target.type));
     }
-  } else if (me.charId === 3) { // Ulrich Super Sprint
-    me.abilityT = 3.2;
-  } else { // William Super Smoke Dash
-    me.abilityT = 1.6;
-    me.shieldT = me.abilityT;
-    me.vx += -Math.sin(me.yaw) * 18;
-    me.vz += -Math.cos(me.yaw) * 18;
   }
-  spawnAbilityVfx(st, me.charId, me.x, me.y, me.z, me.yaw);
-  queueEv(st, { k: "ability", a: me.x, b: me.y, c: me.z, by: me.seat, tgt: target ? (st.mode===1 ? target.id & 255 : target.seat) : 255, v1: me.charId, v2: 1 });
+  if(w.charId===4) {
+    w.vx=(w.vx||0)-Math.sin(w.yaw)*18;
+    w.vz=(w.vz||0)-Math.cos(w.yaw)*18;
+  }
+  spawnAbilityVfx(st,w.charId,w.x,w.y,w.z,w.yaw);
+  if(broadcast) queueEv(st,{k:"ability",a:w.x,b:w.y,c:w.z,by:w.seat,
+    tgt:target?(st.mode===1?target.id&255:target.seat):255,v1:w.charId,v2:1});
+  return true;
+}
+
+function triggerAbility(st) {
+  const me=st.warriors[st.meSeat];
+  if(!st.worldReady || !me?.alive || missionControlsWarrior(st,me) ||
+     me.frozenT>0 || me.inTower || attackLocked(me)) return;
+  if(me.charId===1 && me.abilityT>0) {me.abilityT=0;return;}
+  if(me.abilityT>0 || me.cooldown>0) return;
+  if(me.charId===3 || me.charId===4) dismountWarrior(st);
+  const target=me.charId===2?telekinesisTarget(st,me):null;
+  if(activateWarriorAbility(st,me,target)) lyPlaySfx("ability");
 }
 
 function ensureVfxBank(st) {
@@ -2135,6 +2161,10 @@ function stepFrame(st, now) {
   }
   interpolateRemotes(st, dt);
   stepMissionReplicas(st,dt);
+  if(!st.isHost && st.mission) for(const w of missionEntities(st)) {
+    if(w.corrupt && w.charId!==1) tickWarriorAbility(w,dt);
+  }
+  if(typeof stepRide==="function") stepRide(st,dt);
   stepProjectiles(st, dt);
   stepCoopMonsters(st, dt);
   stepModeRules(st, dt);
@@ -2175,8 +2205,9 @@ function stepRespawn(st, me, dt) {
   if (rs && rs.status !== LY_STATUS.respawning) { me.flags = 0; return; }   // awaiting the host's verdict
   const anchors = me.recoverAt ? [me.recoverAt] : [];
   for (const q of loyalTargets(st)) if (q !== me && !q.inTower) anchors.push(q);
-  const spot = anchors.length ? findSafeSpawn(st, anchors, {}) : null;
-  const pad = spot || st.spawnPads[me.seat % Math.max(1, st.spawnPads.length)] || { x: 0, y: 0.2, z: 10, yaw: Math.PI };
+  const home = st.spawnPads[me.seat % st.spawnPads.length];
+  const pad = anchors.length ? findSafeSpawn(st, anchors) :
+    home && spawnSpotClear(st,home.x,home.y,home.z) ? home : findSafeSpawn(st,home);
   Object.assign(me, {x: pad.x, y: pad.y, z: pad.z, vx: 0, vy: 0, vz: 0, yaw: pad.yaw || 0, hp: 100, alive: true,
     inTower: false, corrupt: false, recoverAt: null, frozenT: 0, venomT: 0, levitation: null});
   resolveActorMotion(st, me, actorPosition(me));
@@ -2192,9 +2223,7 @@ function stepLocalPlayer(st, dt) {
   if (!me || missionControlsWarrior(st,me)) return;
 
   if (me.fireCd > 0) me.fireCd = Math.max(0, me.fireCd - dt);
-  if (me.cooldown > 0) me.cooldown = Math.max(0, me.cooldown - dt);
-  if (me.shieldT > 0) me.shieldT = Math.max(0, me.shieldT - dt);
-  if (me.abilityT > 0) me.abilityT = Math.max(0, me.abilityT - dt);
+  tickWarriorAbility(me,dt);
   if (me.attackT > 0) me.attackT = Math.max(0, me.attackT - dt);
 
 
@@ -2212,6 +2241,8 @@ function stepLocalPlayer(st, dt) {
     if(!me.alive) return;
   }
   if (me.frozenT>0) me.frozenT=Math.max(0,me.frozenT-dt);
+  if(me.passengerOf!=null) {me.flags=FLAG_ALIVE;return;}
+  me.rideFalling=false; // human passengers use the normal gravity path after dismount
   const start=actorPosition(me);
   if (advanceLevitation(me,dt)) {
     resolveActorMotion(st,me,start);
@@ -2243,6 +2274,8 @@ function stepLocalPlayer(st, dt) {
   if (isContained(st,me)) topSpd*=.42;
   if (me.vehicleT > 0) topSpd *= 1.55;
   if (me.charId === 3 && me.abilityT > 0) topSpd *= 2.05; // Ulrich Super Sprint
+  const rideCap=typeof rideSpeedCap==="function"?rideSpeedCap(st,me):Infinity;
+  topSpd=Math.min(topSpd,rideCap);
 
   const fx = -Math.sin(me.yaw), fz = -Math.cos(me.yaw);
   const rx = Math.cos(me.yaw), rz = -Math.sin(me.yaw);
@@ -2259,7 +2292,7 @@ function stepLocalPlayer(st, dt) {
 
   if (flight || smoke) {
     const climb=me.frozenT>0?0:(keys.has(" ") || st.touchBtns.jump)?1:(keys.has("shift") || st.touchBtns.down)?-1:Math.sin(me.pitch)*Math.min(1,Math.abs(inF));
-    me.vy=lerp(me.vy,climb*(smoke?12:8),Math.min(1,dt*7));
+    me.vy=lerp(me.vy,climb*(smoke?12:Math.min(8,rideCap)),Math.min(1,dt*7));
     if (me.y>Math.min(190,(st.towerY||0)+75) && me.vy>0) me.vy=0;
   } else me.vy-=22*dt;
   const previousY=me.y;
@@ -2458,7 +2491,7 @@ function stepProjectiles(st, dt) {
     p.y += p.vy * dt;
     p.z += p.vz * dt;
     if (p.mesh) {
-      p.mesh.visible=(p.space||0)===combatSpace(st.warriors[st.spec?st.specFollow:st.meSeat]);
+      p.mesh.visible=(p.space||0)===combatSpace(cameraWarrior(st));
       p.mesh.position.set(p.x, p.y, p.z);
       if (p.spinY) p.mesh.rotation.y += p.spinY * dt;
     }
@@ -2480,7 +2513,7 @@ function stepProjectiles(st, dt) {
         if(p.kind===2) {p.struck.add(victim.id);p.life=Math.min(p.life,.79);}
         else hit=true;
         impacted=true;
-        if(p.ownerSeat===st.meSeat) {
+        if(p.ownerSeat===st.meSeat || (p.aiAlly && st.isHost)) {
           const damage=monsterWeakHit(victim,contact);
           const legHit=victim.type===4 && contact.y<monsterFeetY(victim)+LY_MON_DEFS[4].h*.38;
           const critical=damage===victim.hp && damage>p.dmg;
@@ -2585,6 +2618,8 @@ LYOKO.showResults = function (res) {
   const st = LYOKO.state;
   if (!st || !st.dom.modal) return;
   st.matchOver = true;
+  closeChoicePanel(st);
+  if (st.dom.specCtl) st.dom.specCtl.hidden = true;
   LYOKO.syncTouchOverlay();
   if (document.pointerLockElement === st.cv && document.exitPointerLock) {
     try { document.exitPointerLock(); } catch (e) {}
@@ -2612,7 +2647,7 @@ LYOKO.showResults = function (res) {
 
 // ------------------------------------------------------------------ Visual Animation & Camera
 function stepVisuals(st, dt) {
-  const focus=st.warriors[st.spec?st.specFollow:st.meSeat];
+  const focus=cameraWarrior(st);
   const interior=!!focus?.inTower;
   if (st.exterior) st.exterior.visible=!interior;
   if (st.interior) st.interior.visible=interior;
@@ -2629,7 +2664,7 @@ function stepVisuals(st, dt) {
     if (!pk.mesh) continue;
     pk.mesh.visible = pk.cd <= 0 && (pk.kind===3 || !st.warriors.some(w=>w.vehicleT && OWN_VEHICLE[w.charId]===pk.kind));
     if(pk.kind===3) pk.mesh.rotation.y+=dt*1.8;
-    else pk.mesh.rotation.y=Math.atan2(-pk.x,-pk.z);
+    else pk.mesh.rotation.y=pk.yaw;
     pk.mesh.position.y=pk.y+(pk.kind===3?.9:.18)+Math.sin(st.elapsed*2+pk.id)*.055;
   }
 
@@ -2695,14 +2730,29 @@ function stepVisuals(st, dt) {
     const spd=Math.hypot(w.vx,w.vz);
     mod.root.rotation.y=bodyHeading(w);
     const vk=OWN_VEHICLE[w.charId], mounted=vk!=null && w.vehicleT>0;
-    const bank=mounted && !w.grounded && spd>1 ? clamp(-(w.turnRate||0)*.095,-.23,.23) : 0;
+    const passenger=w.passengerOf!=null && st.ride?.stage==="mounted";
+    const passengerKind=passenger?OWN_VEHICLE[w.passengerOf]:null;
+    const driver=passenger?entityByChar(st,w.passengerOf):null;
+    const socket=driver?LY_PASSENGER_SOCKETS[passengerKind]:null;
+    const leanSource=driver||w;
+    const bank=(mounted||driver) && !leanSource.grounded && Math.hypot(leanSource.vx||0,leanSource.vz||0)>1
+      ? clamp(-(leanSource.turnRate||0)*.095,-.23,.23) : 0;
     mod.root.rotation.z=lerp(mod.root.rotation.z,bank,1-Math.exp(-7*dt));
+    if(socket) {
+      // Bank around the driver's vehicle origin, not around Aelita's feet;
+      // this keeps the boots on the platform as it banks in a turn.
+      const theta=mod.root.rotation.z, h=bodyHeading(driver);
+      const right=socket.x*(Math.cos(theta)-1)-socket.y*Math.sin(theta);
+      mod.root.position.x+=right*Math.cos(h);
+      mod.root.position.z-=right*Math.sin(h);
+      mod.root.position.y+=socket.x*Math.sin(theta)+socket.y*(Math.cos(theta)-1);
+    }
     const smoke=w.charId===4 && w.abilityT>0;
     if (mod.rider) mod.rider.children[0].visible=!smoke;
     if (mod.rig?.body) mod.rig.body.visible=!smoke;
     if (mod.mixer && mod.actions) {
       const held = captureWeight(st, w) > 0 || (w.virtT > 0) || avatarTransitionActive(w);
-      const want = held ? "idle" : mounted ? "ride" : w.attackT > 0 ? "attack" : (!w.grounded ? "jump" : (spd > 0.6 ? "run" : "idle"));
+      const want = held ? "idle" : passenger ? "passenger"+passengerKind : mounted ? "ride" : w.attackT > 0 ? "attack" : (!w.grounded ? "jump" : (spd > 0.6 ? "run" : "idle"));
       const nxt = mod.actions[want] || mod.actions.idle || null;
       if (nxt && nxt !== mod.activeAction) {
         if (mod.activeAction) mod.activeAction.fadeOut(0.15);
@@ -2713,9 +2763,9 @@ function stepVisuals(st, dt) {
       mod.mixer.update(dt);
     } else if (mod.rig) {
       const r = mod.rig;
-      const swing = !mounted && spd > 0.6 && w.grounded ? Math.sin(st.elapsed * 12) * 0.55 : 0;
-      r.legL.rotation.x = mounted ? (vk === 1 ? -0.45 : -0.22) : swing;
-      r.legR.rotation.x = mounted ? (vk === 1 ? -0.45 : 0.16) : -swing;
+      const swing = !mounted && !passenger && spd > 0.6 && w.grounded ? Math.sin(st.elapsed * 12) * 0.55 : 0;
+      r.legL.rotation.x = mounted || passenger ? ((passengerKind??vk) === 1 ? -0.45 : -0.22) : swing;
+      r.legR.rotation.x = mounted || passenger ? ((passengerKind??vk) === 1 ? -0.45 : 0.16) : -swing;
       r.armL.rotation.x = mounted ? (vk === 1 ? -0.75 : -0.25) : -swing * 0.7;
       r.armR.rotation.x = w.attackT > 0 ? -1.4 : (mounted ? (vk === 1 ? -0.75 : 0.15) : swing * 0.7);
       r.shield.visible = w.shieldT > 0;
@@ -2753,7 +2803,7 @@ function stepVisuals(st, dt) {
       if (mod.rider) {
         mod.rider.position.y = mounted ? (vk===4?.626:vk===1?.23:vk===2?.26:.18) : 0;
         mod.rider.position.z=mounted ? (vk===1?-.42:vk===4?1.0:0) : 0;
-        mod.rider.rotation.y = mounted && vk === 0 ? .97 : 0;
+        mod.rider.rotation.y = mounted && vk === 0 ? .97 : passenger ? socket?.stanceYaw||0 : 0;
         mod.rider.rotation.x = mounted ? (vk === 2 ? 0.07 : vk === 1 ? 0.18 : 0) : 0;
       }
     }
@@ -2846,6 +2896,13 @@ function stepVisuals(st, dt) {
   }
 }
 
+function cameraWarrior(st) {
+  if(st.spec) return st.warriors[st.specFollow];
+  if(!st.viewSpectate) return st.warriors[st.meSeat];
+  const target=st.specFollowEntity;
+  return target?.alive && !target.gone ? target : null;
+}
+
 function updateCamera(st) {
   if (!st.cam) return;
   const finishSky = () => {
@@ -2872,9 +2929,7 @@ function updateCamera(st) {
   }
   if (st.viewSpectate) {
     // Player spectator view: follow a chosen warrior (or the Scyphozoa), or orbit the sector.
-    const list = viewableEntities(st);
-    let tgt = st.specFollowEntity && !st.specFollowEntity.gone ? st.specFollowEntity : null;
-    if (!tgt) tgt = st.specFollow === -1 ? null : list[0] || null;
+    const tgt=cameraWarrior(st);
     if (tgt) {
       const reach = Math.min(12, st.specDist * 0.45);
       const want = new THREE.Vector3(
@@ -2905,18 +2960,34 @@ function updateCamera(st) {
   const aimY = sinP;
   const aimZ = -Math.cos(me.yaw) * cosP;
   const rx = Math.cos(me.yaw), rz = -Math.sin(me.yaw);
-  // While held by the Scyphozoa, ease the camera back and up so the captive sees
-  // their warrior and the creature without a forced cutaway.
+  // The creature approaches from behind. Once restrained, frame the pair from
+  // the side so its body cannot sit between the camera and the captive.
   const held = st.mode === 1 && st.mission && me.charId === st.mission.target &&
-    (st.mission.phase === LY_PHASE.grabbing || st.mission.phase === LY_PHASE.reaching);
-  st.heldCam = lerp(st.heldCam || 0, held ? 1 : 0, 1 - Math.exp(-(st.lastDt || .016) * 3));
-  const dist = 5.35 + 1.6 * st.heldCam;
+    st.mission.phase === LY_PHASE.grabbing;
+  if(held && !st.captureView) {
+    const back=Math.atan2(st.mission.sx-me.x,st.mission.sz-me.z);
+    const sideYaw=back+st.shoulder*Math.PI/2;
+    st.captureView={x:Math.sin(sideYaw),z:Math.cos(sideYaw)};
+  }
+  st.heldCam = lerp(st.heldCam || 0, held ? 1 : 0, 1 - Math.exp(-(st.lastDt || .016) * 5));
+  const dist = 5.35;
   const side = 0.72 * st.shoulder;
   const desired = {
     x: pivot.x - aimX * dist + rx * side,
-    y: pivot.y - aimY * dist * 0.55 + 0.44 + 1.1 * st.heldCam,
+    y: pivot.y - aimY * dist * 0.55 + 0.44,
     z: pivot.z - aimZ * dist + rz * side,
   };
+  const look={x:me.x+aimX*26,y:me.y+1.32+aimY*26,z:me.z+aimZ*26};
+  if(st.captureView) {
+    const k=st.heldCam;
+    const middleX=(me.x+st.mission.sx)*.5,middleZ=(me.z+st.mission.sz)*.5;
+    desired.x=lerp(desired.x,middleX+st.captureView.x*8,k);
+    desired.y=lerp(desired.y,me.y+2.6,k);
+    desired.z=lerp(desired.z,middleZ+st.captureView.z*8,k);
+    look.x=lerp(look.x,middleX,k);look.z=lerp(look.z,middleZ,k);
+    look.y=lerp(look.y,me.y+2.9,k);
+    if(!held && k<.001) st.captureView=null;
+  }
   let safe=clampCamRay(st,pivot,desired);
   if (st.terrain && !me.inTower) {
     const hit=sectorWallHit(st.terrain,pivot,safe);
@@ -2938,7 +3009,7 @@ function updateCamera(st) {
     const k = st.camBlend * st.camBlend * (3 - 2 * st.camBlend);
     st.cam.position.lerp(new THREE.Vector3(safe.x, safe.y, safe.z), k);
   } else st.cam.position.set(safe.x, safe.y, safe.z);
-  st.cam.lookAt(me.x + aimX * 26, (me.y + 1.32 + 0.6 * st.heldCam) + aimY * 26, me.z + aimZ * 26);
+  st.cam.lookAt(look.x,look.y,look.z);
   finishSky();
 }
 
@@ -2950,7 +3021,7 @@ function viewableEntities(st) {
 // ------------------------------------------------------------------ HUD, Radar & 2D Fallback
 function updateHud(st) {
   const me = !st.spec ? st.warriors[st.meSeat] : null;
-  const followed = st.viewSpectate && st.specFollowEntity && !st.specFollowEntity.gone ? st.specFollowEntity : null;
+  const followed = st.viewSpectate ? cameraWarrior(st) : null;
   const focusW = st.spec
     ? (st.warriors[Math.max(0, st.specFollow)] || st.warriors[0])
     : followed || me;
@@ -2967,14 +3038,18 @@ function updateHud(st) {
     if (st.dom.jump) st.dom.jump.textContent=canFly ? "Up" : "Jump";
     if (st.dom.dismount) st.dom.dismount.hidden=!focusW.vehicleT;
     const vehLabel=(LY_PICKUPS[focusW.vehicleKind] || "").toUpperCase();
-    st.dom.veh.textContent=focusW.vehicleT
+    st.dom.veh.textContent=st.mission?.phase===LY_PHASE.grabbing && st.mission.target===focusW.charId ? "CAPTURED" : focusW.vehicleT
       ? `${vehLabel} · ${focusW.vehicleHp}/${VEHICLE_MAX_HP} HP`
       : (!focusW.alive ? "DEVIRTUALIZED" : focusW.virtT>0 ? "VIRTUALIZING" : focusW.protectT>0 ? "PROTECTED" : focusW.grounded ? "GROUNDED" : "AIRBORNE");
     if (focusW.frozenT>0) st.dom.veh.textContent="FROZEN";
     else if(focusW.venomT>0) st.dom.veh.textContent="VENOM";
     st.dom.skillNm.textContent = cd.skill;
-    if (focusW.cooldown > 0) {
-      st.dom.skillCd.textContent = `${focusW.cooldown.toFixed(1)}s`;
+    if (focusW.abilityT > 0) {
+      st.dom.skillCd.textContent = st.spec || focusW.corrupt ? "ACTIVE" : `ACTIVE · ${focusW.abilityT.toFixed(1)}s`;
+      st.dom.skillCd.className = "ready";
+    } else if (focusW.cooldown > 0) {
+      const elapsed=1-focusW.cooldown/LY_ABILITY_TIMING[focusW.charId].recharge;
+      st.dom.skillCd.textContent = `RECHARGE · ${focusW.cooldown.toFixed(1)}s · ${Math.round(clamp(elapsed,0,1)*100)}%`;
       st.dom.skillCd.className = "cd";
     } else {
       st.dom.skillCd.textContent = "READY";
@@ -2982,12 +3057,21 @@ function updateHud(st) {
     }
   }
 
+  if(st.dom.ride && typeof rideOptions==="function") {
+    const opt=rideOptions(st,me);
+    st.dom.ride.hidden=!opt;
+    if(opt) st.dom.ride.textContent=opt.label;
+    st.dom.rideDecline.hidden=opt?.action!==LY_RIDE.accept;
+    if(focusW?.passengerOf!=null) st.dom.veh.textContent=(st.ride?.stage==="boarding"?"BOARDING":"PASSENGER")+(opt?" · R: "+opt.label:"");
+    else if(opt) st.dom.veh.textContent += " · R: "+opt.label+(opt.action===LY_RIDE.accept?" · B: Decline":"");
+    else if(st.ride?.stage==="offer" && st.ride.driver===focusW?.charId) st.dom.veh.textContent+=" · RIDE OFFERED";
+  }
   st.dom.twrBar.hidden=true;
   st.dom.codeBar.hidden=!(canUseTowerTerminal(st,focusW) && st.interaction==="terminal");
   const pct=Math.round((st.towerHold||0)/LY_CODE_TIME*100);
   st.dom.codePct.textContent=pct+"%";st.dom.codeFill.style.width=pct+"%";
   let banner="";
-  if(st.mode===1) banner=updateCoopHud(st, me, focusW);
+  if(st.mode===1) {banner=updateCoopHud(st,me,focusW);showWarriorAIDebug(st);}
   else {
     st.dom.topPill.textContent=pvpSurvivors(st).length+" remaining · Last warrior standing";
     if(focusW && !focusW.alive) banner="Eliminated";
@@ -3037,6 +3121,11 @@ function updateCoopHud(st, me, focusW) {
   if (st.dom.sub) {
     const parts = [];
     if (aelita) parts.push(aelita.corrupt ? "Aelita: corrupted" : !aelita.alive ? "Aelita: revirtualizing" : aelita.inTower ? "Aelita: in tower" : `Aelita: ${Math.round(aelita.hp)} LP`);
+    if(aelita?.brain && !aelita.corrupt && aelita.alive && !aelita.inTower) {
+      const aiHint={regroup:"regrouping",follow:"following the team",assist:"covering the team",
+        retreat:"seeking cover",health:"seeking health",objective:"approaching the tower"};
+      if(aiHint[aelita.brain.action]) parts.push("AI "+aiHint[aelita.brain.action]);
+    }
     const scy = {[P.waiting]: "Scyphozoa: not detected", [P.stalking]: "Scyphozoa: hunting", [P.reaching]: "Scyphozoa: reaching",
       [P.grabbing]: "Scyphozoa: transferring code", [P.returning]: "Scyphozoa: withdrawing", [P.possessed]: "Scyphozoa: gone"}[m.phase];
     parts.push(scy);
@@ -3074,7 +3163,10 @@ function updateCoopHud(st, me, focusW) {
   if (sig !== st.alertSig) {
     const prev = st.alertSig ? st.alertSig.split("|") : null;
     st.alertSig = sig;
-    if (prev && m.phase === P.grabbing && +prev[0] !== P.grabbing) { lyPlaySfx("capture"); flashAlert(st, `${captive?.name || "A warrior"} captured — shoot the Scyphozoa's body`, "xana"); }
+    if (prev && m.phase === P.grabbing && +prev[0] !== P.grabbing) {
+      lyPlaySfx("capture");
+      if(!st.spec && !st.viewSpectate && me!==captive) flashAlert(st, "Shoot the Scyphozoa's body to free the captive", "xana");
+    }
     if (prev && (m.converted.length > (prev[2] ? prev[2].split(",").length : 0) || (aelita?.corrupt && prev[3] === "0"))) {
       lyPlaySfx("corrupt"); flashAlert(st, aelita?.corrupt && prev[3] === "0" ? "Aelita is corrupted — stop her before Code XANA" : "XANA corrupted a warrior", "xana");
     }
@@ -3082,10 +3174,11 @@ function updateCoopHud(st, me, focusW) {
   }
   // The local player's corruption choice and spectator controls.
   syncChoicePanel(st, myRs);
+  if(st.dom.cross) st.dom.cross.hidden=!!(st.spec || st.viewSpectate || missionControlsWarrior(st,me));
   // Destination arrow toward the tower that matters to this player.
   updateDestinationArrow(st, focusW, aelita);
   let banner = "";
-  if (m.phase === P.grabbing && captive) banner = `${captive.name} is held — ${Math.max(0, LY_GRAB_TIME - age).toFixed(1)} s`;
+  if (m.phase === P.grabbing && captive) banner = `Corruption in ${Math.max(0, LY_GRAB_TIME - age).toFixed(1)} s`;
   else if (focusW && isPossessed(st, focusW) && focusW === me) banner = "XANA controls your warrior";
   else if (focusW && isContained(st, focusW)) banner = "Surrounded — break through the monster cordon";
   else if (me && !me.alive && !st.viewSpectate) {
@@ -3107,7 +3200,7 @@ function flashAlert(st, text, tone = "") {
 
 function updateDestinationArrow(st, focusW, aelita) {
   const el = st.dom.arrow;
-  if (!el || !st.cam || !focusW || focusW.inTower || !st.towers?.length) { if (el) el.hidden = true; return; }
+  if (!el || !st.cam || !focusW || focusW.inTower || !st.towers?.length || st.mission?.phase===LY_PHASE.grabbing) { if (el) el.hidden = true; return; }
   const site = aelita?.corrupt ? st.towers[1] : st.towers[0];
   if (!site) { el.hidden = true; return; }
   const dx = site.x - focusW.x, dz = site.z - focusW.z, dist = Math.hypot(dx, dz);
@@ -3122,10 +3215,13 @@ function updateDestinationArrow(st, focusW, aelita) {
 
 // ------------------------------------------------------------------ corruption choice and spectating
 function syncChoicePanel(st, rs) {
-  if (st.spec || !st.dom.choice) return;
+  if (st.matchOver || st.spec || !st.dom.choice) return;
   const corrupt = rs?.status === LY_STATUS.choosing;
   const watching = rs?.status === LY_STATUS.spectating || rs?.status === LY_STATUS.eliminated;
   st.viewSpectate = watching || (rs?.status === LY_STATUS.choosing && st.choiceSpectate);
+  if (!corrupt && !watching) {
+    st.choiceDismissed=false;st.choiceSpectate=false;st.specFollowEntity=null;
+  }
   if (corrupt && !st.choiceOpen && !st.choiceDismissed) openChoicePanel(st, false);
   if (!corrupt && !watching && st.choiceOpen) closeChoicePanel(st);
   if (st.choiceOpen) renderChoicePanel(st, rs);
@@ -3138,7 +3234,7 @@ function syncChoicePanel(st, rs) {
 
 function openChoicePanel(st, manual) {
   const rs = rosterSeat(st, st.meSeat);
-  if (!st.dom.choice || !rs || ![LY_STATUS.choosing, LY_STATUS.spectating].includes(rs.status)) return;
+  if (st.matchOver || !st.dom.choice || !rs || ![LY_STATUS.choosing, LY_STATUS.spectating].includes(rs.status)) return;
   st.choiceOpen = true; st.choiceDismissed = false; st.choicePick = null; st.choiceHtml = "";
   if (!manual) { lyPlaySfx("corrupt"); }
   if (document.pointerLockElement === st.cv && document.exitPointerLock) { try { document.exitPointerLock(); } catch (e) { /* ignore */ } }
@@ -3176,6 +3272,9 @@ function renderChoicePanel(st, rs) {
   if (st.choicePick == null && free.length) st.choicePick = free[0];
   const pending = st.swapRequest && st.elapsed - st.swapRequest.at < 3;
   const corrupted = rs.status === LY_STATUS.choosing;
+  const choiceHint = me?.charId===1
+    ? "Defeat corrupted Aelita before she enters Code XANA to win. Choose another warrior or spectate."
+    : "Your warrior keeps fighting for XANA. Virtualize an unused warrior nearby, or spectate and recover it if your team defeats it.";
   const cards = LY_CHARS.map((ch) => {
     const a = charAvailability(st, ch.id);
     const state = a.ok ? "free" : /Corrupted/.test(a.why) ? "xana" : /Permanently/.test(a.why) ? "out" : "used";
@@ -3185,7 +3284,7 @@ function renderChoicePanel(st, rs) {
   }).join("");
   const html = `<div class="box">
     <h3 id="lyChoiceTitle">${corrupted ? `XANA corrupted ${esc(LY_CHARS[me?.charId]?.name || "your warrior")}` : "Choose a warrior"}</h3>
-    <p class="sub">${corrupted ? "Your warrior keeps fighting for XANA. Virtualize an unused warrior nearby, or spectate and recover it if your team defeats it." : "Virtualize an unused warrior nearby, or keep spectating."}</p>
+    <p class="sub">${corrupted ? choiceHint : "Virtualize an unused warrior nearby, or keep spectating."}</p>
     <div class="ly-wgrid">${cards}</div>
     <p class="ly-left">Respawns remaining: <b>${rs.left}</b> of ${LY_COOP.respawns}${free.length ? "" : " · no warriors remain"}</p>
     <div class="acts">
@@ -3222,7 +3321,7 @@ function renderSpecControls(st, rs) {
   st.specHtml = html;
   st.dom.specCtl.innerHTML = html;
   st.dom.specCtl.querySelectorAll("[data-follow]").forEach((b) => {
-    b.onclick = () => { const i = +b.dataset.follow; st.specFollowEntity = i < 0 ? null : viewableEntities(st)[i]; st.specFollow = i < 0 ? -1 : 0; st.specHtml = ""; };
+    b.onclick = () => setSpecCam(st,+b.dataset.follow);
   });
   st.dom.specCtl.querySelector("[data-choose]")?.addEventListener("click", () => openChoicePanel(st, true));
 }
@@ -3349,7 +3448,7 @@ function postLocalState(st, finish = null) {
       wave: st.wave,
       tower_pct: Math.round(st.towerPct),
       flags: (st.deactivated ? 1 : 0) | (st.mission.phase<<1),
-      mission: missionSnapshot(st),
+      mission: (()=>{const snap=missionSnapshot(st);if(typeof rideSnapshot==="function") {snap.aflags=rideSnapshot(st,snap.aflags);snap.flags=(snap.flags&15)|((st.ride?.epoch??0)<<4);}return snap;})(),
       team_score: Math.round(st.teamScore),
       t: Math.round(st.elapsed * 1000),
       // The packet carries the complete live roster (the director keeps at most ten).
@@ -3377,11 +3476,26 @@ LYOKO.onEvent = function (ev, data) {
     }
     const fromHost = st.room.players[data.s] === st.room.h;
     for (const e of (data.ev || [])) {
-      if (e.k==="xana_fire" && !st.isHost && fromHost) {
+      if(e.k==="ride" && st.isHost && st.mode===1 && e.by===data.s && w && !w.corrupt &&
+          e.v2===w.charId && !missionControlsWarrior(st,w) && typeof rideRequest==="function") {
+        if(Number.isInteger(e.a) && e.a>=0 && e.a<=15) rideRequest(st,w,e.v1,e.tgt,e.a);
+      } else if (e.k==="xana_fire" && !st.isHost && fromHost) {
         const shooter=entityByChar(st,e.by&7);
-        if(shooter && shooter.corrupt) firePossessedShot(st,shooter,e.a,e.b);
+        if(shooter && shooter.corrupt && !e.v1) firePossessedShot(st,shooter,e.a,e.b);
+        else if(e.v1===1 && shooter===st.allyAelita && !shooter?.corrupt && shooter?.alive) {
+          const p=performPrimary(st,shooter,e.a,e.b);p.aiAlly=true;
+        }
       } else if (e.k === "fire" && w && !missionControlsWarrior(st,w) && (st.spec || w.seat !== st.meSeat) && data.state?.char_id === w.charId) {
         performPrimary(st,w,e.a,e.b);
+      } else if(e.k==="ability" && e.v2===2 && fromHost && !st.isHost) {
+        const aw=entityByChar(st,e.by),target=entityByChar(st,e.tgt);
+        if(aw?.corrupt) {
+          aw.abilityT=LY_ABILITY_TIMING[aw.charId].active;
+          if([0,4].includes(aw.charId)) aw.shieldT=aw.abilityT;
+          if(aw.charId===2 && target && target.seat===st.meSeat && !st.spec && !target.corrupt)
+            liftTarget(target,aw.yaw);
+          spawnAbilityVfx(st,aw.charId,e.a,e.b,e.c,aw.yaw);
+        }
       } else if (e.k === "ability" && w && !missionControlsWarrior(st,w) && (st.spec || e.by !== st.meSeat)) {
         const aw = st.warriors[e.by];
         if (e.v1===2 && aw) {
@@ -3488,7 +3602,10 @@ LYOKO.applyMonSync = function (ms, restoring=false) {
     if (st.monSyncT != null && ms.t < st.monSyncT && !restoring) return;
     st.monSyncT = ms.t;
   }
-  if(ms.mission) applyMissionSnapshot(st,ms.mission,restoring);
+  if(ms.mission) {
+    applyMissionSnapshot(st,ms.mission,restoring);
+    if(typeof applyRideSnapshot==="function") applyRideSnapshot(st,ms.mission.aflags,(ms.mission.flags>>4)&15);
+  }
   flushPendingVirt(st);
   if (st.isHost && restoring) st.director = null;
   // Mirror the host's live monster roster: create unknown IDs, remove absent ones.

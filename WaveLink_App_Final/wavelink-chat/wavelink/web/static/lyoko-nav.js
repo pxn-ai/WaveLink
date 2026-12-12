@@ -279,20 +279,31 @@ function navPath(st, grid, from, to, opts = {}) {
       if (d < (g.get(n) ?? Infinity)) {
         g.set(n, d); parent.set(n, k);
         const p = navPoint(grid, n);
-        heap.push(n, d + Math.hypot(goal.x - p.x, goal.z - p.z));
+        heap.push(n, d + (grid.links.size ? 0 : Math.hypot(goal.x - p.x, goal.z - p.z)));
       }
     });
   }
   if (!found) return null;
+  if(opts.costOnly) return {length:g.get(goalCell),goal};
   const cells = [];
   for (let k = goalCell; k !== -1; k = parent.get(k)) cells.push(k);
   cells.reverse();
   // String pulling: keep the farthest visible cell along the chain.
-  const out = [];
+  const snappedStart=navPoint(grid,start);
+  const out = opts.anchor && Math.hypot(from.x-snappedStart.x,from.z-snappedStart.z)>.55 ? [snappedStart] : [];
   let anchor = 0;
   while (anchor < cells.length - 1) {
-    let far = anchor + 1;
-    for (let t = cells.length - 1; t > anchor + 1; t--) {
+    const transfer=(grid.links.get(cells[anchor])||[]).find(link=>link.to===cells[anchor+1]);
+    if(transfer?.entry && transfer?.exit) {
+      out.push({...transfer.entry,transfer:transfer.exit});
+      anchor++;
+      continue;
+    }
+    let far = anchor + 1, boundary=cells.length-1;
+    for(let i=anchor+1;i<boundary;i++) {
+      if((grid.links.get(cells[i])||[]).some(link=>link.to===cells[i+1])) {boundary=i;break;}
+    }
+    for (let t = opts.noSmooth?anchor+1:boundary; t > anchor + 1; t--) {
       if (navLineWalkable(st, grid, cells[anchor], cells[t])
         && navLineClear(st, navPoint(grid, cells[anchor]), navPoint(grid, cells[t]))) { far = t; break; }
     }
@@ -332,4 +343,25 @@ function carthageNav(st) {
     st.carthageNav = grid;
   }
   return st.carthageNav;
+}
+
+ // Surface sectors use the same floor and wall tests as the Carthage navigator.
+ // Standard player transfer rings are directed links, not free flight.
+function warriorNav(st) {
+  if(st.sector===4) return carthageNav(st);
+  if(!st.terrain) return null;
+  if(!st.warriorNav) {
+    const grid=buildNavGrid(st,{cell:2,components:false});
+    navBlockTowers(st,grid,{components:false});
+    const rings=st.transfers||[];
+    for(let i=0;i<rings.length;i++) {
+      const [x,y,z]=rings[i], [tx,ty,tz]=rings[(i+1)%rings.length];
+      const a=nearestWalkable(grid,x,z,1.95,y), b=nearestWalkable(grid,tx,tz,1.95,ty);
+      if(a>=0 && b>=0 && a!==b && Math.abs(grid.heights[a]-y)<1.9 && Math.abs(grid.heights[b]-ty)<1.9) (grid.links.get(a)||grid.links.set(a,[]).get(a)).push({
+        to:b,cost:4,entry:{x,y,z},exit:{x:tx,y:ty,z:tz},
+      });
+    }
+    st.warriorNav=grid;
+  }
+  return st.warriorNav;
 }

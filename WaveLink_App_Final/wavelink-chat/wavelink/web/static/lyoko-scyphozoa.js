@@ -143,6 +143,26 @@ function loadScyphozoa(st) {
   }).catch(error => console.error("Scyphozoa model", error));
 }
 
+// The original series renders the long arms as pale translucent strands around
+// an opaque violet body and glass dome (e.g. aired Final Round / The Lake).
+// Feather the strands at grazing angles without replacing the licensed GLB,
+// changing its skinning, or influencing the authoritative grab geometry.
+function styleScyTentacle(mat) {
+  mat.transparent = true;
+  mat.depthWrite = false;
+  mat.opacity *= .76;
+  mat.color.multiply(new THREE.Color(0xf4ecff));
+  mat.emissiveIntensity *= .8;
+  mat.customProgramCacheKey = () => "scy-tentacle-feather-v1";
+  mat.onBeforeCompile = shader => {
+    shader.fragmentShader = shader.fragmentShader.replace("#include <normal_fragment_maps>", `
+      #include <normal_fragment_maps>
+      float scyStrandFacing = abs(dot(normalize(vViewPosition), normal));
+      diffuseColor.a *= mix(0.16, 1.0, smoothstep(0.08, 0.84, scyStrandFacing));
+    `);
+  };
+}
+
 function buildScyphozoaArt(scene) {
   const T = THREE;
   const root = new T.Group(), holder = new T.Group();
@@ -157,10 +177,10 @@ function buildScyphozoaArt(scene) {
     n.castShadow = true; n.receiveShadow = false; n.frustumCulled = false;
     // One material per mesh so draw order and fades stay independent.
     n.material = n.material.clone();
-    n.material.userData.baseOpacity = n.material.opacity ?? 1;
     const tentacles = /Object_11/.test(n.name), claws = /Object_9/.test(n.name);
     n.renderOrder = tentacles ? 1 : claws ? 2 : 3;
-    if (tentacles) n.material.depthWrite = false;
+    if (tentacles) styleScyTentacle(n.material);
+    n.material.userData.baseOpacity = n.material.opacity ?? 1;
     materials.push(n.material);
   });
   // Bone chains: Tentacle_<Front|Mid|MidB|Back>_<n>.<L|R> and Claw_<Front|Back>_<n>.<L|R>.
@@ -191,7 +211,9 @@ function buildScyphozoaArt(scene) {
     }
     c.lengths.push(c.lengths[c.lengths.length - 1] * .9);   // leaf bone: tip estimate
     c.total = c.lengths.reduce((a, b) => a + b, 0);
-    c.phase = (c.part.length * 1.7 + (c.side === "L" ? 0 : 2.1) + c.key.length * .37) % (Math.PI * 2);
+    // Each pair has a distinct wave offset (the old name-length seed
+    // synchronized Front/MidB and gave the drape a mechanical look).
+    c.phase = ({Front:.35, Mid:1.6, MidB:3.15, Back:4.7}[c.part] ?? 0) + (c.side === "L" ? .78 : 0);
     c.lag = new T.Vector2(); c.lagV = new T.Vector2();
     c.joints = c.bones.map(() => new T.Vector3()); c.joints.push(new T.Vector3());
     c.weight = 0;
@@ -363,7 +385,7 @@ function animateScyphozoa(st, dt) {
   art.root.updateMatrixWorld(true);
   // Inertia: the tentacles trail against the body's acceleration in its own frame.
   const inv = art.root.quaternion.clone().invert();
-  const localAcc = accel.clone().applyQuaternion(inv);
+  const localAcc = accel.clone().applyQuaternion(inv), localV = vel.clone().applyQuaternion(inv);
   const captive = missionCaptive(st);
   const holding = (m.phase === P.reaching || m.phase === P.grabbing) && captive?.alive;
   const releasing = m.phase === P.returning && captive && age < LY_COOP.release + .4;
@@ -376,15 +398,15 @@ function animateScyphozoa(st, dt) {
   for (const c of art.chains) {
     // Spring-damped lag per chain.
     const k = 14, damp = 5.5;
-    c.lagV.x += (-localAcc.x * .012 - c.lag.x * k - c.lagV.x * damp) * dt;
-    c.lagV.y += (-localAcc.z * .012 - c.lag.y * k - c.lagV.y * damp) * dt;
+    c.lagV.x += (-localAcc.x * .012 - localV.x * .09 - c.lag.x * k - c.lagV.x * damp) * dt;
+    c.lagV.y += (-localAcc.z * .012 - localV.z * .13 - c.lag.y * k - c.lagV.y * damp) * dt;
     c.lag.addScaledVector(c.lagV, dt);
     c.lag.clampLength(0, .35);
     const n = c.bones.length;
     const claw = c.kind === "Claw";
     for (let i = 0; i < n; i++) {
       const along = (i + 1) / n;
-      const amp = claw ? .05 : (.035 + .16 * along * along);
+      const amp = claw ? .05 : (.035 + .19 * along * along);
       const wave = amp * Math.sin(t * (claw ? 1.4 : 1.05) + c.phase - i * .55) + amp * .45 * Math.sin(t * 1.9 + c.phase * 1.7 - i * .8);
       const sway = amp * .6 * Math.sin(t * .8 + c.phase * .6 - i * .4);
       const e = new THREE.Euler(wave + c.lag.y * along, 0, sway + c.lag.x * along);
@@ -421,7 +443,7 @@ function animateScyphozoa(st, dt) {
   updateTransferPulses(st, art, dt, m.phase === P.grabbing && age > .8 ? age : -1);
 }
 
-// Soft cyan-to-violet pulses travel from the body toward the head contacts.
+// Pale gold-to-magenta energy traces travel toward the head contacts during corruption.
 function updateTransferPulses(st, art, dt, age) {
   const T = THREE;
   const heads = art.tentacles.filter(c => c.role === "head" && c.weight > .5);
@@ -432,7 +454,7 @@ function updateTransferPulses(st, art, dt, age) {
       for (const chain of heads) {
         let pulse = art.pulses.find(p => !p.active);
         if (!pulse) {
-          const sprite = makeGlowSprite(0x9ef8ff, .32, .85);
+          const sprite = makeGlowSprite(0xffc1a3, .26, .85);
           sprite.material = sprite.material.clone();
           st.disposables.push(sprite.material);
           art.root.parent?.add(sprite);
@@ -443,7 +465,7 @@ function updateTransferPulses(st, art, dt, age) {
       }
     }
   }
-  const cyan = new T.Color(0x9ef8ff), violet = new T.Color(0xc06ad8);
+  const pink = new T.Color(0xf891da), gold = new T.Color(0xffcfaa);
   for (const p of art.pulses) {
     if (!p.active) { p.sprite.visible = false; continue; }
     p.u += dt * 1.35;
@@ -451,9 +473,9 @@ function updateTransferPulses(st, art, dt, age) {
     readChainJoints(p.chain);
     const joints = p.chain.joints, f = p.u * (joints.length - 1), i = Math.min(joints.length - 2, Math.floor(f));
     p.sprite.position.copy(joints[i]).lerp(joints[i + 1], f - i);
-    p.sprite.material.color.copy(cyan).lerp(violet, p.u);
+    p.sprite.material.color.copy(pink).lerp(gold, p.u);
     p.sprite.material.opacity = .75 * Math.sin(Math.PI * p.u) * art.fade;
-    p.sprite.scale.setScalar(.22 + .14 * Math.sin(Math.PI * p.u));
+    p.sprite.scale.setScalar(.16 + .10 * Math.sin(Math.PI * p.u));
     p.sprite.visible = true;
   }
 }

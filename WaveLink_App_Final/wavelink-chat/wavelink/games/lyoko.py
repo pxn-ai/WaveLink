@@ -57,6 +57,7 @@ EV_NAMES = {
     9: "player_hurt",  # by = mon_id, tgt = victim seat, v1 = dmg
     12: "swap",        # co-op replacement request: by = seat, tgt = char_id (255 = spectate), v1 = nonce
     13: "virt",        # (re)virtualization: by = seat, tgt = char_id, a/b/c = landing point, v1 = kind
+    15: "ride",        # request: a = offer epoch, by = authenticated seat, tgt = driver character, v1 = action, v2 = actor character
     14: "edevirt",     # host-resolved defeat of an entity: by = killer, tgt = char_id, a/b/c = xyz, v1 = outcome
 }
 EV_CODES = {name: code for code, name in EV_NAMES.items()}
@@ -298,8 +299,8 @@ def unpack_state(data: bytes):
 
 # Optional host mission snapshot, appended after the ordinary monster records (version 2, 36 bytes):
 #   phase (B), target char_id (B, 255 = none), n_converted (B), diverted (B), phase age in tenths (H),
-#   Scyphozoa, captive and AI-ally positions (9h, centimetres), captive HP (H), captive flags (B),
-#   ally HP (H), ally flags (B), registry (B: one bit per character used this match, 0x80 = AI ally),
+#   Scyphozoa, captive and AI-ally positions (9h, centimetres), captive HP (H), captive flags (B: high nibble ride epoch),
+#   ally HP (H), ally flags (B: low nibble original flags, high nibble ride state), registry (B: one bit per character used this match, 0x80 = AI ally),
 #   roster (4B: status | respawns_left << 3 | char_id << 5 per seat, 0xFF = no seat),
 #   corrupted-Aelita code progress in tenths of a second (B, 0..30).
 # Each corrupted warrior follows as 8 bytes: char_id | owner_seat << 3 (7 = abandoned), x, y, z (h), HP (B).
