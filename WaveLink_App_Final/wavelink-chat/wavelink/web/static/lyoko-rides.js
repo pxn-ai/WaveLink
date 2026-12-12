@@ -4,9 +4,9 @@
 const LY_RIDE = {offer:1, accept:2, decline:3, dismount:4, range:5, ttl:7, boardTime:.55};
 const LY_PASSENGER_SOCKETS = {
   0:{x:0,y:.205,z:-.57,stanceYaw:.49,roll:0}, // Overboard: narrow staggered stance, weight over the rear deck
-  1:{x:0,y:.31,z:-1.01,stanceYaw:0,roll:0},   // Overbike: pillion above swept tail, legs either side
-  2:{x:0,y:.252,z:-.83,stanceYaw:0,roll:0},   // Overwing: both boots on the rear platter
-  4:{x:0,y:.40,z:-.64,stanceYaw:0,roll:0},    // Black Manta: low on the central hull, not the moving wings
+  1:{x:0,y:.26,z:-.83,stanceYaw:0,roll:0},   // Overbike: pillion above swept tail, legs either side
+  2:{x:0,y:.26,z:-.61,stanceYaw:0,roll:0},   // Overwing: both boots on the rear platter
+  4:{x:0,y:.593,z:.42,stanceYaw:0,roll:0},    // Black Manta: low on the central hull, not the moving wings
 };
 
 function ridePassenger(st) { return entityByChar(st,1); }
@@ -156,6 +156,7 @@ function rideInput(st,decline=false) {
 }
 function rideShouldAccept(st,driver,a) {
   if(loyalRidePriority(a,driver)) return true;
+  if(a.corrupt && canWalkToCleanTower(st,a)) return false;
   const tower=st.towers?.[a.corrupt?1:0];
   const approach=tower?rideDistance(a,tower):Infinity;
   const heading=bodyHeading(driver), moving=Math.hypot(driver.vx||0,driver.vz||0);
@@ -222,7 +223,7 @@ function stepRide(st,dt) {
   }
   if(r.stage!=="mounted" && st.isHost) return;
   if(r.stage==="mounted") driver.rideCarrying=LY_PASSENGER_SOCKETS[OWN_VEHICLE[driver.charId]];
-  const k=st.isHost ? 1 : 1-Math.exp(-(r.stage==="boarding"?4:18)*dt);
+  const k=st.isHost || r.stage==="mounted" ? 1 : 1-Math.exp(-4*dt);
   a.passengerOf=driver.charId;
   Object.assign(a,{x:lerp(a.x,socket.x,k),y:lerp(a.y,socket.y,k),z:lerp(a.z,socket.z,k),
     facing:socket.facing,yaw:socket.yaw,vx:driver.vx||0,vy:driver.vy||0,vz:driver.vz||0,
@@ -247,6 +248,7 @@ function aiRideVehicle(st,w,b,dt) {
   }
   if(w.vehicleT || !rideEligible(a) || !a.corrupt || type==null || (r && r.driver!==w.charId) ||
      b.action==="guard-capture" || b.action==="evade" || rideDistance(a,w)>14) return false;
+  if(canWalkToCleanTower(st,a)) return false;
   const p=(st.pickups||[]).find(p=>p.kind===type && p.cd<=0 && rideDistance(w,p)<9 && rideClearBetween(st,w,p));
   if(!p) return false;
   if(rideDistance(w,p)<1.65) {
@@ -264,13 +266,11 @@ function passengerClip(kind) {
     const v=new THREE.Quaternion().setFromEuler(new THREE.Euler(x,y,z)).toArray();
     tracks.push(new THREE.QuaternionKeyframeTrack(bone+".quaternion",[0,1],[...v,...v]));
   };
-  // Pillion: lean toward Ulrich and brace, not a duplicate handlebar pose.
-  // Board: glance forward and balance asymmetrically. Overwing: knees loose,
-  // forearms in close. The two-up Manta stance is a game adaptation.
-  pose("chest",bike?.26:board?.10:manta?.16:.08,board?-.23:0);
-  pose("head",bike?-.17:board?-.08:manta?-.09:-.04,board?-.17:0);
+  // Lean from the spine so the feet and seated hips stay on their supports.
+  pose("chest",bike?.51:board?.18:manta?.31:.36,board?-.42:0);
+  pose("head",bike?-.42:board?-.14:manta?-.28:-.31,board?-.13:0);
   for(const [side,sign] of [["L",1],["R",-1]]) {
-    pose("thigh"+side,bike?-1.03:manta?-.52:board?-.30:-.32,0,sign*(bike?.37:board?.145:.21));
+    pose("thigh"+side,bike?-1.03:manta?-.52:board?-.30:-.32,0,sign*(bike?.56:board?.145:.21));
     pose("shin"+side,bike?1.48:manta?.88:board?.58:.62);
     pose("foot"+side,bike?-.39:-.28);
     pose("upperArm"+side,bike?-.78:board?-.25-.12*sign:-.47,0,sign*(board?.58+.09*sign:bike?.12:.17));
@@ -278,6 +278,61 @@ function passengerClip(kind) {
   }
   return new THREE.AnimationClip("Passenger"+kind,1,tracks);
 }
+// Fit the passenger's hands after BOTH mixers have run, irrespective of seat
+// order. Solve in world space so turning and banking move the grips together.
+function braceRidePassenger(st,dt) {
+  const a=ridePassenger(st),d=rideDriver(st),rider=a?.model,driver=d?.model;
+  if(!a?.alive || !d?.alive || a.passengerOf!==d.charId || !rider?.mixer || !driver?.root) return;
+  const kind=OWN_VEHICLE[d.charId],socket=LY_PASSENGER_SOCKETS[kind];
+  if(!socket || rider.activeAction!==rider.actions["passenger"+kind]) return;
+  const T=THREE,find=(model,name)=>model.root.getObjectByName(name);
+  const spine=find(driver,"chest"),head=find(driver,"head"),chest=find(rider,"chest");
+  if(!spine || !head || !chest) return;
+
+  // Use the same displayed frame as the vehicle, including the pivot of its roll.
+  rider.root.quaternion.copy(driver.root.quaternion);
+  rider.root.position.set(socket.x,socket.y,socket.z).applyQuaternion(driver.root.quaternion).add(driver.root.position);
+  const speed=clamp(Math.hypot(d.vx||0,d.vz||0)/12,0,1);
+  const lean=clamp((d.turnRate||0)*.045,-.105,.105);
+  const grip=rider.grip??={lean:0,speed:0};
+  grip.lean=lerp(grip.lean,lean,1-Math.exp(-dt*7));
+  grip.speed=lerp(grip.speed,speed,1-Math.exp(-dt*6));
+  const weight=rider.activeAction.getEffectiveWeight();
+  savePoseBone(rider,chest);
+  chest.rotateX(weight*(.095*grip.speed+.017*Math.sin(st.elapsed*3)));
+  chest.rotateZ(weight*grip.lean);
+  driver.root.updateMatrixWorld(true);rider.root.updateMatrixWorld(true);
+  const world=bone=>new T.Vector3().setFromMatrixPosition(bone.matrixWorld);
+  const back=world(spine).lerp(world(head),kind===0?.16:kind===1?.20:.63);
+  const rotateToward=(bone,localAxis,direction)=>{
+    const q=bone.getWorldQuaternion(new T.Quaternion());
+    const axis=localAxis.clone().normalize().applyQuaternion(q);
+    const turn=new T.Quaternion().setFromUnitVectors(axis,direction.normalize());
+    const parent=bone.parent.getWorldQuaternion(new T.Quaternion()).invert();
+    savePoseBone(rider,bone);
+    bone.quaternion.slerp(parent.multiply(turn).multiply(q),weight);
+    bone.updateMatrixWorld(true);
+  };
+  for(const [side,sign] of [["L",1],["R",-1]]) {
+    const upper=find(rider,"upperArm"+side),lower=find(rider,"forearm"+side),hand=find(rider,"hand"+side);
+    if(!upper || !lower || !hand) continue;
+    const shoulder=world(upper);
+    const offset=new T.Vector3(sign*(kind===0?.122:.132),0,kind===0?-.069:kind===1?-.058:-.098);
+    const target=back.clone().add(offset.applyQuaternion(driver.root.quaternion));
+    const reach=target.clone().sub(shoulder);
+    // Two rigid links, including the distance from the wrist to the palm.
+    const l1=lower.position.length(),l2=hand.position.length()+.055;
+    const dist=clamp(reach.length(),Math.abs(l1-l2)+.001,l1+l2-.001);
+    reach.normalize();
+    const forward=(l1*l1-l2*l2+dist*dist)/(2*dist);
+    const bend=new T.Vector3(.54*sign,-1,0).applyQuaternion(driver.root.quaternion);
+    bend.addScaledVector(reach,-reach.dot(bend)).normalize();
+    const elbow=reach.multiplyScalar(forward).addScaledVector(bend,Math.sqrt(Math.max(0,l1*l1-forward*forward)));
+    rotateToward(upper,lower.position,elbow);
+    rotateToward(lower,hand.position,target.sub(world(lower)));
+  }
+}
+
 function rideAirRecovery(st,a,dt) {
   if(!a.rideFalling || a.passengerOf!=null) return false;
   if(a.abilityT>0 || a.inTower || rideInCapture(st,a)) {a.rideFalling=false;return false;}

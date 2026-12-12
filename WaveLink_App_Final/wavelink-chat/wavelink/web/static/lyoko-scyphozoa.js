@@ -1,6 +1,6 @@
 // Scyphozoa: measured transform, host steering, layered tentacle motion and the
 // IK-driven capture. Uses the shipped scyphozoa.glb (CC BY 4.0, lolo_ivens) as-is;
-// only its runtime transform, pivot and bone rotations are driven here.
+// runtime materials and smooth strands follow the supplied skeleton.
 //
 // Measured from the shipped asset (model units, rest pose, skinned):
 //   bounds 3.977 x 8.942 x 5.455 (x, y, z); lowest point y 0.081, top y 9.023
@@ -143,23 +143,115 @@ function loadScyphozoa(st) {
   }).catch(error => console.error("Scyphozoa model", error));
 }
 
-// The original series renders the long arms as pale translucent strands around
-// an opaque violet body and glass dome (e.g. aired Final Round / The Lake).
-// Feather the strands at grazing angles without replacing the licensed GLB,
-// changing its skinning, or influencing the authoritative grab geometry.
-function styleScyTentacle(mat) {
-  mat.transparent = true;
-  mat.depthWrite = false;
-  mat.opacity *= .76;
-  mat.color.multiply(new THREE.Color(0xf4ecff));
-  mat.emissiveIntensity *= .8;
-  mat.customProgramCacheKey = () => "scy-tentacle-feather-v1";
-  mat.onBeforeCompile = shader => {
-    shader.fragmentShader = shader.fragmentShader.replace("#include <normal_fragment_maps>", `
-      #include <normal_fragment_maps>
-      float scyStrandFacing = abs(dot(normalize(vViewPosition), normal));
-      diffuseColor.a *= mix(0.16, 1.0, smoothstep(0.08, 0.84, scyStrandFacing));
+// The GLB packs glass, neural tissue and opaque armour into a single atlas.
+// Classify using the authored alpha, independent of the arrival/departure fade.
+function styleScyShell(mat) {
+  mat.transparent=true;
+  mat.roughness=.34;
+  mat.metalness=.04;
+  mat.customProgramCacheKey=()=>"scy-shell-v1";
+  mat.onBeforeCompile=shader=>{
+    shader.fragmentShader=shader.fragmentShader.replace("#include <opaque_fragment>",`
+      float mask=diffuseColor.a/max(.001,opacity);
+      vec3 viewDir=normalize(vViewPosition);
+      float rim=pow(1.-abs(dot(normal,viewDir)),2.);
+      vec3 reflected=reflect(-viewDir,normal);
+      float key=max(0.,dot(reflected,normalize(vec3(-.58,.62,.54))));
+      float fill=max(0.,dot(reflected,normalize(vec3(.74,.51,.37))));
+      float shine=pow(key,46.)+.6*pow(fill,82.);
+      if(mask<.265) {
+        float glint=1.6*shine+.48*pow(key,9.)+.24*pow(fill,10.);
+        outgoingLight=mix(vec3(.015,.65,.51),vec3(.75,1.,.95),min(1.,1.95*rim))+vec3(glint);
+        diffuseColor.a=opacity*min(.96,.29+.77*rim+glint);
+      } else if(mask<.74) {
+        outgoingLight=vec3(.48,.16,.98)+.55*diffuseColor.rgb+vec3(.55,.66,.55)*rim;
+        diffuseColor.a=.94*opacity;
+      } else {
+        outgoingLight=.76*outgoingLight+.38*diffuseColor.rgb+vec3(.085,.055,.095)*rim+.32*shine;
+      }
+      #include <opaque_fragment>
     `);
+  };
+}
+
+// The transfer pulse moves along the skinned strands as the hold tightens.
+function styleScyTentacle(mat) {
+  mat.transparent=true;
+  mat.depthWrite=false;
+  mat.opacity*=.86;
+  const transfer=mat.userData.transfer={value:0};
+  const clock=mat.userData.clock={value:0};
+  mat.customProgramCacheKey=()=>"scy-strand-transfer-v2";
+  mat.onBeforeCompile=shader=>{
+    Object.assign(shader.uniforms,{transfer,clock});
+    shader.fragmentShader="uniform float transfer, clock;\n"+shader.fragmentShader.replace("#include <opaque_fragment>",`
+      float scyStrandFacing=abs(dot(normalize(vViewPosition),normal));
+      float wave=pow(.5+.5*sin(vMapUv.y*22.-clock*8.),5.);
+      vec3 charge=mix(vec3(1.,.38,.13),vec3(.97,.12,.6),vMapUv.x);
+      vec3 strand=mix(vec3(.105,.68,.9),charge,transfer);
+      outgoingLight=mix(strand,vec3(1.,.24,.69),transfer*wave)+vec3(.46)*pow(scyStrandFacing,6.);
+      diffuseColor.a=opacity*(.28+.61*smoothstep(.07,.84,scyStrandFacing)+.09*wave);
+      #include <opaque_fragment>
+    `);
+  };
+}
+
+// Render a continuous tube through each of the GLB's seven-bone chains.
+// All eight share one dynamic buffer. The endpoints are the same joints used
+// for capture, so interpolation changes neither reach nor contact timing.
+function buildScyStrands(root,chains,source) {
+  const T=THREE, steps=35, sides=7;
+  const count=chains.length*(steps+1)*sides, geometry=new T.BufferGeometry();
+  const attribute=(size,dynamic=false)=>{
+    const attr=new T.BufferAttribute(new Float32Array(count*size),size);
+    if(dynamic) attr.setUsage(T.DynamicDrawUsage);
+    return attr;
+  };
+  const position=attribute(3,true),normal=attribute(3,true),uv=attribute(2),indices=[];
+  const circle=Array.from({length:sides},(_,k)=>[Math.cos(k*2*Math.PI/sides),Math.sin(k*2*Math.PI/sides)]);
+  const curves=chains.map((chain,i)=>{
+    for(let j=0;j<=steps;j++) {
+      const base=(i*(steps+1)+j)*sides;
+      for(let k=0;k<sides;k++) {
+        uv.setXY(base+k,chain.role==="head"?1:0,j/steps);
+        if(j===steps) continue;
+        const a=base+k,b=base+(k+1)%sides;
+        indices.push(a,b,a+sides,b,b+sides,a+sides);
+      }
+    }
+    return new T.CatmullRomCurve3(chain.joints.map(()=>new T.Vector3()),false,"catmullrom",.47);
+  });
+  geometry.setAttribute("position",position);geometry.setAttribute("normal",normal);
+  geometry.setAttribute("uv",uv);geometry.setIndex(indices);
+  const mesh=new T.Mesh(geometry,source.material);
+  mesh.name="Scyphozoa strands";mesh.renderOrder=source.renderOrder;
+  mesh.frustumCulled=false; source.visible=false;
+  root.add(mesh);
+  const inverse=new T.Matrix4(),points=Array.from({length:steps+1},()=>new T.Vector3());
+  const axis=new T.Vector3(),u=new T.Vector3(),v=new T.Vector3(),n=new T.Vector3();
+  return function update() {
+    inverse.copy(root.matrixWorld).invert();
+    let index=0;
+    for(let i=0;i<chains.length;i++) {
+      const chain=chains[i],curve=curves[i];
+      readChainJoints(chain);
+      curve.points.forEach((p,j)=>p.copy(chain.joints[j]).applyMatrix4(inverse));
+      for(let j=0;j<=steps;j++) curve.getPoint(j/steps,points[j]);
+      u.set(1,0,0);
+      for(let j=0;j<=steps;j++) {
+        const p=points[j];
+        axis.subVectors(points[Math.min(steps,j+1)],points[Math.max(0,j-1)]).normalize();
+        if(Math.abs(axis.dot(u))>.99) u.set(0,1,0);
+        v.crossVectors(axis,u).normalize();u.crossVectors(v,axis).normalize();
+        const t=j/steps, radius=.028-.009*t+.012*Math.exp(-((t-.955)**2)*550);
+        for(const [x,y] of circle) {
+          n.copy(u).multiplyScalar(x).addScaledVector(v,y);
+          normal.setXYZ(index,n.x,n.y,n.z);
+          position.setXYZ(index++,p.x+radius*n.x,p.y+radius*n.y,p.z+radius*n.z);
+        }
+      }
+    }
+    position.needsUpdate=normal.needsUpdate=true;
   };
 }
 
@@ -172,6 +264,7 @@ function buildScyphozoaArt(scene) {
   scene.position.set(-SCY.axisX, -SCY.bodyY, -SCY.axisZ);
   holder.add(scene); root.add(holder);
   const materials = [];
+  let strands;
   scene.traverse(n => {
     if (!n.isMesh) return;
     n.castShadow = true; n.receiveShadow = false; n.frustumCulled = false;
@@ -179,7 +272,8 @@ function buildScyphozoaArt(scene) {
     n.material = n.material.clone();
     const tentacles = /Object_11/.test(n.name), claws = /Object_9/.test(n.name);
     n.renderOrder = tentacles ? 1 : claws ? 2 : 3;
-    if (tentacles) styleScyTentacle(n.material);
+    if (tentacles) {strands=n;styleScyTentacle(n.material);}
+    else styleScyShell(n.material);
     n.material.userData.baseOpacity = n.material.opacity ?? 1;
     materials.push(n.material);
   });
@@ -223,7 +317,8 @@ function buildScyphozoaArt(scene) {
   const role = {Front: "head", Mid: "waist", MidB: "arms", Back: "hips"};
   for (const c of tentacles) c.role = role[c.part] || "hang";
   for (const c of list) if (c.kind === "Claw") c.role = "claw";
-  return {root, holder, chains: list, tentacles, materials, fade: 0, pulses: [], pulseT: 0, prevHeading: 0, prevV: new T.Vector3()};
+  const updateStrands=strands && tentacles.length===8 ? buildScyStrands(root,tentacles,strands) : null;
+  return {root, holder, chains: list, tentacles, materials, updateStrands, fade: 0, pulses: [], pulseT: 0, prevHeading: 0, prevV: new T.Vector3()};
 }
 
 // ------------------------------------------------------------------ IK helpers
@@ -393,6 +488,10 @@ function animateScyphozoa(st, dt) {
   if (m.phase === P.reaching) target = clamp(age / LY_COOP.reachTime, 0, 1);
   else if (m.phase === P.grabbing) target = 1;
   else if (releasing) target = 1 - clamp(age / (captive.corrupt ? LY_COOP.release : .32), 0, 1);
+  for(const {userData} of art.materials) if(userData.transfer) {
+    userData.clock.value=t;
+    userData.transfer.value=lerp(userData.transfer.value,target,1-Math.exp(-dt*6));
+  }
   const anchors = (holding || releasing) && captive ? victimAnchors(st, captive) : null;
   const rootWorld = new THREE.Vector3(m.sx, m.sy + scyRootOffset(), m.sz);
   for (const c of art.chains) {
@@ -406,10 +505,13 @@ function animateScyphozoa(st, dt) {
     const claw = c.kind === "Claw";
     for (let i = 0; i < n; i++) {
       const along = (i + 1) / n;
-      const amp = claw ? .05 : (.035 + .19 * along * along);
+      const free=1-target;
+      const amp = claw ? .05 : (.035 + .19*along*along + free*(.06+.04*along*along));
       const wave = amp * Math.sin(t * (claw ? 1.4 : 1.05) + c.phase - i * .55) + amp * .45 * Math.sin(t * 1.9 + c.phase * 1.7 - i * .8);
       const sway = amp * .6 * Math.sin(t * .8 + c.phase * .6 - i * .4);
-      const e = new THREE.Euler(wave + c.lag.y * along, 0, sway + c.lag.x * along);
+      // Spread the free ends in alternating arcs instead of a single rigid skirt.
+      const curl=claw?0:free*Math.cos(along*Math.PI)*.125*(c.side==="L"?1:-1);
+      const e = new THREE.Euler(wave + c.lag.y * along, 0, curl+sway + c.lag.x * along);
       c.bones[i].quaternion.copy(c.rest[i]).multiply(new THREE.Quaternion().setFromEuler(e));
     }
     c.weight = lerp(c.weight, target, 1 - Math.exp(-dt * 9));
@@ -440,6 +542,7 @@ function animateScyphozoa(st, dt) {
     applyChainPose(c, w);
   }
   art.root.updateMatrixWorld(true);
+  if(art.updateStrands) art.updateStrands();
   updateTransferPulses(st, art, dt, m.phase === P.grabbing && age > .8 ? age : -1);
 }
 

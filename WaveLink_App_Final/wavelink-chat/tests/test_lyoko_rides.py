@@ -6,6 +6,14 @@ from wavelink.games import lyoko as L
 
 
 class RideWireTests(unittest.TestCase):
+    def test_quiet_tower_unlock_round_trip(self):
+        mission = dict.fromkeys(L.MISSION_AXES, 0)
+        mission.update(phase=6, target=255, age=0, hp=0, ahp=100, flags=0, aflags=4, converted=[], used=0, roster=[], code=0)
+        packet = L.pack_mon_sync(b"abc", 1, 0, 0, 0, 1000, [], mission)
+        self.assertEqual(len(packet), L.MON_HEAD.size + L.MISSION.size)
+        decoded = L.unpack_mon_sync(packet)["mission"]
+        self.assertEqual((decoded["phase"], decoded["target"]), (6, 255))
+
     def test_request_fits_one_existing_event(self):
         request = dict(seq=29, k="ride", a=15, b=0, c=0, by=1, tgt=4, v1=2, v2=1)
         packet = L.pack_state(b"abc", 1, 10, 1000, {"hp": 78}, [request])

@@ -310,7 +310,7 @@ assert MISSION.size == 36
 MISSION_V1 = struct.Struct(">BBBBH9hHBHB")
 CONVERTED = struct.Struct(">BhhhB")
 MISSION_AXES = ("sx", "sy", "sz", "x", "y", "z", "ax", "ay", "az")
-MISSION_PHASES = range(6)  # waiting, stalking, grabbing, possessed, reaching, returning
+MISSION_PHASES = range(7)  # waiting, stalking, grabbing, possessed, reaching, returning, clear (no encounter)
 NO_CHAR = 7
 ROSTER_NONE = 0xFF
 

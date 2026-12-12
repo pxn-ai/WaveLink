@@ -263,55 +263,6 @@ function makeGlowSprite(colHex, size, opacity = 0.85) {
   return sp;
 }
 
-function makeWayTowerTexture() {
-  const T = window.THREE;
-  const cv = document.createElement("canvas");
-  cv.width = 512; cv.height = 1024;
-  const c = cv.getContext("2d");
-
-  // Pearlescent pale-white / silver-grey base gradient
-  const bg = c.createLinearGradient(0, 0, 512, 0);
-  bg.addColorStop(0.0, "#dce8f6");
-  bg.addColorStop(0.25, "#f5f9ff");
-  bg.addColorStop(0.5, "#ffffff");
-  bg.addColorStop(0.75, "#edf4fc");
-  bg.addColorStop(1.0, "#dce8f6");
-  c.fillStyle = bg;
-  c.fillRect(0, 0, 512, 1024);
-
-  // Delicate horizontal silver-cyan circuit bands
-  c.strokeStyle = "rgba(120, 185, 235, 0.36)";
-  c.lineWidth = 2;
-  for (let y = 32; y < 1024; y += 64) {
-    c.beginPath(); c.moveTo(0, y); c.lineTo(512, y); c.stroke();
-  }
-  c.strokeStyle = "rgba(80, 150, 210, 0.25)";
-  c.lineWidth = 1;
-  for (let x = 0; x < 512; x += 64) {
-    c.beginPath(); c.moveTo(x, 0); c.lineTo(x, 1024); c.stroke();
-  }
-
-  // Fine crisp vertical binary code columns (0 / 1)
-  c.font = "700 13px monospace";
-  c.textAlign = "center";
-  for (let col = 16; col < 512; col += 32) {
-    for (let row = 14; row < 1024; row += 16) {
-      const hash = ((col * 31 + row * 17) ^ (col >> 1)) & 15;
-      if (hash < 4) continue;
-      const bit = (hash & 1) ? "1" : "0";
-      c.fillStyle = hash > 11 ? "rgba(0, 175, 240, 0.72)" : "rgba(95, 145, 200, 0.42)";
-      c.fillText(bit, col, row);
-    }
-  }
-
-  const tex = new T.CanvasTexture(cv);
-  if (T.SRGBColorSpace) tex.colorSpace = T.SRGBColorSpace;
-  tex.wrapS = T.RepeatWrapping;
-  tex.wrapT = T.RepeatWrapping;
-  tex.repeat.set(2, 2);
-  return tex;
-}
-
 function normalizeLoadedModel(obj, targetH, riggedWarrior) {
   const T = window.THREE;
   const wrap = new T.Group();
@@ -810,175 +761,6 @@ function buildProceduralMonster(mtype, grad) {
 }
 
 // ------------------------------------------------------------------ Deterministic Sector World, Sky Dome & Digital Sea
-function buildWayTower(st, world, rng) {
-  const T = window.THREE;
-  st.binTex = makeWayTowerTexture();
-  const towerGrp = new T.Group();
-
-  // Sleek pearlescent white / silver-grey cylinder + scrolling vertical binary digits
-  const towerMat = new T.MeshStandardMaterial({
-    map: st.binTex,
-    color: 0xffffff,
-    emissive: new T.Color(0xd0e8ff),
-    emissiveMap: st.binTex,
-    emissiveIntensity: 0.42,
-    roughness: 0.26,
-    metalness: 0.18,
-  });
-  const towerCol = new T.Mesh(new T.CylinderGeometry(1.88, 2.28, 21.5, 32, 1, false), towerMat);
-  towerCol.position.y = 10.75;
-  towerCol.castShadow = true;
-  towerCol.receiveShadow = true;
-  const facade = new T.Group();
-  towerGrp.add(facade);
-  facade.add(towerCol);
-
-  // Pearlescent upper crown spire
-  const crownMat = new T.MeshStandardMaterial({ color: 0xf4f9ff, emissive: 0x99dcff, emissiveIntensity: 0.35, roughness: 0.2, metalness: 0.35 });
-  const towerCap = new T.Mesh(new T.CylinderGeometry(0.65, 2.02, 3.0, 24), crownMat);
-  towerCap.position.y = 22.8;
-  towerCap.castShadow = true;
-  facade.add(towerCap);
-
-  // Sculpted glowing entrance alcoves (+Z & -Z)
-  const portalMat = new T.MeshBasicMaterial({ color: 0x99f6ff, transparent: true, opacity: 0.78 });
-  for (const sz of [-2.12, 2.12]) {
-    const door = new T.Mesh(new T.BoxGeometry(1.3, 3.0, 0.16), portalMat);
-    door.position.set(0, 1.5, sz);
-    facade.add(door);
-  }
-
-  // Translucent additive outer aura shell (pulsing crimson for X.A.N.A., ice-cyan/white when neutral/deactivated)
-  const initCol = st.mode === 1 ? 0xff1e42 : 0x5ce1ff;
-  const auraMat = new T.ShaderMaterial({
-    transparent: true,
-    depthWrite: false,
-    side: T.DoubleSide,
-    blending: T.AdditiveBlending,
-    uniforms: {
-      uTime: { value: 0 },
-      uColor: { value: new T.Color(initCol) },
-    },
-    vertexShader: `
-      varying vec2 vUv;
-      varying vec3 vNormalW;
-      varying vec3 vViewDir;
-      void main() {
-        vUv = uv;
-        vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
-        vNormalW = normalize(normalMatrix * normal);
-        vViewDir = normalize(-mvPos.xyz);
-        gl_Position = projectionMatrix * mvPos;
-      }
-    `,
-    fragmentShader: `
-      uniform float uTime;
-      uniform vec3 uColor;
-      varying vec2 vUv;
-      varying vec3 vNormalW;
-      varying vec3 vViewDir;
-      void main() {
-        float fres = pow(1.0 - abs(dot(normalize(vNormalW), normalize(vViewDir))), 2.1);
-        float band = 0.55 + 0.45 * sin(vUv.y * 28.0 - uTime * 3.4);
-        float vertFade = smoothstep(0.0, 0.08, vUv.y) * (1.0 - smoothstep(0.88, 1.0, vUv.y));
-        float alpha = (0.14 + 0.52 * fres) * (0.65 + 0.35 * band) * vertFade;
-        gl_FragColor = vec4(uColor * (0.9 + 0.5 * fres), alpha);
-      }
-    `,
-  });
-  const auraMesh = new T.Mesh(new T.CylinderGeometry(2.22, 2.72, 22.0, 32, 1, true), auraMat);
-  auraMesh.position.y = 11.0;
-  towerGrp.add(auraMesh);
-
-  // Soft skyward light beam extending cleanly into the clouds/dome
-  const beamMat = new T.MeshBasicMaterial({
-    color: initCol,
-    transparent: true,
-    opacity: 0.20,
-    blending: T.AdditiveBlending,
-    depthWrite: false,
-    side: T.DoubleSide,
-  });
-  const beamMesh = new T.Mesh(new T.CylinderGeometry(0.42, 1.65, 48.0, 24, 1, true), beamMat);
-  beamMesh.position.y = 43.0;
-  towerGrp.add(beamMesh);
-
-  // Flat concentric glowing floor halo rings (zero opaque torus hoops!)
-  const ringMat = new T.ShaderMaterial({
-    transparent: true,
-    depthWrite: false,
-    blending: T.AdditiveBlending,
-    uniforms: {
-      uTime: { value: 0 },
-      uColor: { value: new T.Color(initCol) },
-    },
-    vertexShader: `
-      varying vec2 vUv;
-      void main() { vUv = uv * 2.0 - 1.0; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }
-    `,
-    fragmentShader: `
-      uniform float uTime;
-      uniform vec3 uColor;
-      varying vec2 vUv;
-      void main() {
-        float r = length(vUv);
-        if (r > 1.0 || r < 0.38) discard;
-        float ring1 = exp(-pow((r - 0.88) * 26.0, 2.0));
-        float ring2 = exp(-pow((r - 0.68) * 32.0, 2.0));
-        float pulse = 0.7 + 0.3 * sin(uTime * 3.0 - r * 10.0);
-        float alpha = (ring1 * 0.72 + ring2 * 0.45 + 0.10 * (1.0 - r)) * pulse;
-        gl_FragColor = vec4(uColor, alpha);
-      }
-    `,
-  });
-  const ringMesh = new T.Mesh(new T.CircleGeometry(5.6, 48), ringMat);
-  ringMesh.rotation.x = -Math.PI / 2;
-  ringMesh.position.y = 0.035;
-  towerGrp.add(ringMesh);
-
-  // Delicate Lyoko Wire radial conduits on the central plateau converging on the Way Tower
-  const radColor = st.sectorInfo?.edge || 0x00f0ff;
-  const lineMat = new T.LineBasicMaterial({ color: radColor, transparent: true, opacity: 0.45 });
-  for (let c = 0; c < 4; c++) {
-    const ang = (c * Math.PI) / 2;
-    const pts = [
-      new T.Vector3(Math.cos(ang) * 4.8, 0.025, Math.sin(ang) * 4.8),
-      new T.Vector3(Math.cos(ang) * 12.2, 0.025, Math.sin(ang) * 12.2),
-    ];
-    towerGrp.add(new T.Line(new T.BufferGeometry().setFromPoints(pts), lineMat));
-  }
-
-  // Concentric ascending binary code rings activated during CODE: LYOKO channeling
-  const codeRingGeo = new T.TorusGeometry(2.68, 0.055, 8, 36);
-  const codeRingMat = new T.MeshBasicMaterial({
-    color: 0xe0faff,
-    transparent: true,
-    opacity: 0,
-    blending: T.AdditiveBlending,
-    depthWrite: false,
-  });
-  const codeRings = [];
-  for (let r = 0; r < 3; r++) {
-    const cr = new T.Mesh(codeRingGeo, codeRingMat);
-    cr.rotation.x = Math.PI / 2;
-    cr.visible = false;
-    towerGrp.add(cr);
-    codeRings.push(cr);
-  }
-
-  world.add(towerGrp);
-  st.towerMesh = {
-    grp: towerGrp, facade, auraMesh, beamMesh, ringMesh,
-    auraMat,
-    ringMat,
-    beamMat,
-    haloMat: auraMat.uniforms.uColor.value, // compatibility alias if needed
-    portalMat,
-    codeRings,
-    codeRingMat,
-  };
-}
-
 function pointInPolyXZ(poly, x, z) {
   let inside = false;
   for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
@@ -2148,11 +1930,8 @@ function stepFrame(st, now) {
 
   if (!st.worldReady) return;
   st.elapsed += dt;
-  if (st.binTex) st.binTex.offset.y -= dt * 0.36;
   if (st.skyMat) st.skyMat.uniforms.uTime.value = st.elapsed;
   if (st.seaMat) st.seaMat.uniforms.uTime.value = st.elapsed;
-  if (st.towerMesh?.auraMat) st.towerMesh.auraMat.uniforms.uTime.value = st.elapsed;
-  if (st.towerMesh?.ringMat) st.towerMesh.ringMat.uniforms.uTime.value = st.elapsed;
 
   tickLifeTimers(st, dt);
   // Movement sweeps subdivide by distance so fast flight cannot skip thin surfaces.
@@ -2646,6 +2425,17 @@ LYOKO.showResults = function (res) {
 };
 
 // ------------------------------------------------------------------ Visual Animation & Camera
+// The mixer skips unchanged tracks. Restore the sampled rotations before
+// the next frame so a held grip or interrupted terminal pose cannot persist.
+function savePoseBone(model,bone) {
+  const saved=model.poseSamples??=[];
+  const index=model.poseCount||0;
+  const slot=saved[index]??={rotation:new THREE.Quaternion()};
+  slot.bone=bone;
+  slot.rotation.copy(bone.quaternion);
+  model.poseCount=index+1;
+}
+
 function stepVisuals(st, dt) {
   const focus=cameraWarrior(st);
   const interior=!!focus?.inTower;
@@ -2653,12 +2443,9 @@ function stepVisuals(st, dt) {
   if (st.interior) st.interior.visible=interior;
   if (st.scene?.fog && st.exterior) st.scene.fog.density=interior?.008:st.sectorInfo.fogDensity*.4;
   if (st.carthageCore) st.carthageCore.rotation.y+=dt*.32;
-  if (interior && st.panelData) st.panelData.offset.y=(st.panelData.offset.y+dt*.09)%1;
   animateScyphozoa(st,dt);
-  if (st.terminalDisplay && interior) {
-    st.terminalDisplay.material.map=st.terminalDisplay.maps[focus.towerIndex||0];
-  }
-  for(const mat of st.cleanTowerGlow||[]) mat.uniforms.uTime.value=st.elapsed;
+  for (const tower of st.towerArt||[]) tower.auraMat.uniforms.uTime.value=st.elapsed;
+  if (st.deactivated && st.towerMesh) st.towerMesh.auraMat.uniforms.uColor.value.setHex(0xffffff);
   // Update pickup spinners
   for (const pk of st.pickups) {
     if (!pk.mesh) continue;
@@ -2666,31 +2453,6 @@ function stepVisuals(st, dt) {
     if(pk.kind===3) pk.mesh.rotation.y+=dt*1.8;
     else pk.mesh.rotation.y=pk.yaw;
     pk.mesh.position.y=pk.y+(pk.kind===3?.9:.18)+Math.sin(st.elapsed*2+pk.id)*.055;
-  }
-
-  // Way Tower state color (additive outer aura, floor concentric halo rings, sky beam, portal)
-  if (st.towerMesh) {
-    let col = 0x5ce1ff;
-    if (st.deactivated) col = 0xffffff;
-    else if (st.mode === 1) col = 0xff1e42;
-    const tw = st.towerMesh;
-    tw.auraMat.uniforms.uColor.value.setHex(col);
-    tw.ringMat.uniforms.uColor.value.setHex(col);
-    tw.beamMat.color.setHex(col);
-    tw.beamMat.opacity = (tw.facade.visible ? 0.16 : 0.07) + 0.04 * Math.sin(st.elapsed * 3.0);
-    tw.portalMat.color.setHex(col);
-    if (tw.codeRings) {
-      const ch = st.deactivated ? 1.0 : (st.towerHold > 0 ? clamp(st.towerHold / 3.0, 0.05, 1) : 0);
-      tw.codeRingMat.opacity = st.deactivated ? 0.85 : (ch > 0 ? 0.52 + 0.32 * ch : 0);
-      tw.codeRingMat.color.setHex(st.deactivated ? 0xffffff : 0x99f6ff);
-      tw.codeRings.forEach((cr, idx) => {
-        cr.visible = ch > 0;
-        if (!cr.visible) return;
-        const cyc = ((st.elapsed * 0.72 + idx / 3) % 1);
-        cr.position.y = 0.8 + cyc * (18.5 * Math.max(0.25, ch));
-        cr.scale.setScalar(1.0 + 0.24 * Math.sin(cyc * Math.PI));
-      });
-    }
   }
 
   // Every warrior entity (players, replacements, the AI ally and XANA-held warriors)
@@ -2707,6 +2469,10 @@ function stepVisuals(st, dt) {
       mod.ice.position.y=.9;mod.ice.scale.set(.57,1.01,.52);mod.root.add(mod.ice);
     }
     if(mod.ice) mod.ice.visible=w.frozenT>0 && w.alive;
+    while(mod.poseCount>0) {
+      const {bone,rotation}=mod.poseSamples[--mod.poseCount];
+      bone.quaternion.copy(rotation);
+    }
     const fxLive = avatarTransitionActive(w);
     const tr = w.transition;
     const waiting = tr && !tr.done && tr.kind === "virt" && st.elapsed < tr.start;
@@ -2834,6 +2600,8 @@ function stepVisuals(st, dt) {
     }
   }
 
+  if (interior && st.terminalDisplay) updateTowerInterior(st,focus);
+  if(st.ride?.stage==="mounted") braceRidePassenger(st,dt);
   // Monsters (including GLB animations & spinning Blok)
   for (const m of st.monsters) {
     if (!m.mesh) continue;
@@ -2988,6 +2756,19 @@ function updateCamera(st) {
     look.y=lerp(look.y,me.y+2.9,k);
     if(!held && k<.001) st.captureView=null;
   }
+  // Slide to a three-quarter view while code is being entered. From directly
+  // behind the operator her hair otherwise hides the text and progress bar.
+  const entering=me.inTower && me.charId===1 && (st.towerHold>0 || me.codeTime>0);
+  st.terminalCam=me.inTower?lerp(st.terminalCam||0,entering?1:0,1-Math.exp(-(st.lastDt||.016)*7)):0;
+  if(st.terminalCam>.001) {
+    const k=st.terminalCam;
+    desired.x=lerp(desired.x,me.x+2.15,k);
+    desired.z=lerp(desired.z,me.z+2.36,k);
+    desired.y=lerp(desired.y,me.y+1.76,k);
+    look.x=lerp(look.x,me.x+.28,k);
+    look.z=lerp(look.z,me.z-.31,k);
+    look.y=lerp(look.y,me.y+1.36,k);
+  }
   let safe=clampCamRay(st,pivot,desired);
   if (st.terrain && !me.inTower) {
     const hit=sectorWallHit(st.terrain,pivot,safe);
@@ -3126,7 +2907,7 @@ function updateCoopHud(st, me, focusW) {
         retreat:"seeking cover",health:"seeking health",objective:"approaching the tower"};
       if(aiHint[aelita.brain.action]) parts.push("AI "+aiHint[aelita.brain.action]);
     }
-    const scy = {[P.waiting]: "Scyphozoa: not detected", [P.stalking]: "Scyphozoa: hunting", [P.reaching]: "Scyphozoa: reaching",
+    const scy = {[P.waiting]: "Scyphozoa: not detected", [P.clear]: "Red tower unlocked", [P.stalking]: "Scyphozoa: hunting", [P.reaching]: "Scyphozoa: reaching",
       [P.grabbing]: "Scyphozoa: transferring code", [P.returning]: "Scyphozoa: withdrawing", [P.possessed]: "Scyphozoa: gone"}[m.phase];
     parts.push(scy);
     const free = availableChars(st).length;

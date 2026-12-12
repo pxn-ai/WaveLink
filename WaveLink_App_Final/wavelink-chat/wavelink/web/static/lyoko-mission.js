@@ -3,8 +3,8 @@
 // warriors and the outcome. Ordinary players still own their movement and their
 // incoming combat damage. Warrior entities are identified by character: every
 // character is selected at most once per match, so a character ID names one entity.
-const LY_PHASE={waiting:0,stalking:1,grabbing:2,possessed:3,reaching:4,returning:5};
-const LY_ARRIVAL=20, LY_GRAB_TIME=3.5, LY_CODE_TIME=3;
+const LY_PHASE={waiting:0,stalking:1,grabbing:2,possessed:3,reaching:4,returning:5,clear:6};
+const LY_GRAB_TIME=3.5, LY_CODE_TIME=3;
 const LY_STATUS={active:0,respawning:1,choosing:2,spectating:3,eliminated:4};
 const LY_NO_CHAR=7;
 // Gameplay parameters. Values are design choices, tuned in tests/lyoko-gameplay.cjs.
@@ -16,12 +16,17 @@ const LY_COOP={
   reachTime:.6,        // s of visible tentacle reach before restraint is confirmed (not part of the 3.5 s window)
   release:.45,         // s to lower a released captive safely to the floor
   retreat:6,           // s the Scyphozoa withdraws after a capture or a rescue
-  arrival:LY_ARRIVAL,  // s before the Scyphozoa first appears
+  encounterChance:.7, earliest:15, latest:45, // seconds from virtualization to the tower unlock window
   lift:.85,            // suspension height above the floor during a capture
 };
 
-function newLyokoMission() {
-  return {phase:LY_PHASE.waiting,target:255,converted:[],divert:false,age:0,ageAt:0,sx:0,sy:0,sz:0,vx:0,vy:0,vz:0,
+function newLyokoMission(seed=0) {
+  // An independent stream from the existing match seed survives reconnects and
+  // does not change when the director draws more random numbers.
+  const random=mulberry32(seed ^ 0x534359);
+  const encounter=random()<LY_COOP.encounterChance;
+  const unlockAt=lerp(LY_COOP.earliest,LY_COOP.latest,random());
+  return {encounter,unlockAt,phase:LY_PHASE.waiting,target:255,converted:[],divert:false,age:0,ageAt:0,sx:0,sy:0,sz:0,vx:0,vy:0,vz:0,
     retaliate:-1,anger:0,roster:null,outcomeT:0,arrived:false,heading:0};
 }
 
@@ -348,7 +353,11 @@ function stepScyphozoaHost(st,dt) {
   const m=st.mission,P=LY_PHASE;
   const captive=missionCaptive(st);
   if(m.phase===P.waiting) {
-    if(m.age>=LY_COOP.arrival) {const t=chooseScyTarget(st);if(t) beginStalk(st,t);}
+    if(m.age<m.unlockAt) return;
+    // An uneventful unlock is permanent. No phantom target or later reroll.
+    if(!m.encounter) {m.phase=P.clear;m.age=0;return;}
+    const t=chooseScyTarget(st);
+    if(t) beginStalk(st,t);
   } else if(m.phase===P.stalking) {
     const t=chooseScyTarget(st);
     if(!t) {hoverScyphozoa(st,dt);return;}
@@ -585,6 +594,8 @@ function aiProgress(st,w,before,dt) {
   w.stuckT=moved<dt*.4?(w.stuckT||0)+dt:Math.max(0,(w.stuckT||0)-dt*2);
   if(w.stuckT>1.2) {
     w.navRoute=null;w.stuckT=0;w.stuckCount=(w.stuckCount||0)+1;
+    w.routeStalls=(st.elapsed-w.lastStallAt<6 ? w.routeStalls : 0)+1;
+    w.lastStallAt=st.elapsed;
     const h=bodyHeading(w), options=[];
     for(const a of [Math.PI/2,-Math.PI/2,Math.PI*.72,-Math.PI*.72,Math.PI]) {
       const ang=h+a,x=w.x+Math.sin(ang)*2.2,z=w.z+Math.cos(ang)*2.2;
@@ -597,6 +608,24 @@ function aiProgress(st,w,before,dt) {
 }
 
 function towerDoor(site) { return {x:site.x,y:site.y,z:site.z+5.85}; }
+function towerApron(site) { return {x:site.x,y:site.y,z:site.z+8.4}; }
+
+// Used before accepting a ride. Don't replace the runner's current combat route
+// with the tower route just to estimate whether the tower is walkable.
+function routeBlocked(st,w) {return w.routeStalls>=3 && st.elapsed-w.lastStallAt<6;}
+function canWalkToCleanTower(st,w) {
+  const site=st.towers?.[1];
+  if(!site || !w.grounded || routeBlocked(st,w)) return false;
+  if(w.navKey==="tower1" && w.navRoute?.length) return true;
+  const now=st.elapsed||0, cached=w.walkCheck;
+  if(cached && now-cached.at<.8 && aiDist(w,cached)<3) return cached.ok;
+  const goal=towerApron(site);
+  const direct=aiGroundDirect(st,w,goal);
+  const grid=!direct && warriorNav(st);
+  const ok=direct || !!(grid && navPath(st,grid,w,goal,{snap:5,costOnly:true}));
+  w.walkCheck={x:w.x,y:w.y,z:w.z,at:now,ok};
+  return ok;
+}
 
 function stepCodeRunner(st,w,index,dt) {
   const site=st.towers[index];
@@ -611,7 +640,7 @@ function stepCodeRunner(st,w,index,dt) {
       w.codeTime=0;return;
     }
     w.towerPrep=0;
-    const apron={x:site.x,y:site.y,z:site.z+8.4};
+    const apron=towerApron(site);
     if(aiDist(w,apron)<1.7 && Math.abs(w.y-site.y)<1.7) w.approachingTower=index;
     if(aiDist(w,door)>10) w.approachingTower=null;
     if(w.approachingTower===index && !(w.abilityT>0)) {
@@ -688,8 +717,9 @@ function stepAIFlight(st,w,dt) {
 }
 function stepAIRoute(st,w,goal,dt,speed,key,opts={}) {
   if(stepAIFlight(st,w,dt)) return;
-  aiRoute(st,w,goal,key);
-  if(w.charId===1 && opts.allowFlight && w.grounded && !(w.cooldown>0) && aiDist(w,goal)>4 &&
+  const route=aiRoute(st,w,goal,key);
+  const walkFirst=w.corrupt && w.charId===1 && route.length>0 && !routeBlocked(st,w);
+  if(!walkFirst && w.charId===1 && opts.allowFlight && w.grounded && !(w.cooldown>0) && aiDist(w,goal)>4 &&
      (opts.escape || (opts.urgent && w.routeLength/speed>LY_AI.groundRatio*aiDist(w,goal)/LY_AI.flightSpeed))) {
     const flight=aiFlightPlan(st,w,goal);
     if(flight && flight.seconds+LY_AI.flightReserve<LY_ABILITY_TIMING[1].active &&
@@ -1060,7 +1090,7 @@ function applyMissionSnapshot(st,s,restoring=false) {
   const m=st.mission;if(!m || !s) return;
   const target=s.target ?? s.seat ?? 255;
   Object.assign(m,{phase:s.phase,target,divert:!!s.diverted,age:s.age/10,ageAt:st.elapsed||0,code:(s.code||0)/10});
-  m.arrived=s.phase!==LY_PHASE.waiting;
+  m.arrived=s.phase!==LY_PHASE.waiting && s.phase!==LY_PHASE.clear;
   // The replica Scyphozoa eases toward the authoritative body position.
   if(Number.isFinite(s.sx) && Number.isFinite(s.sy) && Number.isFinite(s.sz)) {
     const net={x:s.sx,y:s.sy,z:s.sz,at:st.elapsed||0};

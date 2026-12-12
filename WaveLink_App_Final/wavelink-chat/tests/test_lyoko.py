@@ -520,9 +520,11 @@ async def _browser_checks(base_a, base_b, base_c, alice, bob, carol):
               }
               return result;
             }""")
+            motion = {"idle", "run", "jump", "attack"}
+            passenger = {"passenger0", "passenger1", "passenger2", "passenger4"}
             check("five animated warriors and eight monster models load from bundled assets",
                   len(assets) == 5 + len(L.MONSTERS) and all(a["source"] == "glb" for a in assets.values())
-                  and all(set(assets[name]["clips"]) == ({"idle", "run", "jump", "attack"} | (set() if name == "aelita" else {"ride"}))
+                  and all(set(assets[name]["clips"]) == motion | (passenger if name == "aelita" else {"ride"})
                           for name in ("odd", "aelita", "yumi", "ulrich", "william"))
                   and [len(assets[name]["held"]) for name in ("yumi", "ulrich", "william")] == [2, 2, 1])
 
