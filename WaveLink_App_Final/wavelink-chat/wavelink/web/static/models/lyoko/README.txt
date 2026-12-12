@@ -105,5 +105,18 @@ WaveLink created the bundled Hornet and the playable Carthage sector,
 including its arena, labyrinth, access galleries, core and interface balcony.
 
 tower-sites.json holds the surveyed co-op tower sites and arrival layouts for
-each sector. It is generated from the collision data above; rebuild it from the
-app root with: node tools/build_lyoko_tower_sites.cjs
+each sector. The four surface sectors use distant, randomized tower pairs
+surveyed against the actual collision data. Ranking uses the shorter of the
+two directed tower-to-tower routes (walking and existing forward transfer
+rings, never a flight shortcut). A ring action contributes four walking-
+equivalent units; route figures are modeled costs, not physical distance or
+measured time. Both directions and safe initial foot routes to both objectives
+must exist. Carthage's layouts are preserved by default.
+
+From the app root:
+  node tools/build_lyoko_tower_sites.cjs
+  node tests/lyoko-tower-layouts.cjs
+
+The host synchronizes the layout index, not the coordinates. Update the survey
+data on all stations together and start a new room after upgrading; do not
+resume an old room with changed layout indices.

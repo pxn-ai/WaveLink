@@ -12,7 +12,7 @@ global.api=async (url,body)=>{if(body.fin) result=body.fin;};
 global.window = { addEventListener() {} };
 global.document = { createElement: () => ({ getContext: () => context }) };
 global.fetch = async url => new Response(fs.readFileSync(path.join(assets, path.basename(url))));
-for (const file of ["lyoko-world.js", "lyoko-physics.js", "lyoko-nav.js", "lyoko-vehicles.js", "lyoko-encounters.js", "lyoko-director.js", "lyoko-mission.js", "lyoko-scyphozoa.js", "lyoko-avatar.js", "lyoko.js"]) {
+for (const file of ["lyoko-world.js", "lyoko-physics.js", "lyoko-nav.js", "lyoko-vehicles.js", "lyoko-encounters.js", "lyoko-director.js", "lyoko-mission.js", "lyoko-rides.js", "lyoko-scyphozoa.js", "lyoko-avatar.js", "lyoko.js"]) {
   vm.runInThisContext(fs.readFileSync(path.join(root, file), "utf8"), { filename: file });
 }
 
@@ -373,6 +373,28 @@ async function checkMissionRules() {
   assert.equal(chooseScyTarget(ai),ai.allyAelita,"the AI Aelita is the first target, not a human warrior");
   assert.equal(ai.mission.roster.used,(1<<0)|(1<<2)|(1<<1),"registry holds both humans and the AI Aelita");
   assert(!availableChars(ai).includes(1),"Aelita is never offered while AI Aelita exists");
+  // Isolate targeting and restraint from the runners' navigation and combat.
+  const progressGrab=()=>{
+    for(let i=0;i<90*30 && ai.mission.phase!==LY_PHASE.grabbing;i++) {
+      ai.mission.age+=1/30;stepScyphozoaHost(ai,1/30);
+    }
+    assert.equal(ai.mission.phase,LY_PHASE.grabbing);
+    return missionCaptive(ai);
+  };
+  assert.equal(progressGrab(),ai.allyAelita);
+  releaseCapture(ai,true);
+  const decoy=progressGrab();
+  assert(ai.warriors.includes(decoy),"rescuing AI Aelita redirects the next grab to a player");
+  ai.mission.age=LY_GRAB_TIME;stepScyphozoaHost(ai,1/30);
+  assert(decoy.corrupt && !ai.allyAelita.corrupt);
+  assert.equal(progressGrab(),ai.allyAelita);
+  ai.allyAelita.hp=73;
+  ai.mission.age=LY_GRAB_TIME;stepScyphozoaHost(ai,1/30);
+  assert(ai.allyAelita.corrupt && ai.allyAelita.hp===273 && decoy.corrupt);
+  const late=await sectorState(1,1,[0,2]);late.spec=true;late.meSeat=null;
+  applyMissionSnapshot(late,missionSnapshot(ai));
+  assert(late.allyAelita.corrupt && late.allyAelita.hp===273 && late.warriors[decoy.seat].corrupt,
+    "a late spectator sees both the diverted player and AI Aelita under XANA control");
 
   // --- Full capture cycle with a human Aelita and two teammates.
   const st=await sectorState(1,1,[1,0,3]);st.isHost=true;st.monsters=[];
@@ -394,6 +416,17 @@ async function checkMissionRules() {
   for(let i=0;i<20;i++){st.elapsed+=1/30;stepMission(st,1/30);}
   assert(pink.y>pink.capture.floor+.3,"the captive is lifted clear of the floor");
   assert(pink.y<=pink.capture.floor+LY_COOP.lift+.01,"lift stays within the configured clearance");
+  const restored=await sectorState(1,1,[1,0,3]);restored.isHost=true;
+  applyMissionSnapshot(restored,missionSnapshot(st),true);
+  const suspended=restored.warriors[0];
+  assert(!suspended.grounded);
+  stepMission(restored,1/30);
+  assert(Math.abs(suspended.y-pink.y)<.01,"a host reconnect cannot lift a captive twice");
+  releaseCapture(restored,true);
+  for(let i=0;i<15;i++) stepMission(restored,1/30);
+  assert(suspended.grounded && Math.abs(suspended.y-pink.capture.floor)<.1 && restored.mission.divert,
+    "a restored grab can still be interrupted and divert to another warrior");
+  LYOKO.state=st;
   // Rescue: a shot through the body hitbox during the hold.
   const shot={x:m.sx,y:m.sy,z:m.sz,vx:0,vy:0,vz:10,dmg:10,rad:.2,ownerSeat:friend.seat};
   assert(missionShotContact(st,shot,{...shot,z:shot.z-1}),"a shot at the body interrupts the capture");
@@ -483,7 +516,7 @@ async function checkMissionRules() {
 
   // --- Corrupted Aelita: +200 LP capped at 300; defeat wins for the warriors.
   const pos=await sectorState(2,1,[0,2]);pos.isHost=true;pos.monsters=[];
-  for(const [hp,want] of [[100,300],[60,260],[20,220]]) {
+  for(const [hp,want] of [[100,300],[73,273],[60,260],[20,220]]) {
     const a=pos.allyAelita;Object.assign(a,{hp,corrupt:false,alive:true,gone:false});
     Object.assign(pos.mission,{phase:LY_PHASE.grabbing,target:1,age:3.49});a.capture=null;
     stepMission(pos,.05);
@@ -499,6 +532,48 @@ async function checkMissionRules() {
   console.log("PASS corrupted Aelita HP, defeat victory, stall prevention and snapshot replication");
 }
 
+async function checkCorruptedReplacement() {
+  const host=await sectorState(1,1,[1]);host.isHost=true;
+  const aelita=host.warriors[0];
+  Object.assign(aelita,{addr:1,hp:40,deaths:1});
+  completeCorruption(host,aelita);
+  assert(handleSwapRequest(host,0,0));
+  assert.equal(host.warriors[0].addr,1,"replacement keeps its station for the result table");
+  assert.equal(aelita.addr,null);
+  Object.assign(aelita,{inTower:true,towerIndex:1,x:0,y:LY_INTERIOR_Y+LY_LIFT_HEIGHT,z:-4,codeTime:1.7});
+  const snapshot=missionSnapshot(host);
+  for(const restoringHost of [false,true]) {
+    const st=await sectorState(1,1,restoringHost?[0]:[1]);
+    st.isHost=restoringHost;st.spec=!restoringHost;
+    const odd=st.warriors[0];
+    odd.deaths=1;
+    if(st.spec) odd.remote={char_id:0,flags:3,deaths:1};
+    await openLyokoWorld(st,{mon_sync:{t:53000,wave:1,mission:snapshot,mons:[]}});
+    const enemy=entityByChar(st,1);
+    assert(enemy?.corrupt && enemy.orphan && enemy.inTower && enemy.hp===240);
+    assert(!st.allyAelita && missionEntities(st).length===2,"one Aelita after restoring a swap");
+    assert.equal(st.warriors[0].charId,0);
+    if(st.spec) {
+      assert.equal(st.warriors[0].remote?.char_id,0,"keep a new character frame received before the roster");
+    } else {
+      assert.equal(enemy.codeTime,1.7);
+      rosterHostStep(st);assert.equal(rosterSeat(st,0).left,3,"restoring prior deaths does not consume another life");
+      st.viewSpectate=true;
+      setSpecCam(st,1);assert.equal(cameraWarrior(st),enemy);
+      LYOKO.onKey({key:"0"});assert.equal(cameraWarrior(st),null);
+      st.viewSpectate=false;
+      const defender=st.warriors[0];
+      Object.assign(defender,{inTower:true,towerIndex:1});
+      const shot={x:0,y:enemy.y+.9,z:-4,vx:0,vy:0,vz:-10,dmg:240,rad:.4,ownerSeat:0,space:1};
+      assert(!missionShotContact(st,shot,shot),"a shot from the other tower cannot hit Aelita");
+      shot.space=combatSpace(defender);
+      assert(missionShotContact(st,shot,shot));
+      assert(st.matchOver && result.winner==="Lyoko Warriors");
+    }
+  }
+  console.log("PASS station identity, late spectator, host rejoin, orbit and stopping Code XANA inside the clean tower");
+}
+
 async function checkLayouts() {
   const data=JSON.parse(fs.readFileSync(path.join(assets,"tower-sites.json"),"utf8"));
   for(let sector=0;sector<5;sector++) {
@@ -508,6 +583,15 @@ async function checkLayouts() {
     const pairs=new Set();
     for(let index=0;index<s.layouts.length;index++) {
       const st=await sectorState(sector,1,[0],false,index);st.isHost=true;st.monsters=[];
+      const full=await sectorState(sector,1,[0,2,3,4],false,index);
+      assert(full.allyAelita && full.spawnPads.every(p=>Math.hypot(p.x-full.allyAelita.x,p.z-full.allyAelita.z)>=2),
+        "AI Aelita gets her own spot with four players in "+s.name+" layout "+index);
+      for(const p of [...full.spawnPads,full.allyAelita]) for(const pk of full.pickups) {
+        if(pk.kind===3) continue;
+        visitParkedBodies(pk,(x,y,z,r)=>assert(Math.hypot(x-p.x,z-p.z)>=r+.46,
+          "parked vehicle overlaps a spawn in "+s.name+" layout "+index));
+      }
+      LYOKO.state=st;
       const [red,clean]=st.towers;
       pairs.add(red.x+","+red.z+">"+clean.x+","+clean.z);
       assert(Math.hypot(red.x-clean.x,red.z-clean.z)>30,"towers are far apart");
@@ -535,6 +619,7 @@ async function checkLayouts() {
         if(index2) {runner.corrupt=true;run.mission.phase=LY_PHASE.possessed;run.mission.target=1;}
         else run.mission.phase=LY_PHASE.stalking;
         run.mission.age=-1e9;
+        runner.cooldown=Infinity; // Prove ordinary ground + shared transfer reachability.
         for(let i=0;i<5000 && !run.matchOver;i++) {run.elapsed+=.05;stepCodeRunner(run,runner,index2,.05);}
         assert(run.matchOver,`${index2?"corrupted":"loyal"} runner reaches tower ${index2} in ${s.name} layout ${index}`);
         assert.equal(result.winner,index2?"X.A.N.A.":"Lyoko Warriors");
@@ -612,6 +697,69 @@ async function checkDirector() {
   console.log("PASS encounter director: bounded threat budget, safe spawn rings, continuous pressure and sector species");
 }
 
+async function checkWarriorTactics() {
+  const st=await sectorState(4,1,[0]);
+  st.isHost=true;st.monsters=[];st.mission.phase=LY_PHASE.waiting;
+  const w=st.allyAelita,leader=st.warriors[0];
+  Object.assign(w,{x:0,y:groundHeightAt(st,0,9,30,0),z:30,yaw:Math.PI,facing:0});
+  Object.assign(leader,{x:0,y:groundHeightAt(st,0,9,39,0),z:39,yaw:Math.PI});
+  const advanceAI=seconds=>{
+    for(let i=0;i<seconds*60;i++) {st.elapsed+=1/60;stepWarriorAI(st,w,1/60);}
+  };
+  const initial=aiDist(w,leader);
+  advanceAI(2);
+  assert(aiDist(w,leader)<initial-1,"loyal AI follows before the tower unlocks");
+  assert(w.abilityT===0,"following a ground-accessible team does not activate wings");
+  assert(w.brain.leader===leader,"valid loyal leader is retained");
+  const behind={...w,x:w.x-12*Math.sin(bodyHeading(w)),z:w.z-12*Math.cos(bodyHeading(w))};
+  assert(!aiInView(w,behind),"rear enemy at range is not seen");
+  const front={...w,x:w.x+12*Math.sin(bodyHeading(w)),z:w.z+12*Math.cos(bodyHeading(w))};
+  assert(aiInView(w,front),"front enemy at range is seen");
+  assert(aiAggression(0)>aiAggression(2) && aiAggression(2)>aiAggression(5) && aiAggression(5)>aiAggression(7));
+  const sparse=aiSupport(st,w);
+  st.monsters.push({type:0,id:88,hp:50,alive:true,x:w.x+300,y:w.y,z:w.z,cast:{}});
+  assert.equal(aiSupport(st,w),sparse,"distant monsters cannot count as local support");
+  // Same valid opportunity, seeds and geometry; vary only effective support.
+  const rates=[0,2,4,8].map(support=>{
+    let attacks=0;
+    for(let seed=0;seed<120;seed++) {
+      const target={...leader,x:w.x,y:w.y,z:w.z+12};
+      const brain={visible:[target],mem:new Map(),random:mulberry32(seed),
+        profile:LY_AI.profiles.normal,side:1,aggression:aiAggression(support),dodgeAt:0};
+      w.corrupt=true;w.hp=100;st.mission.phase=LY_PHASE.possessed;
+      st.towers[1]={x:w.x+48,y:w.y,z:w.z+48};
+      aiDecide(st,w,brain,0);
+      if(brain.action==="cover-fire") attacks++;
+    }
+    return attacks;
+  });
+  assert(rates[0]>rates[1] && rates[1]>rates[2] && rates[2]>rates[3],"attack choices decrease as local support rises: "+rates);
+  console.log("PASS corrupted Aelita opportunistic attack decisions, 120 seeds per support tier:",rates);
+  const t=warrior(1);
+  assert(activateWarriorAbility(st,t,null,false));
+  tickWarriorAbility(t,4);
+  assert.equal(t.abilityT,6);assert.equal(t.cooldown,30);
+  assert(!activateWarriorAbility(st,t,null,false));
+  t.abilityT=0;tickWarriorAbility(t,1);
+  assert.equal(t.cooldown,29);assert(!activateWarriorAbility(st,t,null,false));
+  tickWarriorAbility(t,29);assert(activateWarriorAbility(st,t,null,false));
+  // Explicit escape flight on an open floor, with the real timer and physics.
+  const flightSt={sector:0,elapsed:0,warriors:[],pickups:[],monsters:[],towers:[],orphans:[],
+    colliders:[],killY:-15,
+    terrainPolys:[{minX:-25,maxX:25,minZ:-25,maxZ:25,poly:[[-25,-25],[25,-25],[25,25],[-25,25]],yAt:()=>0}]};
+  const flyer=warrior(1);Object.assign(flyer,{x:0,y:0,z:0});
+  const landing={x:0,y:0,z:8};
+  stepAIRoute(flightSt,flyer,landing,.05,4.8,"escape",{allowFlight:true,escape:true});
+  assert(flyer.aiFlight && flyer.abilityT===10,"clear emergency route activates wings");
+  let peak=0,frames=0;
+  for(;flyer.aiFlight && frames<200;frames++) {
+    flightSt.elapsed+=.05;tickWarriorAbility(flyer,.05);stepAIFlight(flightSt,flyer,.05);
+    peak=Math.max(peak,flyer.y);
+  }
+  assert(peak>1 && aiDist(flyer,landing)<.23 && !flyer.abilityT && flyer.cooldown===30,"bounded flight takes off, lands and recharges");
+  console.log("PASS loyal cohesion before unlock, ground preference, FOV, local support and shared ability recharge");
+}
+
 async function main() {
   for (let sector = 0; sector < 5; sector++) await checkMap(sector);
   for(let sector=0;sector<5;sector++) await checkDeployment(sector);
@@ -619,8 +767,10 @@ async function main() {
   await checkVehicleShield();
   await checkEncounters();
   await checkMissionRules();
+  await checkCorruptedReplacement();
   await checkLifecycle();
   await checkDirector();
+  await checkWarriorTactics();
   await checkLayouts();
   const st = await sectorState(4);
   const w = st.warriors[0];

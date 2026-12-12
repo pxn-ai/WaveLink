@@ -332,6 +332,26 @@ function transferStrandedPatrol(st,m,w,d,dt) {
   }
 }
 
+function monsterTacticalPosition(st,m,w,d) {
+  const order=st.isHost?m.tactic:null, a=order?.anchor;
+  if(!a?.alive || a.gone || a.inTower) return null;
+  const dx=w.x-a.x,dz=w.z-a.z,n=Math.max(1,Math.hypot(dx,dz)), side=order.side;
+  let x,z;
+  if(order.role==="contain") {
+    // Two approaches, outside the tentacles; leave open angles for rescue.
+    const h=bodyHeading(a);
+    x=a.x+Math.sin(h+side*1.05)*4.6;z=a.z+Math.cos(h+side*1.05)*4.6;
+  } else if(order.role==="screen" && Math.hypot(dx,dz)>5 && d>5) {
+    x=a.x+dx/n*4.5+dz/n*side*3.1;z=a.z+dz/n*4.5-dx/n*side*3.1;
+  } else if(order.role==="flank" && d>5) {
+    const k=Math.min(5,d*.3);
+    x=w.x+dz/n*side*k;z=w.z-dx/n*side*k;
+  } else return null;
+  if([2,7].includes(m.type)) return {...w,x,z};
+  const floor=groundHeightAt(st,x,Math.max(w.y,a.y)+3,z,.15,true);
+  return floor!=null && Math.abs(floor-monsterFeetY(m))<4?{x,y:floor,z}:null;
+}
+
 function stepMonsterEncounter(st,m,dt) {
   if(advanceLevitation(m,dt)) {m.cast=null;m.climb=null;return;}
   if(![2,7].includes(m.type) && !m.climb) {
@@ -343,23 +363,21 @@ function stepMonsterEncounter(st,m,dt) {
     } else {m.vy=0;m.y=floor+LY_MON_DEFS[m.type].yOff;}
   }
   if(monsterFeetY(m)<=st.killY) {m.alive=false;m.hp=0;removeMonsterModel(st,m);return;}
-  const w=nearestWarrior(st,m);
-  if(!w) {m.cast=null;return;}
+  const order=st.isHost?m.tactic:null;
+  const picked=order?.target;
+  const w=picked?.alive && !picked.corrupt && !picked.gone && !picked.inTower &&
+    !(picked.protectT>0) && picked!==missionCaptive(st)?picked:nearestWarrior(st,m);
+  const ms=st.mission;
+  const captive=ms && [LY_PHASE.grabbing,LY_PHASE.reaching].includes(ms.phase)?missionCaptive(st):null;
+  if(!w || w===captive) {m.cast=null;return;}
   if(m.staggerT>0) {m.staggerT-=dt;m.cast=null;return;}
   if(m.type===1) {
     const face=m.cast?.name===LY_CAST.freeze?1:m.cast?.name===LY_CAST.ring?2:0;
     m.faceYaw=lerpAngle(m.faceYaw||0,face*Math.PI/2,1-Math.exp(-dt*8));
   }
-  const captive=missionCaptive(st);
-  if(st.mission?.phase===LY_PHASE.stalking && captive?.alive && !captive.inTower && !m.cast && m.id%3!==0 && ![2,7].includes(m.type)) {
-    const a=(m.id%5)*Math.PI*2/5;
-    const spot={x:captive.x+Math.sin(a)*3.3,z:captive.z+Math.cos(a)*3.3};
-    if(Math.hypot(m.x-spot.x,m.z-spot.z)>.9) advanceGroundMonster(st,m,spot,LY_MON_DEFS[m.type].spd*1.12,dt);
-    m.yaw=Math.atan2(captive.x-m.x,captive.z-m.z);
-    return;
-  }
   const airborne=m.type===2 || m.type===7;
   const dx=w.x-m.x,dz=w.z-m.z,d=Math.hypot(dx,dz);
+  const tactical=!m.cast && monsterTacticalPosition(st,m,w,d);
   const aim=m.cast?.aim||w, angle=Math.atan2(aim.x-m.x,aim.z-m.z);
   m.yaw=lerpAngle(m.yaw,angle,1-Math.exp(-dt*(m.type===3?4:9)));
   const climbing=m.climb && m.cast?.name===LY_CAST.mouth && m.climb.phase==="wall" ? true : climbCarthage(st,m,w,dt);
@@ -369,12 +387,16 @@ function stepMonsterEncounter(st,m,dt) {
     updateMonsterCast(st,m,dt); return;
   }
   const def=LY_MON_DEFS[m.type];
-  if(airborne) advanceFlyer(st,m,w,dt);
+  if(airborne) advanceFlyer(st,m,tactical||w,dt);
   else if(!climbing) {
-    transferStrandedPatrol(st,m,w,d,dt);
+    if(!tactical) transferStrandedPatrol(st,m,w,d,dt);
     const stand=[5,9,0,6,4,10,5,0][m.type];
     if(d<=stand) coastOnIce(st,m,dt);
-    if(d>stand || m.type===1 || m.type===4) {
+    if(tactical) {
+      if(Math.hypot(m.x-tactical.x,m.z-tactical.z)>1) advanceGroundMonster(st,m,tactical,def.spd,dt);
+      else coastOnIce(st,m,dt);
+    }
+    else if(d>stand || m.type===1 || m.type===4) {
       const flank=(m.type===1||m.type===4)?(m.id%2?1:-1)*Math.min(5,d*.32):0;
       const target={x:w.x+dz/Math.max(.1,d)*flank,z:w.z-dx/Math.max(.1,d)*flank};
       if(d>stand || Math.hypot(m.x-target.x,m.z-target.z)>stand) advanceGroundMonster(st,m,target,def.spd*(m.type===3 && st.sector===1?1.25:1),dt);
@@ -382,10 +404,17 @@ function stepMonsterEncounter(st,m,dt) {
   }
   m.fireCd-=dt;
   if(!st.isHost || st.spec || m.fireCd>0 || d>24) return;
-  const muzzle=monsterMuzzle(m), target={x:w.x,y:w.y+.9,z:w.z};
+  const muzzle=monsterMuzzle(m);
+  let target={x:w.x,y:w.y+.9,z:w.z};
   if(m.type===1 && target.y-muzzle.y>Math.max(.65,d*.95)) return;
   const id=monsterAttackChoice(st,m,w,d);
-  if(![LY_CAST.vertical,LY_CAST.horizontal,LY_CAST.rush].includes(id) && monsterLineBlocked(st,muzzle,target,true)) return;
+  const occluded=monsterLineBlocked(st,muzzle,target,true);
+  if(!occluded) m.lastVisible={w,aim:target,t:st.elapsed||0};
+  // Sweeps/rush retain their set-piece cover bypass, but coordination cannot
+  // reveal fresh targets to special attacks from behind solid obstacles.
+  if(occluded && (![LY_CAST.vertical,LY_CAST.horizontal,LY_CAST.rush].includes(id) ||
+      m.lastVisible?.w!==w || (st.elapsed||0)-m.lastVisible.t>LY_MON_TACTICS.searchTime)) return;
+  if(occluded) target=m.lastVisible.aim;
   beginMonsterCast(m,id,target,w.seat);
   queueEv(st,{k:"mon_cast",by:254,tgt:m.id&255,v1:id,v2:w.seat,a:target.x,b:target.y,c:target.z});
 }
