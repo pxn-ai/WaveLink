@@ -10,7 +10,9 @@
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import os
+import shutil
 import signal
 import sys
 import time
@@ -508,6 +510,23 @@ def _wait_forever(*nodes):
         n.stop()
 
 
+def _ensure_grc_python():
+    """A shell can put Homebrew's python3 ahead of an active Radioconda environment."""
+    if importlib.util.find_spec("gnuradio") is not None:
+        return
+    prefix = os.environ.get("CONDA_PREFIX")
+    if prefix and os.path.isabs(prefix):
+        bindir = os.path.join(prefix, "bin")
+        python = shutil.which("python3", path=bindir)
+        if python and not os.path.samefile(python, sys.executable) and shutil.which("grcc", path=bindir):
+            print(f"GNU Radio missing from {sys.executable}. Using {python}.", file=sys.stderr)
+            os.environ["PATH"] = bindir + os.pathsep + os.environ.get("PATH", os.defpath)
+            os.execv(python, [python, "-m", "wavelink", *sys.argv[1:]])
+    raise SystemExit(f"GNU Radio is missing from {sys.executable}. "
+                     "The GRC flowgraph needs GNU Radio 3.10+ even with --uri fake:. "
+                     "Activate Radioconda or run with a Python that has GNU Radio installed.")
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog="wavelink", description="WaveLink Chat: DS-CDMA multi-node chat over ANTSDR / GNU Radio")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -615,6 +634,8 @@ def main(argv=None):
     st.set_defaults(fn=cmd_selftest, radio="loopback")
 
     a = p.parse_args(argv)
+    if argv is None and (a.cmd == "grc-sim" or (a.cmd == "run" and a.phy == "grc")):
+        _ensure_grc_python()
     a.fn(a)
 
 

@@ -45,6 +45,7 @@ function nearestWarrior(st, m) {
 }
 
 function monsterLineBlocked(st,a,b,includeFloors=false) {
+  if(st.carthage && sectorWallHit({walls:st.carthageSolid.coords,wallCells:st.carthageSolid.cells},a,b)<.995) return true;
   if(st.terrain) return sectorWallHit(st.terrain,a,b)<.995 || (includeFloors && sectorWallHit(st.terrain,a,b,true)<.995);
   if(includeFloors) for(const floor of st.terrainPolys || []) {
     if(Math.max(a.x,b.x)<floor.minX || Math.min(a.x,b.x)>floor.maxX ||
@@ -232,7 +233,8 @@ function monsterAttackChoice(st,m,w,d) {
     case 4:return d<1.3 && w.y<=m.y+.85?A.belly:d<2.6?A.stomp:A.krabLaser;
     case 5:return n%3===2?A.rush:A.cannons;
     case 6:return A.mouth;
-    case 7:return n%2?A.mine:A.mantaLaser;
+    case 7:return st.sector5?.defense?A.mantaLaser:n%2?A.mine:A.mantaLaser;
+    case 8:return A.burst;
   }
 }
 
@@ -246,8 +248,8 @@ function monsterMuzzle(m, side=0) {
   const def=LY_MON_DEFS[m.type];
   // Cannon coordinates were measured at full extension on the mounted foreleg joints.
   // Use the same simulated muzzle on every station, including a peer still loading its GLB.
-  const height=[.39,.62,.09,.50,.70,.76,.78,.30][m.type];
-  const forward=[.30,.71,.33,1.02,1.2,1.6,.68,1.75][m.type];
+  const height=[.39,.62,.09,.50,.70,.76,.78,.30,.69][m.type];
+  const forward=[.30,.71,.33,1.02,1.2,1.6,.68,1.75,.48][m.type];
   return {x:m.x+Math.sin(m.yaw)*forward+Math.cos(m.yaw)*side,
     y:monsterFeetY(m)+def.h*height,z:m.z+Math.cos(m.yaw)*forward-Math.sin(m.yaw)*side};
 }
@@ -267,6 +269,7 @@ function releaseMonsterShot(st,m) {
     const p=spawnProjectile(st,254,4,start.x,start.y,start.z,dx/len*speed,dy/len*speed,dz/len*speed,dmg,
       id===A.mine?5:id===A.belly?.16:2.4,rad,true,m.type,id);
     p.sourceId=m.id;p.targetSeat=cast.seat;
+    if(m.type===8) p.dmg=LY_MON_DEFS[8].dmg;
     if(id===A.freeze) p.origin=start;
     if(id===A.belly) p.rad=.78;
   }
@@ -445,6 +448,14 @@ function prepareMonsterArt(model,m) {
     }
     if (part.morphTargetInfluences?.length) m.parts.morphs.push(part);
   });
+  if(m.type===8) {
+    model.root.traverse(o=>{
+      if(!o.isMesh || !o.material?.emissive) return;
+      o.material=o.material.clone();
+      o.material.emissive.setHex(0xff2a3c);
+      o.material.emissiveIntensity=.095;
+    });
+  }
   const sig=new T.Group();
   const mat=new T.MeshBasicMaterial({color:0xff4336,transparent:true,opacity:.9,depthWrite:false,side:T.DoubleSide});
   if(m.type<=1) {
@@ -586,6 +597,7 @@ function monsterImpact(m,p,from) {
 }
 
 function monsterWeakHit(m,p) {
+  if(m.type===8) return p.dmg;
   const def=LY_MON_DEFS[m.type],dx=p.x-m.x,dz=p.z-m.z;
   const height=(p.y-monsterFeetY(m))/def.h;
   const lateral=(dx*Math.cos(m.yaw)-dz*Math.sin(m.yaw))/def.r;
@@ -639,6 +651,7 @@ function stepMonsterShot(st,p,start,dt) {
   }
   const sweep=id===A.vertical || id===A.horizontal;
   if(!sweep && !p.pool && monsterLineBlocked(st,start,p,true)) return true;
+  if(st.sector5?.coreContact(p,start)) return true;
   if(sweep) {
     for(const other of st.projectiles) {
       if(!other.isMon && projectileDistance(p,start,other,id===A.horizontal?5:1,id===A.vertical?5:1)<.74) other.life=0;

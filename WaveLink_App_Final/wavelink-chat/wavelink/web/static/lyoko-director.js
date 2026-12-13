@@ -44,7 +44,8 @@ function loyalGroups(st) {
   const anchors = missionEntities(st).filter(e => e.alive && !e.gone && !e.corrupt && !e.inTower);
   const groups = [];
   for (const a of anchors) {
-    const g = groups.find(g => Math.hypot(g.x - a.x, g.z - a.z) < LY_DIRECTOR.groupRadius);
+    const g = groups.find(g => (!st.carthage || Math.abs(g.y-a.y)<7) &&
+      Math.hypot(g.x - a.x, g.z - a.z) < LY_DIRECTOR.groupRadius);
     if (g) {
       g.members.push(a);
       g.x = g.members.reduce((s, q) => s + q.x, 0) / g.members.length;

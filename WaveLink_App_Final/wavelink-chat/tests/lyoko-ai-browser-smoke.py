@@ -22,10 +22,10 @@ async def main():
    airborne=os.environ.get("LYOKO_SMOKE_AIRBORNE")=="1"
    await pg.evaluate("""airborne => {const s=LYOKO.state,d=s.warriors[0],a=s.allyAelita;
       for(const q of s.monsters) q.alive=false;
-      Object.assign(d,{x:0,z:29,y:groundHeightAt(s,0,15,29,0,true),vehicleT:1,vehicleKind:0,vehicleHp:150,facing:0,yaw:Math.PI,vx:0,vy:0,vz:0});
-      Object.assign(a,{x:1.2,z:28,y:groundHeightAt(s,1.2,15,28,0,true)+(airborne?1.6:0),vx:0,vy:0,vz:0,abilityT:airborne?8:0,
+      Object.assign(d,{x:0,z:9,y:groundHeightAt(s,0,15,9,0,true),vehicleT:1,vehicleKind:0,vehicleHp:150,facing:0,yaw:Math.PI,vx:0,vy:0,vz:0});
+      Object.assign(a,{x:1.2,z:8,y:groundHeightAt(s,1.2,15,8,0,true)+(airborne?1.6:0),vx:0,vy:0,vz:0,abilityT:airborne?8:0,
           cooldown:airborne?30:0,grounded:!airborne});
-      if(airborne) a.aiFlight={end:{x:1.2,y:0,z:35},legs:[{x:1.2,y:2,z:35},{x:1.2,y:0,z:35}]};
+      if(airborne) a.aiFlight={end:{x:1.2,y:6,z:15},legs:[{x:1.2,y:8,z:15},{x:1.2,y:6,z:15}]};
    }""",airborne)
    await pg.keyboard.press("r")
    await pg.wait_for_function("() => LYOKO.state.ride?.stage==='mounted'",timeout=45000)

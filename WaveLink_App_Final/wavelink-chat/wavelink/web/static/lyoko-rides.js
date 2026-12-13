@@ -138,10 +138,10 @@ function rideOptions(st,actor) {
   if(!rideEligible(actor) || st.mode!==1 || st.spec || st.viewSpectate) return null;
   const r=st.ride;
   if(r?.stage==="offer" && actor.charId===1 && !actor.corrupt)
-    return {label:"Accept ride",action:LY_RIDE.accept,driver:r.driver};
+    return {label:"Accept Ride",action:LY_RIDE.accept,driver:r.driver};
   if(r && r.stage!=="offer" && (actor.charId===1 || actor.charId===r.driver))
-    return {label:actor.charId===1?"Leave ride":"Drop passenger",action:LY_RIDE.dismount,driver:r.driver};
-  if(rideCanOffer(st,actor)) return {label:"Offer ride",action:LY_RIDE.offer,driver:actor.charId};
+    return {label:actor.charId===1?"Dismount":"Let Aelita Off",action:LY_RIDE.dismount,driver:r.driver};
+  if(rideCanOffer(st,actor)) return {label:"Offer Ride",action:LY_RIDE.offer,driver:actor.charId};
   return null;
 }
 function rideInput(st,decline=false) {

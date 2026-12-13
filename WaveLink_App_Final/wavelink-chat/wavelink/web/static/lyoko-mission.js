@@ -75,15 +75,17 @@ function makeMissionActors(st, snapshot) {
   if(st.allyAelita) disposeEntityModel(st,st.allyAelita);
   st.allyAelita=null;
   const hasAlly=snapshot?.roster?.length ? !!(snapshot.used&0x80) : !st.warriors.some(w=>w.charId===1);
-  if (hasAlly) {
-    // A full four-player team can still need a fifth, AI-controlled warrior.
-    const pad=st.spawnPads[st.warriors.length] || findSafeSpawn(st,st.spawnPads,{reservePads:true});
-    st.allyAelita={...pad,seat:4,charId:1,name:"Aelita (AI)",ai:true,alive:true,hp:100,
-      yaw:pad.yaw,pitch:0,vx:0,vy:0,vz:0,grounded:true,flags:3,vehicleT:0,abilityT:0,score:0,kills:0,deaths:0};
-    if(st.webgl) loadEntityModel(st,st.allyAelita);
-  }
+  if(hasAlly) addMissionAlly(st);
   st.mission.roster=newRoster(st);
   if(st.webgl && typeof loadScyphozoa==="function") loadScyphozoa(st);
+}
+
+// A full four-player team can still need a fifth, AI-controlled warrior.
+function addMissionAlly(st) {
+  const pad=st.spawnPads[st.warriors.length] || findSafeSpawn(st,st.spawnPads,{reservePads:true});
+  st.allyAelita={...pad,seat:4,charId:1,name:"AI Aelita",ai:true,alive:true,hp:100,
+    yaw:pad.yaw,pitch:0,vx:0,vy:0,vz:0,grounded:true,flags:3,vehicleT:0,abilityT:0,score:0,kills:0,deaths:0};
+  if(st.webgl) loadEntityModel(st,st.allyAelita);
 }
 
 function loadEntityModel(st,w) {
@@ -443,7 +445,7 @@ function checkMissionOutcome(st) {
     const free=availableChars(st).length>0;
     const fighters=r.seats.filter(rs=>[LY_STATUS.active,LY_STATUS.respawning].includes(rs.status) ||
       (free && [LY_STATUS.choosing,LY_STATUS.spectating].includes(rs.status)));
-    if(!fighters.length) finishMatch(st,"X.A.N.A.","No loyal warriors remain to stop corrupted Aelita");
+    if(!fighters.length) finishMatch(st,"X.A.N.A.","No loyal warriors remain.");
   }
 }
 
@@ -495,7 +497,7 @@ function stepAIWalk(st,w,target,dt,speed,fly=false) {
     w.x+=ux*step;w.z+=uz*step;
     // The same capsule traverses stairs/lips; a short real hop handles a ledge
     // rated by the nav grid instead of interpolating through its vertical face.
-    if(w.grounded && speed>.4) {
+    if(!st.carthage && w.grounded && speed>.4) {
       for(const ahead of [.55,1.05,1.55]) {
         const h=groundHeightAt(st,start.x+ux*ahead,start.y+.95,start.z+uz*ahead,.22,true);
         if(h!=null && h>start.y+.32 && h<start.y+LY_NAV.hop) {
@@ -576,7 +578,9 @@ function walkCarthageRoute(st,w,goal,dt,speed,key) {
   const route=aiRoute(st,w,goal,key);
   let wp=route[0];
   if(wp?.transfer && aiDist(w,wp)<1.65) {
-    Object.assign(w,wp.transfer,{vx:0,vy:0,vz:0,aiSpeed:0});
+    if(st.carthage) {
+      if(!startCarthageTrip(st,w,carthageLink(st,w))) return;
+    } else Object.assign(w,wp.transfer,{vx:0,vy:0,vz:0,aiSpeed:0});
     route.shift();return;
   }
   if(wp && !wp.transfer && (Math.hypot(w.x-wp.x,w.z-wp.z)<(route.length>1?.66:.52) ||
@@ -584,6 +588,10 @@ function walkCarthageRoute(st,w,goal,dt,speed,key) {
     route.shift();wp=route[0];
   }
   const p=wp||(aiGroundDirect(st,w,goal)?goal:w), before=actorPosition(w);
+  if(st.carthage && waitForCarthageBridge(st,w,p)) {
+    w.vx=w.vy=w.vz=w.aiSpeed=0;
+    return;
+  }
   stepAIWalk(st,w,p,dt,speed);
   if(p!==w) aiProgress(st,w,before,dt);
 }
@@ -628,6 +636,7 @@ function canWalkToCleanTower(st,w) {
 }
 
 function stepCodeRunner(st,w,index,dt) {
+  if(w.carthageTrip) return;
   const site=st.towers[index];
   if(!site) return;
   const door=towerDoor(site);
@@ -668,7 +677,7 @@ function stepCodeRunner(st,w,index,dt) {
       if(w.terminalPrep<.32 || Math.abs(Math.sin(w.yaw/2))>.2) return;
       w.codeTime=(w.codeTime||0)+dt;
       if(w.codeTime>=LY_CODE_TIME) {
-        if(index===1) finishMatch(st,"X.A.N.A.","Corrupted Aelita entered Code XANA");
+        if(index===1) finishMatch(st,"X.A.N.A.","Code XANA accepted. Tower activated.");
         else triggerCodeLyoko(st,w);
       }
     }
@@ -860,7 +869,7 @@ function aiDecide(st,w,b,now) {
   const target=aiTarget(st,w,b,now),dist=target?aiDist(w,target):Infinity;
   const leader=b.leader, gap=leader?aiTeamDistance(st,w,leader,b,now):0;
   const site=aelita?st.towers[w.corrupt?1:0]:null;
-  const objective=!!site&&(w.corrupt||m.phase>0);
+  const objective=!st.sector5 && !!site&&(w.corrupt||m.phase>0);
   if(objective && b.unlockedAt==null) b.unlockedAt=now;
   const sinceUnlock=now-(b.unlockedAt??now);
   const urgent=objective && (sinceUnlock>LY_AI.patience || aiDist(w,site)<13);
@@ -966,6 +975,7 @@ function aiFire(st,w,b,dt,now) {
   queueEv(st,{k:"xana_fire",by:w.charId,tgt:e.seat??255,a,b:zPitch,c:0,v1:w.corrupt?0:1,v2:0});
 }
 function stepWarriorAI(st,w,dt) {
+  if(w.carthageTrip) return;
   if(!st.isHost || !w.alive || w.gone) return;
   tickWarriorAbility(w,dt);
   w.fireCd=Math.max(0,(w.fireCd||0)-dt);w.attackT=Math.max(0,(w.attackT||0)-dt);
@@ -1032,7 +1042,7 @@ function damageCaptive(st,w,damage,by) {
     queueEv(st,{k:"edevirt",by:by&255,tgt:1,a:w.x,b:w.y,c:w.z,v1:2,v2:0});
     startDevirtualization(st,w,{permanent:true});
     w.alive=false;
-    finishMatch(st,"Lyoko Warriors","Corrupted Aelita was defeated before Code XANA");
+    finishMatch(st,"Lyoko Warriors","Possessed Aelita has been defeated.");
     return;
   }
   defeatCorrupted(st,w,by);
@@ -1057,11 +1067,12 @@ function defeatCorrupted(st,w,by) {
 function applyEntityDefeat(st,w,outcome,by) {
   if(!w || w.defeatSeen===st.elapsed) return;
   w.defeatSeen=st.elapsed;
-  startDevirtualization(st,w,{permanent:outcome!==1});
+  const reviving=outcome===1 || (outcome===3 && st.sector5 && w===st.allyAelita);
+  startDevirtualization(st,w,{permanent:!reviving});
   const at={x:w.x,y:w.y,z:w.z,yaw:w.yaw};
   w.corrupt=false;w.alive=false;w.hp=0;w.brain=null;w.navRoute=null;
   w.vehicleT=w.abilityT=w.shieldT=0;
-  if(outcome===1) {w.respawnT=LY_COOP.respawnDelay;w.recoverAt=at;}
+  if(reviving) {w.respawnT=LY_COOP.respawnDelay;w.recoverAt=at;}
   else {
     w.gone=true;
     if(w.orphan) st.orphanRemoval=(st.orphanRemoval||[]).concat([{w,at:st.elapsed+1.6}]);
@@ -1081,13 +1092,16 @@ function missionSnapshot(st) {
     diverted:m.divert?1:0,
     converted:corrupted.map(e=>({c:e.charId,o:seatOfEntity(st,e)>=0?e.seat:LY_NO_CHAR,x:e.x,y:e.y,z:e.z,hp:e.hp})),
     ax:ally?.x||0,ay:ally?.y||0,az:ally?.z||0,ahp:ally?.hp||0,aflags:flags(ally),
-    used:(r?.used??0)|(ally?0x80:0),
+    used:(r?.used??0)|(ally?0x80:0)|(st.carthage?.unlocked.value?0x20:0),
     roster:(r?.seats||[]).map(packRosterSeat),
+    ...(st.sector5?.scenario?{sector5:st.sector5.snapshot()}:{}),
     code:Math.round(clamp((aelita?.corrupt && aelita.inTower && aelita.towerIndex===1 ? aelita.codeTime||0 : 0)*10,0,30))};
 }
 
 function applyMissionSnapshot(st,s,restoring=false) {
   const m=st.mission;if(!m || !s) return;
+  if(st.sector5 && s.sector5) st.sector5.restore(s.sector5,restoring);
+  else if(st.carthage && (s.used&0x20)) st.carthage.unlocked.value=true;
   const target=s.target ?? s.seat ?? 255;
   Object.assign(m,{phase:s.phase,target,divert:!!s.diverted,age:s.age/10,ageAt:st.elapsed||0,code:(s.code||0)/10});
   m.arrived=s.phase!==LY_PHASE.waiting && s.phase!==LY_PHASE.clear;
@@ -1154,6 +1168,7 @@ function applyMissionSnapshot(st,s,restoring=false) {
 
 function applyRosterSnapshot(st,s) {
   const r=st.mission.roster ?? (st.mission.roster=newRoster(st));
+  if(st.sector5 && (s.used&0x80)) st.sector5.ensureEscort();
   if(st.allyAelita && s.used!=null && !(s.used&0x80)) {
     disposeEntityModel(st,st.allyAelita);
     st.allyAelita=null;
@@ -1172,7 +1187,7 @@ function ensureOrphans(st,list) {
   for(const q of list) {
     const c=q.c ?? q.seat;
     if(q.o!==LY_NO_CHAR || entityByChar(st,c)) continue;
-    const w={seat:8+c,charId:c,name:LY_CHARS[c].name+" (XANA)",orphan:true,corrupt:true,alive:true,hp:q.hp,
+    const w={seat:8+c,charId:c,name:"Possessed "+LY_CHARS[c].name,orphan:true,corrupt:true,alive:true,hp:q.hp,
       x:q.x,y:q.y,z:q.z,vx:0,vy:0,vz:0,yaw:0,pitch:0,flags:FLAG_ALIVE,grounded:true,vehicleT:0,abilityT:0,
       shieldT:0,attackT:0,score:0,kills:0,deaths:0};
     (st.orphans??=[]).push(w);
@@ -1211,7 +1226,9 @@ function stepMissionReplicas(st,dt) {
     const goal=actor?.missionPosition;
     if(!goal) continue;
     const dx=(goal.x-actor.x)*t,dy=(goal.y-actor.y)*t,dz=(goal.z-actor.z)*t;
+    const start=st.carthage && actorPosition(actor);
     actor.x+=dx;actor.y+=dy;actor.z+=dz;
+    if(st.carthage) carthageReplica(st,actor,start);
     actor.vx=dx/dt;actor.vy=dy/dt;actor.vz=dz/dt;
     if(Math.hypot(actor.vx,actor.vz)>.08) {
       actor.facing=Math.atan2(actor.vx,actor.vz);actor.yaw=actor.facing-Math.PI;
@@ -1243,7 +1260,8 @@ function missionShotContact(st,p,start) {
     if(st.isHost) damageAIAlly(st,p.dmg);
     return true;
   }
-  if(!p.space && (m.phase===LY_PHASE.grabbing || m.phase===LY_PHASE.reaching) &&
+  if(!p.space && (m.phase===LY_PHASE.grabbing || m.phase===LY_PHASE.reaching ||
+      (st.sector5?.downloading && m.phase===LY_PHASE.stalking)) &&
      projectileDistance(p,start,{x:m.sx,y:m.sy,z:m.sz})<scyHitRadius()+p.rad) {
     if(st.isHost) releaseCapture(st,true);
     st.rescueFx=st.elapsed;
@@ -1266,8 +1284,9 @@ function damageAIAlly(st,amount) {
   if(!ally.hp) {
     ally.alive=false;
     queueEv(st,{k:"edevirt",by:254,tgt:1,a:ally.x,b:ally.y,c:ally.z,v1:3,v2:0});
-    startDevirtualization(st,ally,{permanent:true});
-    finishMatch(st,"X.A.N.A.","AI Aelita was devirtualized");
+    startDevirtualization(st,ally,{permanent:!st.sector5});
+    if(st.sector5) st.sector5.reviveAt=st.elapsed+LY_COOP.respawnDelay;
+    else finishMatch(st,"X.A.N.A.","AI Aelita was devirtualized");
   }
 }
 
@@ -1279,7 +1298,8 @@ function showWarriorAIDebug(st) {
       const b=w.brain,target=b.target?.name||b.target?.id||"–";
       const meters=b.leader?aiDist(w,b.leader).toFixed(1):"–";
       const ground=Number.isFinite(w.routeLength)?w.routeLength.toFixed(1):"–";
-      return LY_CHARS[w.charId].name+" "+b.action+" → "+target+
+      const action={health:"recover LP",terminal:"tower interface"}[b.action]||b.action;
+      return (w.corrupt?"Possessed ":"")+LY_CHARS[w.charId].name+" "+action+" → "+target+
         " | FOV 112° · mem "+b.mem.size+" · team "+meters+"m · route "+ground+"m/"+(w.navRoute?.length||0)+
         " · support "+b.support.toFixed(1)+" · aggression "+Math.round(b.aggression*100)+"%"+
         " · speed "+Math.hypot(w.vx||0,w.vz||0).toFixed(1)+

@@ -100,6 +100,13 @@ function sectorFootprint(st) {
 async function openLyokoWorld(st, room) {
   const slug = LY_MAP_FILES[st.sector];
   const is3D = st.webgl;
+  const modern=st.sector===4 && typeof loadCarthageAssets==="function" &&
+    new URLSearchParams(window.location?.search||"").get("carthage")!=="legacy";
+  const carthage=modern ? await loadCarthageAssets(is3D).catch(error=>{
+    console.warn("Carthage assets unavailable, using the procedural sector",error);
+    return null;
+  }) : null;
+  if(LYOKO.state!==st) {if(carthage) releaseCarthageAssets(carthage);return;}
   const terrainPromise = slug ? fetch(LY_ASSET_DIR + slug + ".terrain").then(async r => {
     if (!r.ok) throw Error(slug + " terrain HTTP " + r.status);
     return indexLyokoTerrain(await r.arrayBuffer());
@@ -110,12 +117,13 @@ async function openLyokoWorld(st, room) {
     return {coords,cells:terrainCells(coords)};
   });
   // Surveyed co-op tower layouts (tools/build_lyoko_tower_sites.cjs). Missing data keeps the legacy layout.
-  const sitesPromise = st.mode===1 && !st.legacyLayout
+  const sitesPromise = !carthage && st.mode===1 && !st.legacyLayout
     ? fetch(LY_ASSET_DIR+"tower-sites.json").then(r=>r.ok?r.json():null).catch(()=>null) : Promise.resolve(null);
-  const tasks = [terrainPromise,loadSolid("tower"),slug ? null : loadSolid("carthage"),sitesPromise];
-  if (is3D) tasks.push(slug ? loadWorldObject(slug+"-map") : null, loadWorldObject("tower-outside"), loadWorldObject("tower-inside"));
+  const tasks = [terrainPromise,carthage ? null : loadSolid("tower"),(slug||carthage) ? null : loadSolid("carthage"),sitesPromise];
+  if (is3D) tasks.push(slug ? loadWorldObject(slug+"-map") : null, carthage ? null : loadWorldObject("tower-outside"), loadWorldObject("tower-inside"));
   const [terrain, towerSolid, carthageSolid, siteData, map, tower, chamber] = await Promise.all(tasks);
   if (LYOKO.state !== st) {
+    if(carthage) releaseCarthageAssets(carthage);
     for (const obj of [map,tower,chamber]) disposeLyokoObject(obj);
     return;
   }
@@ -126,7 +134,9 @@ async function openLyokoWorld(st, room) {
     st.exterior = new THREE.Group();
     st.scene.add(st.exterior);
   }
-  if (terrain) {
+  if (carthage) {
+    buildCarthageScene(st,carthage);
+  } else if (terrain) {
     const m=terrain.meta;
     st.terrain=terrain;
     st.mapRadius=m.radius;
@@ -149,9 +159,11 @@ async function openLyokoWorld(st, room) {
   } else {
     buildCarthageMap(st);
   }
-  st.towerY=groundHeightAt(st,0,Infinity,0,0) ?? 0;
-  st.towers=[{x:0,y:st.towerY,z:0}];
-  if (st.mode===1) {
+  if (!carthage) {
+    st.towerY=groundHeightAt(st,0,Infinity,0,0) ?? 0;
+    st.towers=[{x:0,y:st.towerY,z:0}];
+  }
+  if (st.mode===1 && !carthage) {
     const layout=chooseTowerLayout(st,siteData);
     if (layout) {
       // Corrupted tower, uncorrupted tower and the team's arrival area from the survey.
@@ -165,15 +177,17 @@ async function openLyokoWorld(st, room) {
       const [x,z]=[[7,-65],[4,34],[-125,-23],[-59,-95],[-51,0]][st.sector];
       st.towers.push({x,y:groundHeightAt(st,x,Infinity,z,0),z});
     }
+  }
+  if (st.mode===1) {
     st.carthageNav=null;
     st.mission=newLyokoMission(st.seed);
   }
   parkVehicles(st);
   if(st.mode===1) makeMissionActors(st,st.pendingMonSync?.mission || room.mon_sync?.mission);
   if (is3D) {
-    st.towerArt=[buildWayTower(st.exterior,tower,st.towers[0],st.mode===1)];
+    if(!carthage) st.towerArt=[buildWayTower(st.exterior,tower,st.towers[0],st.mode===1)];
     st.towerMesh=st.towerArt[0];
-    if (st.mode===1) st.towerArt.push(buildWayTower(st.exterior,tower.clone(true),st.towers[1],false));
+    if (!carthage && st.mode===1) st.towerArt.push(buildWayTower(st.exterior,tower.clone(true),st.towers[1],false));
     buildLyokoTowerInterior(st,chamber);
     for (const pk of st.pickups) {
       pk.mesh=buildPickupMesh(pk.kind,st.grad);
@@ -182,7 +196,7 @@ async function openLyokoWorld(st, room) {
     }
     const ring = new THREE.TorusGeometry(1.25,.09,6,36);
     const mat = new THREE.MeshBasicMaterial({color:0x78fff1});
-    for (const [x,y,z] of st.transfers || []) {
+    for (const [x,y,z] of carthage ? [] : st.transfers || []) {
       const mesh=new THREE.Mesh(ring,mat);
       mesh.rotation.x=-Math.PI/2;
       mesh.position.set(x,y+.14,z);
@@ -209,7 +223,10 @@ async function openLyokoWorld(st, room) {
     } else if (!w.remote) Object.assign(w,st.spawnPads[i%st.spawnPads.length]);
   });
   if (st.isHost && room.mon_sync) st.elapsed=Math.max(st.elapsed,room.mon_sync.t/1000);
-  if (st.mode===1 && !room.mon_sync) spawnMonstersForWave(st,st.wave);
+  if(st.mode===1 && carthage && typeof Sector5CoopManager!=="undefined") {
+    const saved=(st.pendingMonSync||room.mon_sync)?.mission?.sector5;
+    st.sector5=new Sector5CoopManager(st,saved);
+  } else if (st.mode===1 && !room.mon_sync) spawnMonstersForWave(st,st.wave);
   st.worldReady=true;
   // The Carthage AI navigator (~0.3 s to build) is prepared while the team virtualizes,
   // rather than the first time an AI warrior needs a route.
@@ -550,7 +567,7 @@ function entranceTower(st,w) {
 
 function towerInteraction(st,w) {
   if (!w || !w.alive) return "";
-  if (w.liftTo != null) return "";
+  if (w.liftTo != null || w.carthageTrip) return "";
   const r=Math.hypot(w.x,w.z);
   if (w.inTower) {
     const upper=w.y > LY_INTERIOR_Y+LY_LIFT_HEIGHT-2;
@@ -558,8 +575,17 @@ function towerInteraction(st,w) {
     if (r < 1.9) return upper ? "descend" : "ascend";
     if (!upper && w.z>3.3) return "exit";
   } else {
+    if(st.carthage && carthageRecovery(w)) return "recover";
+    if(st.sector5) {
+      const s=st.sector5;
+      if(s.phase==="FIND_KEY" && s.atKey(w)) return "key";
+      if(s.downloading && s.atScreen(w)) return "download";
+      return carthageLink(st,w)>=0?"transfer":"";
+    }
+    if(st.carthage && !st.carthage.unlocked.value && atCarthageKey(w)) return "key";
     const site=entranceTower(st,w);
     if (st.mode===1 && (site===1 || (site===0 && st.mission?.phase>0))) return "enter";
+    if(st.carthage) return carthageLink(st,w)>=0?"transfer":"";
     if (st.transfers?.some(([x,y,z])=>Math.hypot(w.x-x,w.z-z)<2 && Math.abs(y-w.y)<2)) return "transfer";
   }
   return "";
@@ -572,10 +598,13 @@ function canUseTowerTerminal(st, warrior) {
 
 function handleTowerInteraction(st,w) {
   const action=missionControlsWarrior(st,w) || w?.virtT>0 || w?.gone || w?.passengerOf!=null ? "" : towerInteraction(st,w);
+  const entrance=action==="enter" ? entranceTower(st,w) : null;
+  const link=st.carthage && action==="transfer" ? carthageLink(st,w) : -1;
   const held=LYOKO.keys.has("f") || st.touchBtns.code;
-  if (w && held && !st.interactionHeld && action && action!=="terminal") {
+  if(st.sector5) st.sector5.input(w,held && action==="download");
+  if (w && held && !st.interactionHeld && action && action!=="terminal" && action!=="download") {
     if (action==="enter" || action==="exit") {
-      if (action==="enter") w.towerIndex=entranceTower(st,w);
+      if (action==="enter") w.towerIndex=entrance;
       const site=st.towers[w.towerIndex||0];
       w.inTower=action==="enter";
       w.x=w.inTower?0:site.x; w.z=w.inTower?4.5:site.z+5.9;
@@ -583,10 +612,18 @@ function handleTowerInteraction(st,w) {
       w.vehicleT=w.abilityT=w.shieldT=0;
       w.flags &= ~(FLAG_VEHICLE | FLAG_ABILITY | FLAG_SHIELD);
       w.yaw=w.inTower?0:Math.PI; w.pitch=0;
+    } else if (action==="recover") {
+      [w.x,w.y,w.z]=carthageRecovery(w);
+      w.yaw=w.z>28?Math.PI:0;
+    } else if (action==="key") {
+      if(st.sector5) st.sector5.activateKey(w);
+      else if(st.isHost || st.mode===0) st.carthage.unlocked.value=true;
+      queueEv(st,{k:"sector_key",by:w.seat,tgt:255,a:w.x,b:w.y,c:w.z,v1:0,v2:0});
+    } else if (link>=0) {
+      startCarthageTrip(st,w,link);
     } else if (action==="transfer") {
       const i=st.transfers.findIndex(([x,y,z])=>Math.hypot(w.x-x,w.z-z)<2 && Math.abs(y-w.y)<2);
-      const dest=st.transfers[(i+1)%st.transfers.length];
-      [w.x,w.y,w.z]=dest;
+      [w.x,w.y,w.z]=st.transfers[(i+1)%st.transfers.length];
     } else {
       w.liftTo=LY_INTERIOR_Y+(action==="ascend"?LY_LIFT_HEIGHT:0);
       w.x=w.z=0;
@@ -597,13 +634,15 @@ function handleTowerInteraction(st,w) {
   }
   st.interactionHeld=held;
   st.interaction=action;
-  const terminal=w?.towerIndex ? "Uncorrupted tower" : canUseTowerTerminal(st,w) ? "Hold to enter Code Lyoko" : "Aelita must use the terminal";
+  const terminal=w?.towerIndex ? "Inactive Tower" : canUseTowerTerminal(st,w) ? "Hold to enter Code Lyoko" : "Only Aelita can enter Code Lyoko.";
+  const canInteract=action && (action!=="terminal" || canUseTowerTerminal(st,w));
   const labels = {
-    enter: "Enter tower", exit: "Exit tower", ascend: "Ride lift up", descend: "Ride lift down",
-    terminal, transfer: "Transfer to next island",
+    enter: entrance===1 ? (st.carthage?"Access Inactive Tower via Interface":"Enter Inactive Tower") : "Enter activated tower", exit: "Exit tower", ascend: "Ride lift up", descend: "Ride lift down",
+    recover:"Return to the walkway",
+    download:"Hold to download", key:"Activate Key · lock the moving bridges", terminal, transfer: link>=0?st.carthage.labels[link]:"Transfer to next island",
   };
   if (st.dom.ltCode) {
-    st.dom.ltCode.hidden=!action;
+    st.dom.ltCode.hidden=!canInteract;
     st.dom.ltCode.textContent=labels[action] || "";
   }
   return labels[action] || "";
