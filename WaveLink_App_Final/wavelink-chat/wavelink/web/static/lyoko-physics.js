@@ -95,7 +95,7 @@ function monsterBodies(type,visit) {
     visit(0,.08,1.55,.92,.26);
     for (const side of [-1,1]) visit(side*1.12,.05,0,.66,.4);
   } else {
-    const r=[.40,.98,.92,1.85,0,0,.98][type];
+    const r=[.40,.98,.92,1.85,0,0,.98,0,.54][type];
     visit(0,0,0,r,d.h);
   }
 }
@@ -190,7 +190,10 @@ function worldContacts(st,p,r,h,actor) {
       meshContacts(p,r,h,t.walls,t.wallCells);
       meshContacts(p,r,h,t.hull,t.hullCells);
     }
-    if (st.carthageSolid) meshContacts(p,r,h,st.carthageSolid.coords,st.carthageSolid.cells);
+    if (st.carthage) {
+      const margin=actor.type==null && !actor.vehicleT && !actor.scyphozoa ? .08 : 0;
+      carthageContacts(st,p,r+margin,h+margin);
+    } else if (st.carthageSolid) meshContacts(p,r,h,st.carthageSolid.coords,st.carthageSolid.cells);
     for (const site of st.towers || []) {
       if (!st.towerSolid || Math.abs(p.x-site.x)>19+r || Math.abs(p.z-site.z)>15+r) continue;
       p.x-=site.x;p.y-=site.y;p.z-=site.z;

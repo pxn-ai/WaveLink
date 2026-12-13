@@ -101,8 +101,97 @@ Sketchfab Standard License. WaveLink adds data displays, decks, lift and termina
 https://sketchfab.com/3d-models/code-lyoko-tower-inside-770d0620ca09407d9034d1feb9350c9a
 https://sketchfab.com/licenses
 
-WaveLink created the bundled Hornet and the playable Carthage sector,
-including its arena, labyrinth, access galleries, core and interface balcony.
+WaveLink created the bundled Hornet and the original procedural Carthage
+sector, including its arena, labyrinth, access galleries, core and interface
+balcony.
+
+Sector 5 (Carthage)
+-------------------
+
+Select Sector 5 in the Game Center. Tour · 20s plays the camera path from the
+Blender fly-through. The viewpoint menu holds any of the seven showcase
+cameras while the scene continues to animate. Skip, Close or Escape returns
+to setup. A match starts in the Arena.
+
+Use F or the touch action on the left Arena ring for the Core balcony and
+the right ring for the hangar. A cyan scan lifts the warrior, transfers them
+at its peak and settles them on the matching ring. Use it again to return.
+
+Follow the stairs beyond the gateway. Cross the retracting bridge when its
+slabs line up. Moving walls and bridge edges deal 20 damage on impact.
+Descending presses deal 30. A one-second cooldown prevents double hits
+from a pair of traps. Walking on the bridge surface is safe.
+
+Sector 5 Co-op missions
+-----------------------
+
+The host draws one of two missions with equal probability per new match.
+Reloading a running match restores its objectives. To force a scenario, add
+one of the query strings below to the host's WaveLink URL before starting
+Co-op in Sector 5. Use & instead of ? if the URL already has a query.
+
+?sector5Scenario=CORE_DEFENSE  (Final Round)
+
+The traps park immediately. Use the left Arena ring to reach the balcony.
+Defeat the Creepers, then Creepers and Mantas, then Possessed William and
+his supporting wave. The outer shield has 1000 HP, the inner shield 1000
+and the Core 500. Lose the Core or all human warriors and the mission ends.
+
+?sector5Scenario=KEY_RUN  (The Key)
+
+The first warrior leaving the Arena starts the 2:30 countdown. Climb to
+the middle bridge and follow the right-hand branch to the Key Room. Use
+F or the touch action at the raised pupil before the time runs out. The
+alarm turns cyan, the timer stops and the moving blocks settle in place.
+
+Use the upper walkway's elevator to reach the terrace. Bring Aelita to
+the hologram and hold F or the touch action near her for 15 seconds in
+total. The Creepers attack while the Scyphozoa tries to grab Aelita.
+Hit the Scyphozoa to interrupt it. The download pauses during capture.
+Twelve seconds of cumulative drain, a timeout or a team wipe ends the run.
+An AI escort fills in when no player controls Aelita. The terrace ring
+calls the elevator back for the descent.
+
+In both missions the host sends objective state through the existing
+monster snapshots. The tower remains a landmark. The exported GLBs have
+no animation clips. The Trap 01 through Trap 14 parts in zone.glb use
+the 120 Blender samples in scene.json for rendering and collision.
+
+The carthage/ directory contains eight material-batched GLBs, a dome panorama,
+the original data masks, an AgX display lookup, camera samples, room lights,
+deck outlines, trap curves and a pre-bevel collision mesh. Game coordinates
+are Blender (X, Z, -Y) in metres. The runtime uses continuous stair ramps,
+solid deck undersides, a spherical Core shield, and synchronized moving
+colliders for the traps and lift. The tower uses the standard tower-outside
+model and tower-solid collision, with their roots fitted to the landing.
+The original five-second cycle is shared by the traps, their collision boxes,
+the tunnel and terminal UVs, and the Core and docking-pad effects.
+
+To regenerate, put carthage_sector5_final.blend and
+carthage_sector5_flythrough.blend in the app root and run Blender 5.3.1 there.
+
+  blender --background --factory-startup --disable-autoexec --python-exit-code 4 --python tools/export_carthage.py
+
+The exporter rewrites carthage_sector5_game.blend and carthage/ only.
+Use node tests/lyoko-carthage.cjs for physics and navigation. With the
+WaveLink test environment and Playwright installed, run the following
+command to check WebGL views, five-second effects and a simulated match.
+
+  PYTHONPATH=. python3 tests/lyoko-carthage-browser.py
+
+Set CARTHAGE_SCENARIO=CORE_DEFENSE or CARTHAGE_SCENARIO=KEY_RUN on that
+command to run the corresponding scripted objective and HUD check.
+CARTHAGE_PREVIEWS selects the screenshot directory. LYOKO_CHROME can
+specify the local Chromium executable. The game itself needs neither
+Blender nor Playwright.
+
+Use the same assets and game version on all stations in a room. If a model
+cannot be loaded, the client falls back to the earlier procedural map.
+Use ?carthage=legacy on all clients when testing that map. The legacy
+tower survey applies only to that fallback in Sector 5.
+
+Tower survey
+------------
 
 tower-sites.json holds the surveyed co-op tower sites and arrival layouts for
 each sector. The four surface sectors use distant, randomized tower pairs

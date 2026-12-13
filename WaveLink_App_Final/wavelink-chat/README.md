@@ -1202,8 +1202,10 @@ The last line is an alternative to the first, not a second air: one air per name
 stops with an error (`fake-air --name lab` and `--uri fake:lab` run a separate one). The air and its stations share
 their samples through files in `/dev/shm` on Linux; macOS has no `/dev/shm`, so there they use a temporary folder
 (`WAVELINK_SHM_DIR=DIR` picks the folder on any system: the air and its stations must use the same one). On macOS,
-activate the Python that has GNU Radio in every terminal first (radioconda: `source <radioconda>/bin/activate`);
-Homebrew's `python3` has no GNU Radio.
+activate Radioconda with `source /path/to/radioconda/bin/activate` or use
+`/path/to/radioconda/bin/python3` in the commands above. Even with `--uri fake:`, each station needs GNU Radio.
+If the shell picks a Python without GNU Radio, `run` with the GRC flowgraph and `grc-sim` retry with the
+active Conda environment's Python when that environment also contains `grcc`.
 
 With a `fake:` URI the app swaps the flowgraph's two ANTSDR blocks for stand-ins with the same arguments and setters
 that behave like gr-iio's towards GNU Radio: the sink takes whole `tx_buffer` buffers into a queue of 4 (libiio's

@@ -637,7 +637,8 @@ class DespreaderCore:
 
 # ============================================================================ compile + load
 def find_grcc() -> str:
-    exe = shutil.which("grcc")
+    # An explicit Radioconda Python can be used without activating its shell environment.
+    exe = shutil.which("grcc", path=os.path.dirname(sys.executable)) or shutil.which("grcc")
     if not exe:
         raise RuntimeError("grcc (GNU Radio Companion compiler) not found. Install GNU Radio 3.10 "
                            "(sudo apt install gnuradio) or use --phy numpy / the 'sim' command.")

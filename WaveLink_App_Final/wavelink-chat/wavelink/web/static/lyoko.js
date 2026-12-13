@@ -6,15 +6,15 @@
 
 const LY_CHARS = [
   { id: 0, slug: "odd", name: "Odd", color: 0xa855f7, hex: "#a855f7", accent: 0x38bdf8,
-    weapon: "Laser Arrows", skill: "Energy Shield", speed: 9.2, cd: 7.0, dmg: 16, rof: 0.22 },
+    weapon: "Laser Arrows", skill: "Shield", speed: 9.2, cd: 7.0, dmg: 16, rof: 0.22 },
   { id: 1, slug: "aelita", name: "Aelita", color: 0xff5fa2, hex: "#ff5fa2", accent: 0x9ef8ff,
-    weapon: "Energy Field", skill: "Angel Wings", speed: 8.8, cd: 8.0, dmg: 26, rof: 0.48 },
+    weapon: "Energy Fields", skill: "Angel Wings", speed: 8.8, cd: 8.0, dmg: 26, rof: 0.48 },
   { id: 2, slug: "yumi", name: "Yumi", color: 0xf43f5e, hex: "#f43f5e", accent: 0x1f2937,
-    weapon: "Tessen Fans", skill: "Telekinesis", speed: 9.4, cd: 7.5, dmg: 20, rof: 0.34 },
+    weapon: "Fans", skill: "Telekinesis", speed: 9.4, cd: 7.5, dmg: 20, rof: 0.34 },
   { id: 3, slug: "ulrich", name: "Ulrich", color: 0xeab308, hex: "#eab308", accent: 0x16a34a,
-    weapon: "Sabre Slash", skill: "Super Sprint", speed: 9.8, cd: 6.5, dmg: 28, rof: 0.32 },
+    weapon: "Sabers", skill: "Super Sprint", speed: 9.8, cd: 6.5, dmg: 28, rof: 0.32 },
   { id: 4, slug: "william", name: "William", color: 0x38bdf8, hex: "#38bdf8", accent: 0x1e293b,
-    weapon: "Zweihander Wave", skill: "Super Smoke", speed: 8.6, cd: 8.0, dmg: 34, rof: 0.52 },
+    weapon: "Zweihänder", skill: "Super Smoke", speed: 8.6, cd: 8.0, dmg: 34, rof: 0.52 },
 ];
 
 const LY_SECTORS = [
@@ -69,9 +69,10 @@ const LY_MON_DEFS = [
   { type: 5, slug: "tarantula", name: "Tarantula", hp: 155, r: 1.1, h: 2.5, yOff: 0, spd: 5, dmg: 20, rof: 3.0, pts: 50 },
   { type: 6, slug: "creeper", name: "Creeper", hp: 65, r: .58, h: .95, yOff: 0, spd: 6.4, dmg: 24, rof: 2.1, pts: 35 },
   { type: 7, slug: "manta", name: "Manta", hp: 100, r: .9, h: .45, yOff: 5.5, spd: 8, dmg: 25, rof: 3.1, pts: 50 },
+  { type: 8, slug: "william", name: "Possessed William", hp: 250, r: .54, h: 1.82, yOff: 0, spd: 5, dmg: 36, rof: 1.65, pts: 150 },
 ];
 
-const LY_PICKUPS = ["Overboard", "Overbike", "Overwing", "Life +40", "Black Manta"];
+const LY_PICKUPS = ["Overboard", "Overbike", "Overwing", "Life Points recovery (+40 LP)", "Black Manta"];
 
 const VEHICLE_MAX_HP = 150;
 const FLAG_ALIVE = 1;
@@ -894,62 +895,64 @@ LYOKO.show = function (room, box) {
     <canvas class="ly-world"></canvas>
     <div class="ly-flash"></div>
     ${GC.bar(
-      `${spec ? '<span class="spec-badge">Spectator</span>' : ""}Code Lyoko · ${esc(LY_SECTORS[sector]?.name || "Sector")}`,
-      `<button type="button" class="gc-ghost" data-act="${spec ? "unwatch" : "leave"}" data-r="${esc(room.r)}">${spec ? "Leave" : "Leave mission"}</button>`,
+      `${spec ? '<span class="spec-badge">Spectator</span>' : ""}<span class="ly-game-title">Code Lyoko · </span>${esc(LY_SECTORS[sector]?.name || "Sector")}`,
+      `<button type="button" class="gc-ghost" data-act="${spec ? "unwatch" : "leave"}" data-r="${esc(room.r)}" aria-label="${spec ? "Leave" : "Leave mission"}">Leave${spec ? "" : '<span class="ly-leave-label">mission</span>'}</button>`,
       true,
     )}
     <div class="ly-hud">
       <div class="ly-tl">
         <div class="ly-card">
           <div class="ly-wname"><span id="lyWName">—</span><span id="lyModeTag">${mode === 1 ? "CO-OP" : "PVP"}</span></div>
-          <div class="ly-lpbar" id="lyLpWrap"><i id="lyLpBar" style="width:100%"></i></div>
-          <div class="ly-lptxt"><span>LP <b id="lyLpVal">100</b></span><span id="lyVeh">—</span></div>
-          <div class="ly-skill"><span id="lySkillNm">—</span><span id="lySkillCd" class="ready">READY</span></div>
-          ${mode === 1 ? `<div class="ly-lives" id="lyLives" aria-label="Respawns remaining"></div>` : ""}
+          <div class="ly-lpbar" id="lyLpWrap" role="meter" aria-label="Life Points" aria-valuemin="0" aria-valuemax="100" aria-valuenow="100"><i id="lyLpBar" style="width:100%"></i></div>
+          <div class="ly-lptxt"><span title="Life Points"><b id="lyLpVal">100</b> LP</span><span id="lyVeh">—</span></div>
+          <div id="lyRideHint" hidden></div>
+          <div class="ly-skill" role="group" aria-label="Special power"><span id="lySkillNm">—</span><span id="lySkillCd" class="ready">READY</span></div>
+          ${mode === 1 ? `<div class="ly-lives" id="lyLives" role="group" aria-label="Revirtualizations remaining"></div>` : ""}
         </div>
         ${mode === 1 ? `<div class="ly-status" id="lyStatus" hidden></div>` : ""}
       </div>
       <div class="ly-tc">
         <div class="ly-pill" id="lyTopPill">—</div>
         ${mode === 1 ? `<div class="ly-sub" id="lySub"></div>
-        <div class="ly-xanabar" id="lyXanaBar" hidden><span id="lyXanaTxt">Corrupted Aelita</span><div><i id="lyXanaFill"></i></div></div>` : ""}
+        <div class="ly-s5" id="lySector5" hidden></div>
+        <div class="ly-xanabar" id="lyXanaBar" hidden><span id="lyXanaTxt">Possessed Aelita</span><div><i id="lyXanaFill"></i></div></div>` : ""}
         <div class="ly-towerbar${mode === 1 ? " xana" : ""}" id="lyTwrBar"><i id="lyTwrFill" style="width:${mode === 1 ? 100 : 0}%"></i></div>
-        <div class="ly-codebar" id="lyCodeBar" hidden>CODE: LYOKO <span id="lyCodePct">0%</span><div><i id="lyCodeFill" style="width:0%"></i></div></div>
+        <div class="ly-codebar" id="lyCodeBar" hidden>Code Lyoko <span id="lyCodePct">0%</span><div><i id="lyCodeFill" style="width:0%"></i></div></div>
         <div class="ly-arrow" id="lyArrow" hidden><i></i><span id="lyArrowTxt"></span></div>
         <div class="ly-banner" id="lyBanner" hidden></div>
-        <div class="ly-alert" id="lyAlert" hidden></div>
+        <div class="ly-alert" id="lyAlert" role="status" aria-atomic="true" hidden></div>
       </div>
       <div class="ly-tr">
         <div class="ly-board" id="lyBoard"></div>
-        <canvas class="ly-radar" id="lyRadar" width="124" height="124"></canvas>
+        <canvas class="ly-radar" id="lyRadar" aria-label="Sector radar" width="124" height="124"></canvas>
       </div>
       <div class="ly-cross" id="lyCross" ${spec ? "hidden" : ""}></div>
       <div class="ly-keys">${spec
         ? "Drag: Orbit <kbd>1-4</kbd> Follow <kbd>0</kbd> Free Orbit · Scroll/Pinch: Zoom"
-        : "<kbd>WASD</kbd> Move <kbd>Space</kbd> Jump <kbd>Click</kbd> Fire <kbd>E</kbd>/<kbd>RMB</kbd> Ability <kbd>F</kbd> Interact <kbd>G</kbd> Dismount <kbd>R</kbd> Ride <kbd>B</kbd> Decline <kbd>Space</kbd>/<kbd>Shift</kbd> Fly up/down <kbd>V</kbd> Shoulder"}</div>
+        : "<kbd>WASD</kbd> Move <kbd>Space</kbd> Jump <kbd>Click</kbd> Fire <kbd>E</kbd>/<kbd>RMB</kbd> Power <kbd>F</kbd> Interact <kbd>G</kbd> Dismount <kbd>R</kbd> Ride-along <kbd>B</kbd> Decline Ride <kbd>Space</kbd>/<kbd>Shift</kbd> Fly up/down <kbd>V</kbd> Shoulder"}</div>
     </div>
     ${spec ? `<div class="ly-spec-bar" id="lySpecBar">
       <button type="button" data-cam="-1" aria-pressed="true">Orbit</button>
       ${players.map((a, s) => `<button type="button" data-cam="${s}" aria-pressed="false">${esc(names[a] || `P${s + 1}`)}</button>`).join("")}
       <span class="ly-spec-hint">Read-only 3D view</span>
     </div>` : `<div class="lyoko-touch" id="lyTouch">
-      <div class="lt-joy" id="ltJoy"><div class="lt-knob" id="ltKnob"></div></div>
-      <div class="lt-look" id="ltLook"></div>
+      <div class="lt-joy" id="ltJoy" role="group" aria-label="Move warrior"><div class="lt-knob" id="ltKnob"></div></div>
+      <div class="lt-look" id="ltLook" role="group" aria-label="Look around"></div>
       <div class="lt-btns">
-        <button type="button" class="lt-btn lt-code" id="ltCode" hidden>HOLD CODE: LYOKO</button>
+        <button type="button" class="lt-btn lt-code" id="ltCode" hidden>Hold to enter Code Lyoko</button>
         <button type="button" class="lt-btn" id="ltDismount" hidden>Dismount</button>
-        <button type="button" class="lt-btn" id="ltRide" hidden>Ride</button>
-        <button type="button" class="lt-btn" id="ltRideDecline" hidden>Decline ride</button>
-        <button type="button" class="lt-btn" id="ltCam">CAM</button>
+        <button type="button" class="lt-btn" id="ltRide" hidden>Ride-along</button>
+        <button type="button" class="lt-btn" id="ltRideDecline" hidden>Decline Ride</button>
+        <button type="button" class="lt-btn" id="ltCam" aria-label="Switch camera shoulder">CAM</button>
         <button type="button" class="lt-btn" id="ltDown" hidden>Down</button>
         <button type="button" class="lt-btn" id="ltJump">Jump</button>
-        <button type="button" class="lt-btn" id="ltSkill">SKILL</button>
+        <button type="button" class="lt-btn" id="ltSkill">POWER</button>
         <button type="button" class="lt-btn lt-fire" id="ltFire">FIRE</button>
       </div>
     </div>`}
     ${!spec && mode === 1 ? `<div class="ly-choice" id="lyChoice" hidden role="dialog" aria-modal="false" aria-labelledby="lyChoiceTitle"></div>
     <div class="ly-specctl" id="lySpecCtl" hidden></div>` : ""}
-    <div class="ly-modal" id="lyModal" hidden></div>
+    <div class="ly-modal" id="lyModal" role="dialog" aria-labelledby="lyResultTitle" hidden></div>
   </div>`;
   GC.wire(box);
 
@@ -959,6 +962,7 @@ LYOKO.show = function (room, box) {
     round: rnd,
     room,
     spec,
+    touchMedia: window.matchMedia?.("(hover: none) and (pointer: coarse)"),
     meSeat,
     isHost: !spec && room.h === GC.me(),
     mode,
@@ -974,6 +978,9 @@ LYOKO.show = function (room, box) {
       lpBar: box.querySelector("#lyLpBar"),
       lpVal: box.querySelector("#lyLpVal"),
       veh: box.querySelector("#lyVeh"),
+      rideHint: box.querySelector("#lyRideHint"),
+      power: box.querySelector("#ltSkill"),
+      fire: box.querySelector("#ltFire"),
       skillNm: box.querySelector("#lySkillNm"),
       skillCd: box.querySelector("#lySkillCd"),
       topPill: box.querySelector("#lyTopPill"),
@@ -998,6 +1005,7 @@ LYOKO.show = function (room, box) {
       lives: box.querySelector("#lyLives"),
       status: box.querySelector("#lyStatus"),
       sub: box.querySelector("#lySub"),
+      sector5: box.querySelector("#lySector5"),
       xanaBar: box.querySelector("#lyXanaBar"),
       xanaTxt: box.querySelector("#lyXanaTxt"),
       xanaFill: box.querySelector("#lyXanaFill"),
@@ -1169,7 +1177,7 @@ LYOKO.show = function (room, box) {
   }
   st.worldReady=false;
   st.dom.banner.hidden=false;
-  st.dom.banner.textContent="Virtualizing sector…";
+  st.dom.banner.textContent="Virtualization in progress…";
   openLyokoWorld(st,room).catch(error=>{
     if (LYOKO.state!==st) return;
     console.error("Lyoko sector load failed",error);
@@ -1554,7 +1562,7 @@ function attackLocked(w) { return !!(w && (w.virtT > 0 || w.protectT > 0 || w.go
 
 function triggerJump(st) {
   const me = st.warriors[st.meSeat];
-  if (!me || !me.alive || missionControlsWarrior(st,me) || me.frozenT>0 || lifeLocked(me)) return;
+  if (!me || !me.alive || missionControlsWarrior(st,me) || me.carthageTrip || me.frozenT>0 || lifeLocked(me)) return;
   if (me.passengerOf!=null) return;
   if (me.grounded || (me.charId === 1 && me.abilityT > 0)) {
     me.vy = me.charId === 1 && me.abilityT > 0 ? 7.8 : 9.4;
@@ -1565,7 +1573,7 @@ function triggerJump(st) {
 function firePrimary(st) {
   const me = st.warriors[st.meSeat];
   if (!st.worldReady || !me || !me.alive || missionControlsWarrior(st,me) || me.frozenT>0 || attackLocked(me) || (me.inTower && !canFireInside(st,me)) || me.fireCd > 0 || (me.charId===4 && me.abilityT>0)) return;
-  if (me.passengerOf!=null) return;
+  if (me.passengerOf!=null || me.carthageTrip) return;
   const cd = LY_CHARS[me.charId] || LY_CHARS[0];
   if (me.charId===2 && st.projectiles.filter(p=>p.ownerSeat===me.seat && p.kind===2 && !p.isMon).length>=2) return;
   me.fireCd = cd.rof;
@@ -1619,7 +1627,7 @@ function activateWarriorAbility(st,w,target=null,broadcast=true) {
 function triggerAbility(st) {
   const me=st.warriors[st.meSeat];
   if(!st.worldReady || !me?.alive || missionControlsWarrior(st,me) ||
-     me.frozenT>0 || me.inTower || attackLocked(me)) return;
+     me.carthageTrip || me.frozenT>0 || me.inTower || attackLocked(me)) return;
   if(me.charId===1 && me.abilityT>0) {me.abilityT=0;return;}
   if(me.abilityT>0 || me.cooldown>0) return;
   if(me.charId===3 || me.charId===4) dismountWarrior(st);
@@ -1898,6 +1906,8 @@ function damageMonster(st, m, baseDmg, isCrit, bySeat, stagger=false) {
       w.score += (LY_MON_DEFS[m.type]?.pts || 25) + (isCrit ? 15 : 0);
       w.kills += 1;
       st.teamScore += 25;
+      if(bySeat===st.meSeat && st.dom?.alert?.hidden)
+        flashAlert(st,(LY_MON_DEFS[m.type]?.name || "Monster")+" destroyed.","good");
     }
   }
   if (m.hp === 0) {
@@ -1930,6 +1940,8 @@ function stepFrame(st, now) {
 
   if (!st.worldReady) return;
   st.elapsed += dt;
+  if(st.sector5) st.sector5.realDt=Math.max(0,rawDt);
+  if(st.carthage) updateCarthage(st,st.elapsed);
   if (st.skyMat) st.skyMat.uniforms.uTime.value = st.elapsed;
   if (st.seaMat) st.seaMat.uniforms.uTime.value = st.elapsed;
 
@@ -1953,7 +1965,8 @@ function stepFrame(st, now) {
   drawRadar(st);
 
   if (st.renderer && st.scene && st.cam) {
-    st.renderer.render(st.scene, st.cam);
+    if(st.carthage) drawCarthage(st);
+    else st.renderer.render(st.scene, st.cam);
   } else {
     draw2DFallback(st);
   }
@@ -2007,6 +2020,7 @@ function stepLocalPlayer(st, dt) {
 
 
   if (!me.alive) { stepRespawn(st, me, dt); return; }
+  if (me.carthageTrip) return;
   if (me.virtT > 0) {
     // Assembling on Lyoko: hold the reserved spawn point until the avatar is ready.
     me.vx = me.vy = me.vz = 0; me.grounded = true;
@@ -2089,7 +2103,10 @@ function stepLocalPlayer(st, dt) {
       }
     }
   }
-  if (gY !== null && previousY>=gY-(me.grounded?.35:.08) && me.y <= gY + 0.08 && me.vy <= 0.5) {
+  // A full-speed frame on the steepest Carthage stairs can rise by over 35 cm.
+  const stride=st.carthage && me.grounded && !me.inTower ? Math.min(.94,.1+Math.hypot(me.x-start.x,me.z-start.z)) : 0;
+  if (gY !== null && previousY>=gY-Math.max(me.grounded?.35:.08,stride) &&
+      me.y <= gY + Math.max(.08,stride) && me.vy <= .5) {
     me.y = gY;
     me.vy = 0;
     me.grounded = true;
@@ -2153,6 +2170,7 @@ function devirtualizeWarrior(st, victim, killerSeat) {
   // The deletion effect starts from the warrior's current appearance and pose.
   startDevirtualization(st, victim, {});
   if (victim.vehicleT) victim.vehicleHp=0;
+  victim.carthageTrip=null;
   victim.inTower=false; victim.liftTo=null; victim.levitation=null;
   victim.vehicleT=victim.abilityT=victim.shieldT=0;
   victim.frozenT=victim.venomT=0;
@@ -2248,7 +2266,8 @@ function interpolateRemotes(st, dt) {
     w.kills = r.kills;
     w.deaths = r.deaths;
     turnWarrior(w,dt);
-    resolveActorMotion(st,w,transfer ? actorPosition(w) : start);
+    const riding=st.carthage && carthageReplica(st,w,start);
+    resolveActorMotion(st,w,(transfer || riding) ? actorPosition(w) : start);
   }
 }
 
@@ -2330,13 +2349,13 @@ function stepCoopMonsters(st, dt) {
   for (const m of st.monsters) {
     if (!m.alive) continue;
     const start=actorPosition(m);
-    stepMonsterEncounter(st,m,dt);
+    if(st.sector5?.defense) st.sector5.stepAttacker(m,dt);
+    else stepMonsterEncounter(st,m,dt);
     const transferred=Math.hypot(m.x-start.x,m.z-start.z)>8;
     resolveActorMotion(st,m,transferred ? actorPosition(m) : start);
   }
-  // Continuous, bounded pressure from the host's encounter director. Clearing every
-  // monster never ends a co-op mission.
-  stepDirector(st, dt);
+  // Tower missions use continuous pressure. Carthage owns its waves and ambushes.
+  if(!st.sector5) stepDirector(st, dt);
 }
 
 function stepModeRules(st, dt) {
@@ -2347,9 +2366,10 @@ function stepModeRules(st, dt) {
     if(!st.isHost || st.warriors.length<2) return;
     const survivors=pvpSurvivors(st);
     st.endDelay=survivors.length<=1?(st.endDelay||0)+dt:0;
-    if(st.endDelay>=.65) finishMatch(st,survivors[0]?.name || "Draw",survivors.length?"Last warrior standing":"Simultaneous elimination");
+    if(st.endDelay>=.65) finishMatch(st,survivors[0]?.name || "Draw",survivors.length?"Last remaining warrior":"Simultaneous devirtualization");
     return;
   }
+  if(st.sector5) {st.sector5.step(dt);return;}
   stepMission(st,dt);
   if(st.matchOver) return;
   if(st.interaction==="terminal" && st.interactionHeld && canUseTowerTerminal(st,me)) {
@@ -2368,9 +2388,9 @@ function pvpSurvivors(st) {
 
 function triggerCodeLyoko(st,who) {
   const w=typeof who==="object" ? who : who===4?st.allyAelita:st.warriors[who];
-  if(!st.isHost || st.matchOver || !canUseTowerTerminal(st,w) || towerInteraction(st,w)!=="terminal") return;
+  if(st.sector5 || !st.isHost || st.matchOver || !canUseTowerTerminal(st,w) || towerInteraction(st,w)!=="terminal") return;
   st.deactivated=true;lyPlaySfx("win");
-  finishMatch(st,"Lyoko Warriors","Aelita entered Code Lyoko in the corrupted tower");
+  finishMatch(st,"Lyoko Warriors","Code Lyoko accepted. Tower deactivated.");
 }
 
 function finishMatch(st, winner, reason) {
@@ -2380,6 +2400,7 @@ function finishMatch(st, winner, reason) {
     winner,
     reason,
     wave: st.wave,
+    ...(st.sector5?{sector5:st.sector5.snapshot()}:{}),
     res: [...st.warriors]
       .sort((a, b) => b.score - a.score)
       .map((w) => ({
@@ -2393,8 +2414,36 @@ function finishMatch(st, winner, reason) {
   }
 }
 
+// Expand short, wire-safe result reasons here, including results from older hosts.
+// A co-op loss can occur without a code being entered.
+function lyResultCopy(st,res) {
+  const {winner,reason=""}=res;
+  if(st.mode===0) {
+    if(/simultaneous/i.test(reason) || !winner || (winner==="Draw" && !reason))
+      return {title:"Draw",detail:"The last warriors were devirtualized together."};
+    const row=res.res?.find(r=>r.name===winner);
+    const character=LY_CHARS[row?.char_id]?.name || winner;
+    return {title:character+" wins!",detail:(row && winner!==character ? winner+" · " : "")+character+" is the last remaining warrior."};
+  }
+  const won=winner==="Lyoko Warriors";
+  if(st.sector5 || res.sector5) return {title:won?"VICTORY":"DEFEAT",verdict:(res.sector5??st.sector5).scenario==="CORE_DEFENSE"?"Final Round":"The Key",detail:reason};
+  const title=won?"MISSION COMPLETE":"MISSION FAILED";
+  const verdict=won?"Lyoko Warriors win!":"X.A.N.A. wins!";
+  let detail=reason;
+  if(won && /Aelita.*defeated/i.test(reason))
+    detail="Possessed Aelita has been defeated. X.A.N.A.'s objective has been prevented.";
+  else if(won && /Code Lyoko/i.test(reason))
+    detail="CODE LYOKO ACCEPTED · Tower deactivated.";
+  else if(!won && /Code XANA/i.test(reason))
+    detail="CODE XANA ACCEPTED · X.A.N.A. has activated the tower.";
+  else if(/^No loyal warriors/.test(reason))
+    detail="No loyal warriors remain to stop Possessed Aelita.";
+  return {title,verdict,detail};
+}
+
 LYOKO.showResults = function (res) {
   const st = LYOKO.state;
+  if(st?.sector5 && res?.sector5) st.sector5.restore(res.sector5);
   if (!st || !st.dom.modal) return;
   st.matchOver = true;
   closeChoicePanel(st);
@@ -2403,6 +2452,7 @@ LYOKO.showResults = function (res) {
   if (document.pointerLockElement === st.cv && document.exitPointerLock) {
     try { document.exitPointerLock(); } catch (e) {}
   }
+  const {title,verdict,detail}=lyResultCopy(st,res);
   const rows = (res.res || []).map((r) => `<tr>
     <td>${esc(r.name)} <small>(${esc(LY_CHARS[r.char_id]?.name || "Warrior")})</small></td>
     <td>${r.kills} / ${r.deaths}</td>
@@ -2415,9 +2465,10 @@ LYOKO.showResults = function (res) {
          <button type="button" class="gc-ghost" data-act="home">Game Center</button>`
       : `<button type="button" class="gc-ghost" data-act="home">Game Center</button>`;
   st.dom.modal.innerHTML = `<div class="box">
-    <h3>${esc(res.winner || "Mission Complete")}</h3>
-    <p class="sub">${esc(res.reason || "")}</p>
-    <table><thead><tr><th>Warrior</th><th>K / D</th><th>Score</th></tr></thead><tbody>${rows}</tbody></table>
+    <h3 id="lyResultTitle">${esc(title)}</h3>
+    ${verdict ? `<strong>${esc(verdict)}</strong>` : ""}
+    <p class="sub">${esc(detail)}</p>
+    <table><thead><tr><th>Warrior</th><th>Defeats / Times devirtualized</th><th>Score</th></tr></thead><tbody>${rows}</tbody></table>
     <div class="acts">${acts}</div>
   </div>`;
   st.dom.modal.hidden = false;
@@ -2492,7 +2543,7 @@ function stepVisuals(st, dt) {
       }
       continue;
     }
-    mod.root.position.set(w.x, w.y + avatarRenderOffset(st, w), w.z);
+    mod.root.position.set(w.x, w.y + avatarRenderOffset(st, w) + (w.carthageTrip?.hover||0), w.z);
     const spd=Math.hypot(w.vx,w.vz);
     mod.root.rotation.y=bodyHeading(w);
     const vk=OWN_VEHICLE[w.charId], mounted=vk!=null && w.vehicleT>0;
@@ -2769,9 +2820,10 @@ function updateCamera(st) {
     look.z=lerp(look.z,me.z-.31,k);
     look.y=lerp(look.y,me.y+1.36,k);
   }
+  if(st.carthage) carthageCamera(st,me,desired,look);
   let safe=clampCamRay(st,pivot,desired);
-  if (st.terrain && !me.inTower) {
-    const hit=sectorWallHit(st.terrain,pivot,safe);
+  if ((st.terrain || st.carthage) && !me.inTower) {
+    const hit=sectorWallHit(st.terrain || {walls:st.carthageSolid.coords,wallCells:st.carthageSolid.cells},pivot,safe);
     if(hit<1) {
       const f=Math.max(.05,hit-.045);
       safe={x:lerp(pivot.x,safe.x,f),y:lerp(pivot.y,safe.y,f),z:lerp(pivot.z,safe.z,f)};
@@ -2800,17 +2852,128 @@ function viewableEntities(st) {
 }
 
 // ------------------------------------------------------------------ HUD, Radar & 2D Fallback
+function lyWarriorName(w) {
+  return LY_CHARS[w?.charId]?.name || "Warrior";
+}
+
+// Round up the last tenth so a live timer never displays 0.0 s.
+function lySeconds(t) {
+  return (Math.ceil(Math.max(0,t)*10)/10).toFixed(1)+" s";
+}
+
+function lyPowerState(w,remote) {
+  if(!w.alive || w.gone) return "—";
+  if(w.abilityT>0) return remote ? "ACTIVE" : "ACTIVE · "+lySeconds(w.abilityT);
+  // Remote avatars replicate a power flag, not an authoritative recharge timer.
+  if(remote) return "—";
+  if(w.cooldown>0) {
+    const progress=1-w.cooldown/LY_ABILITY_TIMING[w.charId].recharge;
+    return "RECHARGING · "+lySeconds(w.cooldown)+" · "+Math.floor(clamp(progress,0,1)*100)+"%";
+  }
+  return "READY";
+}
+
+// Only observe the existing state. The same events can arrive via host simulation,
+// local input or replicated snapshots. No notice is sent across the radio.
+function updateLyokoNotices(st,me,focus) {
+  const m=st.mission, P=LY_PHASE, prev=st.noticeState;
+  const rs=me && rosterSeat(st,me.seat);
+  const ride=st.ride, target=LY_CHARS[m?.target]?.name;
+  const next={
+    phase:m?.phase,target:m?.target,ride:ride?.stage,driver:ride?.driver,
+    id:focus?.charId,lp:focus?.hp,hull:focus?.vehicleT?focus.vehicleHp:null,
+    virtualizing:me?.virtT>0,
+    returning:rs?.status===LY_STATUS.respawning || (me?.virtT>0 && !!prev?.returning),
+    status:rs?.status,left:rs?.left,alive:0,possessed:0
+  };
+  // PvP permits duplicate characters. Only co-op has a unique identity per warrior.
+  for(const w of missionEntities(st)) {
+    if(w.gone) continue;
+    const bit=1<<(m?w.charId:w.seat);
+    if(w.alive) next.alive|=bit;
+    if(w.corrupt) next.possessed|=bit;
+  }
+  st.noticeState=next;
+  if(st.matchOver) return;
+  if(!prev) {
+    if(!st.sector5 && m?.phase===P.waiting && !st.spec && !st.room?.last_lyoko?.length)
+      flashAlert(st,"A tower has been activated by X.A.N.A.","warn");
+    return;
+  }
+  if(prev.virtualizing && !next.virtualizing && me?.alive) {
+    flashAlert(st,prev.returning?"Revirtualization complete.":"Virtualization complete.","good");
+  }
+  if(focus?.alive && focus.charId===prev.id && !focus.corrupt && !focus.virtT) {
+    if(focus.hp>prev.lp && prev.lp>0) flashAlert(st,"Life Points restored.","good");
+    if(next.hull>0 && next.hull<=VEHICLE_MAX_HP/4 && prev.hull>VEHICLE_MAX_HP/4)
+      flashAlert(st,"Vehicle LP critical!","warn");
+    if(focus.hp>0 && ((focus.hp<=25 && prev.lp>25) || (focus.hp<=10 && prev.lp>10)))
+      flashAlert(st,`Critical Life Points! ${lyWarriorName(focus)} has ${Math.round(focus.hp)} LP remaining!`,"warn");
+  }
+  if(next.ride!==prev.ride || next.driver!==prev.driver) {
+    const driver=LY_CHARS[next.driver]?.name;
+    if(next.ride==="boarding") flashAlert(st,me?.charId===next.driver?"Aelita accepted your ride.":"Aelita is boarding.");
+    else if(next.ride==="mounted") flashAlert(st,`Aelita is riding with ${driver}.`,"good");
+    else if(prev.ride==="mounted") flashAlert(st,"Aelita has dismounted.");
+  }
+  const lost=prev.alive & ~next.alive;
+  for(const w of st.warriors) {
+    if(!(lost & (1<<(m?w.charId:w.seat)))) continue;
+    const permanent=rosterSeat(st,w.seat)?.status===LY_STATUS.eliminated;
+    flashAlert(st,`${lyWarriorName(w)} has been ${permanent?"permanently ":""}devirtualized.`,"warn");
+  }
+  if(!m) return;
+  if(next.status===LY_STATUS.eliminated && prev.status!==next.status)
+    flashAlert(st,"No revirtualizations remaining. Spectator Mode activated.","warn");
+  if(next.left===0 && next.status===LY_STATUS.active && (prev.left!==0 || prev.status!==next.status)) {
+    lyPlaySfx("warning");
+    flashAlert(st,"Final virtualization — no revirtualizations remaining.","warn");
+  }
+  const taken=next.possessed & ~prev.possessed;
+  const freed=prev.possessed & ~next.possessed;
+  for(const ch of LY_CHARS) {
+    if(freed & (1<<ch.id)) {
+      const recovered=entityByChar(st,ch.id);
+      flashAlert(st,recovered ? `${ch.name} has been freed from X.A.N.A.'s control.` :
+        `${ch.name} has been permanently devirtualized.`,recovered?"good":"warn");
+    }
+    if(taken & (1<<ch.id)) {
+      lyPlaySfx("corrupt");
+      flashAlert(st,ch.id===1 ? "Aelita is under X.A.N.A.'s control!" : ch.name+" has been possessed by X.A.N.A.!","xana");
+    }
+  }
+  if(st.sector5 || taken || (prev.phase===next.phase && prev.target===next.target)) return;
+  if(m.phase===P.clear) flashAlert(st,"The activated tower is now accessible.","good");
+  if(m.phase===P.stalking && target) {
+    if(prev.phase===P.waiting) flashAlert(st,"WARNING: Scyphozoa detected! The activated tower is now accessible.","warn");
+    else if(prev.phase===P.returning || prev.target!==m.target) flashAlert(st,`The Scyphozoa is approaching ${target}!`,"warn");
+  }
+  if(m.phase===P.grabbing && target) {
+    lyPlaySfx("capture");
+    flashAlert(st,`${target} has been captured!`,"xana");
+  }
+  if(m.phase===P.returning && prev.phase===P.grabbing && target && missionCaptive(st)?.alive) {
+    lyPlaySfx("rescue");
+    flashAlert(st,`Possession interrupted! ${target} has been freed!`,"good");
+  }
+}
+
 function updateHud(st) {
   const me = !st.spec ? st.warriors[st.meSeat] : null;
   const followed = st.viewSpectate ? cameraWarrior(st) : null;
   const focusW = st.spec
     ? (st.warriors[Math.max(0, st.specFollow)] || st.warriors[0])
     : followed || me;
+  updateLyokoNotices(st,me,focusW);
   if (focusW) {
     const cd = LY_CHARS[focusW.charId] || LY_CHARS[0];
     const corrupt = isPossessed(st, focusW);
-    st.dom.wName.textContent = (st.spec || followed ? `${focusW.name} (${cd.name})` : cd.name) + (corrupt ? " · XANA" : "");
-    st.dom.lpBar.style.width = `${clamp(focusW.hp/(corrupt && focusW.charId===1?300:100)*100,0,100)}%`;
+    const name=corrupt?"Possessed "+cd.name:focusW.ai?"AI Aelita":cd.name;
+    st.dom.wName.textContent=(st.spec || followed) && !focusW.orphan && !focusW.ai ? `${focusW.name} · ${name}` : name;
+    const maxLP=corrupt && focusW.charId===1?300:100;
+    st.dom.lpBar.style.width=clamp(focusW.hp/maxLP*100,0,100)+"%";
+    st.dom.lpWrap.setAttribute("aria-valuemax",maxLP);
+    st.dom.lpWrap.setAttribute("aria-valuenow",Math.round(focusW.hp));
     st.dom.lpVal.textContent = Math.round(focusW.hp);
     st.dom.lpWrap.classList.toggle("low", focusW.hp <= 25);
     st.dom.lpWrap.classList.toggle("xana", corrupt);
@@ -2818,24 +2981,19 @@ function updateHud(st) {
     if (st.dom.flyDown) st.dom.flyDown.hidden=!canFly;
     if (st.dom.jump) st.dom.jump.textContent=canFly ? "Up" : "Jump";
     if (st.dom.dismount) st.dom.dismount.hidden=!focusW.vehicleT;
-    const vehLabel=(LY_PICKUPS[focusW.vehicleKind] || "").toUpperCase();
-    st.dom.veh.textContent=st.mission?.phase===LY_PHASE.grabbing && st.mission.target===focusW.charId ? "CAPTURED" : focusW.vehicleT
-      ? `${vehLabel} · ${focusW.vehicleHp}/${VEHICLE_MAX_HP} HP`
-      : (!focusW.alive ? "DEVIRTUALIZED" : focusW.virtT>0 ? "VIRTUALIZING" : focusW.protectT>0 ? "PROTECTED" : focusW.grounded ? "GROUNDED" : "AIRBORNE");
-    if (focusW.frozenT>0) st.dom.veh.textContent="FROZEN";
-    else if(focusW.venomT>0) st.dom.veh.textContent="VENOM";
-    st.dom.skillNm.textContent = cd.skill;
-    if (focusW.abilityT > 0) {
-      st.dom.skillCd.textContent = st.spec || focusW.corrupt ? "ACTIVE" : `ACTIVE · ${focusW.abilityT.toFixed(1)}s`;
-      st.dom.skillCd.className = "ready";
-    } else if (focusW.cooldown > 0) {
-      const elapsed=1-focusW.cooldown/LY_ABILITY_TIMING[focusW.charId].recharge;
-      st.dom.skillCd.textContent = `RECHARGE · ${focusW.cooldown.toFixed(1)}s · ${Math.round(clamp(elapsed,0,1)*100)}%`;
-      st.dom.skillCd.className = "cd";
-    } else {
-      st.dom.skillCd.textContent = "READY";
-      st.dom.skillCd.className = "ready";
-    }
+    const vehLabel=LY_PICKUPS[focusW.vehicleKind] || "Vehicle";
+    st.dom.veh.textContent=st.mission?.phase===LY_PHASE.grabbing && st.mission.target===focusW.charId ? "Captured"
+      : focusW.vehicleT ? `${vehLabel} · ${Math.round(focusW.vehicleHp)}/${VEHICLE_MAX_HP} LP`
+      : focusW.passengerOf!=null ? (st.ride?.stage==="boarding"?"Boarding":"Ride-along · "+LY_CHARS[focusW.passengerOf].name)
+      : !focusW.alive ? "Devirtualized" : focusW.virtT>0 ? "Virtualizing" : focusW.protectT>0 ? "Protected" : focusW.grounded ? "Grounded" : "Airborne";
+    if(focusW.frozenT>0) st.dom.veh.textContent="Frozen";
+    else if(focusW.venomT>0) st.dom.veh.textContent="Venom";
+    st.dom.skillNm.textContent=cd.skill;
+    const localPower=(focusW===me && !corrupt) || (st.isHost && (focusW.ai || corrupt));
+    st.dom.skillCd.textContent=lyPowerState(focusW,!localPower);
+    st.dom.skillCd.className=focusW.cooldown>0 && !(focusW.abilityT>0)?"cd":"ready";
+    if(st.dom.power) st.dom.power.setAttribute("aria-label",cd.skill+" · "+st.dom.skillCd.textContent);
+    if(st.dom.fire) st.dom.fire.setAttribute("aria-label","Fire · "+cd.weapon);
   }
 
   if(st.dom.ride && typeof rideOptions==="function") {
@@ -2843,35 +3001,48 @@ function updateHud(st) {
     st.dom.ride.hidden=!opt;
     if(opt) st.dom.ride.textContent=opt.label;
     st.dom.rideDecline.hidden=opt?.action!==LY_RIDE.accept;
-    if(focusW?.passengerOf!=null) st.dom.veh.textContent=(st.ride?.stage==="boarding"?"BOARDING":"PASSENGER")+(opt?" · R: "+opt.label:"");
-    else if(opt) st.dom.veh.textContent += " · R: "+opt.label+(opt.action===LY_RIDE.accept?" · B: Decline":"");
-    else if(st.ride?.stage==="offer" && st.ride.driver===focusW?.charId) st.dom.veh.textContent+=" · RIDE OFFERED";
+    const hint=st.dom.rideHint;
+    if(hint) {
+      const driverName=LY_CHARS[st.ride?.driver]?.name;
+      const offered=st.ride?.stage==="offer" && st.ride.driver===me?.charId;
+      const boarding=st.ride?.stage==="boarding" && (me?.charId===1 || me?.charId===st.ride.driver);
+      const accepting=opt?.action===LY_RIDE.accept;
+      const label=boarding?"Aelita is boarding.":offered?"Ride offered":accepting?`${driverName} · R Accept Ride · B Decline Ride`:opt?"R · "+opt.label:"";
+      hint.textContent=label;
+      hint.hidden=!label;
+    }
   }
   st.dom.twrBar.hidden=true;
   st.dom.codeBar.hidden=!(canUseTowerTerminal(st,focusW) && st.interaction==="terminal");
-  const pct=Math.round((st.towerHold||0)/LY_CODE_TIME*100);
+  const pct=Math.round(clamp((st.towerHold||0)/LY_CODE_TIME,0,1)*100);
   st.dom.codePct.textContent=pct+"%";st.dom.codeFill.style.width=pct+"%";
   let banner="";
   if(st.mode===1) {banner=updateCoopHud(st,me,focusW);showWarriorAIDebug(st);}
   else {
     st.dom.topPill.textContent=pvpSurvivors(st).length+" remaining · Last warrior standing";
-    if(focusW && !focusW.alive) banner="Eliminated";
+    if(focusW && !focusW.alive) banner=lyWarriorName(focusW)+" has been devirtualized.";
   }
-  st.dom.banner.textContent=banner;st.dom.banner.hidden=!banner;
-  if (!st.spec && !st.viewSpectate && focusW?.alive && !missionControlsWarrior(st,focusW) && !(focusW.virtT>0) && (st.actionHint || focusW.inTower)) {
-    st.dom.banner.hidden=false;
-    st.dom.banner.textContent=st.actionHint ? "[F] "+st.actionHint : focusW.liftTo!=null?"Tower lift":focusW.y>LY_INTERIOR_Y+15?"Approach the terminal or take the lift down":"Walk to the central lift";
+  if (!banner && !st.spec && !st.viewSpectate && focusW?.alive && !missionControlsWarrior(st,focusW) && !(focusW.virtT>0) && (st.actionHint || focusW.inTower)) {
+    const hint=st.actionHint;
+    const actionable=st.interaction!=="terminal" || canUseTowerTerminal(st,focusW);
+    if(!hint) {
+      banner=focusW.liftTo!=null ? "Tower lift" : focusW.y>LY_INTERIOR_Y+15
+        ? "Approach the tower interface or take the lift down" : "Walk to the central lift";
+    } else if(!actionable) banner=hint;
+    else if(!st.touchMedia?.matches) banner="[F] "+hint; // Touch already labels the action button.
   }
+  st.dom.banner.textContent=banner;
+  st.dom.banner.hidden=!banner;
   const sorted = [...st.warriors].sort((a, b) => b.score - a.score);
   const roster = st.mission?.roster;
   const html = sorted.map((w) => {
     const col = LY_CHARS[w.charId]?.hex || "#00e5ff";
     const cls = ["row", (!st.spec && w.seat === st.meSeat) ? "me" : "", (st.spec && w.seat === st.specFollow) ? "followed" : ""].filter(Boolean).join(" ");
     const rs = roster?.seats[w.seat];
-    const tag = !rs ? "" : rs.status === LY_STATUS.eliminated ? `<span class="tg out" title="Permanently devirtualized">OUT</span>`
-      : rs.status === LY_STATUS.spectating ? `<span class="tg" title="Spectating">SPEC</span>`
-      : rs.status === LY_STATUS.choosing ? `<span class="tg xana" title="Corrupted">XANA</span>`
-      : `<span class="tg lives" title="Respawns remaining">${"◆".repeat(rs.left)}${"◇".repeat(LY_COOP.respawns - rs.left)}</span>`;
+    const tag=!rs?"":rs.status===LY_STATUS.eliminated?'<span class="tg out" title="Permanently Devirtualized">OUT</span>'
+      : w.corrupt?'<span class="tg xana" title="Possessed">Possessed</span>'
+      : rs.status===LY_STATUS.spectating?'<span class="tg" title="Spectator Mode">SPEC</span>'
+      : `<span class="tg lives" title="Revirtualizations remaining: ${rs.left}">${"◆".repeat(rs.left)}${"◇".repeat(LY_COOP.respawns-rs.left)}</span>`;
     return `<div class="${cls}" data-seat="${w.seat}">
       <span class="sw" style="background:${col}"></span>
       <span class="nm">${esc(w.name)}</span>${tag}
@@ -2882,7 +3053,7 @@ function updateHud(st) {
 }
 
 function lyStatusText(rs) {
-  return ["Active", "Respawning", "Corrupted", "Spectating", "Permanently devirtualized"][rs?.status] || "";
+  return ["Active", "Revirtualizing", "Possessed", "Spectator Mode", "Permanently Devirtualized"][rs?.status] || "";
 }
 
 // Co-op objective, condition and status read-outs. Returns the centre banner text.
@@ -2892,82 +3063,94 @@ function updateCoopHud(st, me, focusW) {
   const aelita = missionEntities(st).find((e) => e.charId === 1 && !e.gone);
   const myRs = !st.spec ? rosterSeat(st, st.meSeat) : null;
   const age = missionAge(st);
-  // Objective and destination.
-  let pill = "Protect Aelita · reach the red tower";
-  if (m.phase === P.waiting) pill = "Escort Aelita to the red tower";
-  if (aelita?.corrupt) pill = "Stop corrupted Aelita before Code XANA";
-  else if (m.phase === P.grabbing || m.phase === P.reaching) pill = "Scyphozoa attack · free " + (captive?.name || "the captive");
-  else if (m.converted.length) pill = "Protect Aelita · XANA holds " + m.converted.length + " warrior" + (m.converted.length > 1 ? "s" : "");
-  st.dom.topPill.textContent = pill;
-  if (st.dom.sub) {
-    const parts = [];
-    if (aelita) parts.push(aelita.corrupt ? "Aelita: corrupted" : !aelita.alive ? "Aelita: revirtualizing" : aelita.inTower ? "Aelita: in tower" : `Aelita: ${Math.round(aelita.hp)} LP`);
-    if(aelita?.brain && !aelita.corrupt && aelita.alive && !aelita.inTower) {
-      const aiHint={regroup:"regrouping",follow:"following the team",assist:"covering the team",
-        retreat:"seeking cover",health:"seeking health",objective:"approaching the tower"};
-      if(aiHint[aelita.brain.action]) parts.push("AI "+aiHint[aelita.brain.action]);
-    }
-    const scy = {[P.waiting]: "Scyphozoa: not detected", [P.clear]: "Red tower unlocked", [P.stalking]: "Scyphozoa: hunting", [P.reaching]: "Scyphozoa: reaching",
-      [P.grabbing]: "Scyphozoa: transferring code", [P.returning]: "Scyphozoa: withdrawing", [P.possessed]: "Scyphozoa: gone"}[m.phase];
-    parts.push(scy);
-    const free = availableChars(st).length;
-    parts.push(`${free} warrior${free === 1 ? "" : "s"} available`);
-    st.dom.sub.textContent = parts.join(" · ");
-  }
-  // Corrupted Aelita's LP and Code XANA progress.
-  if (st.dom.xanaBar) {
-    const show = !!aelita?.corrupt;
-    st.dom.xanaBar.hidden = !show;
-    if (show) {
-      const code = st.isHost ? (aelita.inTower && aelita.towerIndex === 1 ? aelita.codeTime || 0 : 0) : m.code || 0;
-      st.dom.xanaTxt.textContent = code > 0 ? `CODE XANA ${Math.round(code / LY_CODE_TIME * 100)}%` : `Corrupted Aelita ${Math.round(aelita.hp)} LP`;
-      st.dom.xanaFill.style.width = `${code > 0 ? clamp(code / LY_CODE_TIME * 100, 0, 100) : clamp(aelita.hp / 3, 0, 100)}%`;
-      st.dom.xanaBar.classList.toggle("code", code > 0);
-      if (code > 0) lyPlaySfx("xana");
-    }
-  }
-  // Respawn pips and status.
+  if(st.sector5) st.sector5.hud(focusW,aelita);
+  else updateTowerObjective(st,me,m,P,captive,aelita);
   if (st.dom.lives && myRs) {
-    const pips = `${"<i class='on'></i>".repeat(myRs.left)}${"<i></i>".repeat(LY_COOP.respawns - myRs.left)}`;
-    const html = `<span>Respawns</span>${pips}${myRs.left === 0 && myRs.status === LY_STATUS.active ? "<b>FINAL LIFE</b>" : ""}`;
-    if (html !== st.livesHtml) { st.dom.lives.innerHTML = html; st.livesHtml = html; }
-    if (myRs.left === 0 && myRs.status === LY_STATUS.active && !st.finalWarned) { st.finalWarned = true; lyPlaySfx("warning"); flashAlert(st, "Final life — no respawns remain", "warn"); }
+    const pips = "<i class='on'></i>".repeat(myRs.left)+"<i></i>".repeat(LY_COOP.respawns-myRs.left);
+    const html = `<span>Revirtualizations · ${myRs.left}</span>${pips}`;
+    if (html !== st.livesHtml) {
+      st.dom.lives.innerHTML=html;st.livesHtml=html;
+      st.dom.lives.setAttribute("aria-label","Revirtualizations remaining: "+myRs.left);
+    }
   }
   if (st.dom.status) {
-    const text = !myRs ? "" : myRs.status === LY_STATUS.active ? "" : lyStatusText(myRs);
+    const text = !myRs || myRs.status===LY_STATUS.active || st.viewSpectate ? "" : lyStatusText(myRs);
     st.dom.status.hidden = !text;
     st.dom.status.textContent = text;
     st.dom.status.className = "ly-status s" + (myRs?.status ?? 0);
   }
-  // Lifecycle alerts (edge-triggered).
-  const sig = `${m.phase}|${m.target}|${m.converted.join(",")}|${aelita?.corrupt ? 1 : 0}`;
-  if (sig !== st.alertSig) {
-    const prev = st.alertSig ? st.alertSig.split("|") : null;
-    st.alertSig = sig;
-    if (prev && m.phase === P.grabbing && +prev[0] !== P.grabbing) {
-      lyPlaySfx("capture");
-      if(!st.spec && !st.viewSpectate && me!==captive) flashAlert(st, "Shoot the Scyphozoa's body to free the captive", "xana");
-    }
-    if (prev && (m.converted.length > (prev[2] ? prev[2].split(",").length : 0) || (aelita?.corrupt && prev[3] === "0"))) {
-      lyPlaySfx("corrupt"); flashAlert(st, aelita?.corrupt && prev[3] === "0" ? "Aelita is corrupted — stop her before Code XANA" : "XANA corrupted a warrior", "xana");
-    }
-    if (prev && m.phase === P.returning && +prev[0] === P.grabbing && !captive?.corrupt) { lyPlaySfx("rescue"); flashAlert(st, "Rescued — the Scyphozoa lets go", "good"); }
-  }
-  // The local player's corruption choice and spectator controls.
   syncChoicePanel(st, myRs);
   if(st.dom.cross) st.dom.cross.hidden=!!(st.spec || st.viewSpectate || missionControlsWarrior(st,me));
   // Destination arrow toward the tower that matters to this player.
   updateDestinationArrow(st, focusW, aelita);
   let banner = "";
-  if (m.phase === P.grabbing && captive) banner = `Corruption in ${Math.max(0, LY_GRAB_TIME - age).toFixed(1)} s`;
-  else if (focusW && isPossessed(st, focusW) && focusW === me) banner = "XANA controls your warrior";
-  else if (focusW && isContained(st, focusW)) banner = "Surrounded — break through the monster cordon";
-  else if (me && !me.alive && !st.viewSpectate) {
-    if (myRs?.status === LY_STATUS.eliminated) banner = "Permanently devirtualized";
-    else if (me.respawnT > 0) banner = (me.recovering || me.recoverAt ? "Revirtualizing " : "Revirtualizing in ") + Math.ceil(me.respawnT) + "s";
-    else banner = "Awaiting the host's revirtualization";
-  } else if (me?.virtT > 0) banner = "VIRTUALIZING";
+  if(st.sector5 && m.phase===P.grabbing) banner=me===captive?"Grappled · Download paused":"Interrupt the grapple!";
+  else if(m.phase===P.grabbing && captive) {
+    const left=LY_GRAB_TIME-age;
+    // A remote station may still be waiting for the next phase snapshot.
+    banner=left>0 ? "Possession in "+lySeconds(left) : "Possession in progress…";
+  }
+  else if(me && !me.alive && myRs?.status===LY_STATUS.eliminated) banner=lyWarriorName(me)+" has been permanently devirtualized.";
+  else if(me && !me.alive && !st.viewSpectate) {
+    const seconds=Math.ceil(me.respawnT);
+    banner=seconds>0 ? `Revirtualization in ${seconds} second${seconds===1?"":"s"}…` : "Awaiting revirtualization";
+  } else if(me?.virtT>0) banner=st.noticeState?.returning ? "Revirtualizing…" : "Virtualization in progress…";
+  else if(!st.viewSpectate && focusW && isPossessed(st,focusW) && focusW===me) banner="X.A.N.A. controls your warrior.";
+  else if(focusW && isContained(st,focusW)) banner="Surrounded — break through the monster cordon";
   return banner;
+}
+
+function updateTowerObjective(st,me,m,P,captive,aelita) {
+  const target=LY_CHARS[m.target]?.name;
+  const isCaptive=!!captive && me===captive;
+  let pill="Escort Aelita to the activated tower.";
+  if(aelita?.corrupt) pill="Stop Aelita before she enters Code XANA!";
+  else if(m.phase===P.grabbing && target)
+    pill=isCaptive ? "X.A.N.A. possession in progress…" : `Shoot the Scyphozoa to free ${target}!`;
+  else if(m.phase===P.reaching && target) pill=`The Scyphozoa is reaching for ${target}!`;
+  else if(aelita?.inTower && !aelita.towerIndex) pill=me===aelita?"Enter Code Lyoko at the tower interface.":"Escort Aelita to the tower interface.";
+  else if(me===aelita) pill="Locate the activated tower.";
+  st.dom.topPill.textContent=pill;
+  if(st.dom.sub) {
+    const parts=[];
+    if(aelita && !aelita.corrupt) {
+      const state=!aelita.alive?"devirtualized":aelita.inTower?"inside tower":Math.round(aelita.hp)+" LP";
+      parts.push((aelita.ai?"AI Aelita":"Aelita")+" · "+state);
+      if(aelita.brain && aelita.alive && !aelita.inTower && aelita.passengerOf==null && m.phase!==P.grabbing) {
+        const hints={regroup:"Regrouping",follow:"Following team",assist:"Covering team",retreat:"Seeking cover",
+          health:"Seeking LP recovery",objective:"Approaching tower"};
+        if(hints[aelita.brain.action]) parts.push(hints[aelita.brain.action]);
+      }
+    }
+    if(m.phase===P.waiting) parts.push("The activated tower is currently inaccessible.");
+    if(m.phase===P.clear && !aelita?.inTower) parts.push("Activated tower accessible");
+    if(m.phase===P.stalking && target) parts.push(`The Scyphozoa is approaching ${target}!`);
+    if(m.phase===P.grabbing && target && !isCaptive) parts.push("Possession in progress…");
+    if(m.phase===P.returning) parts.push("The Scyphozoa is retreating!");
+    if(aelita?.corrupt) {
+      if(aelita.inTower) parts.push("Possessed Aelita is inside the tower.");
+      else if(st.monsters.some(mon=>mon.alive && mon.tactic?.role==="screen" && mon.tactic.anchor===aelita))
+        parts.push("X.A.N.A.'s monsters are protecting Possessed Aelita.");
+      else parts.push("Possessed Aelita is heading to the inactive tower!");
+    }
+    const guard=missionEntities(st).find(w=>w.corrupt && w.alive && w.brain?.action==="guard-capture");
+    if(guard) parts.push(`Possessed ${lyWarriorName(guard)} is defending the Scyphozoa.`);
+    else if(m.converted.length) parts.push("Possessed "+m.converted.map(id=>LY_CHARS[id]?.name).join(", "));
+    st.dom.sub.textContent=parts.join(" · ");
+    st.dom.sub.hidden=false;
+  }
+  // Possessed Aelita's LP and Code XANA progress.
+  if (st.dom.xanaBar) {
+    const show = !!aelita?.corrupt;
+    st.dom.xanaBar.hidden = !show;
+    if (show) {
+      const code = st.isHost ? (aelita.inTower && aelita.towerIndex === 1 ? aelita.codeTime || 0 : 0) : m.code || 0;
+      st.dom.xanaTxt.textContent = code > 0 ? `CODE XANA ${Math.round(clamp(code / LY_CODE_TIME,0,1) * 100)}%` : `Possessed Aelita · ${Math.round(aelita.hp)} LP`;
+      st.dom.xanaFill.style.width = `${code > 0 ? clamp(code / LY_CODE_TIME * 100, 0, 100) : clamp(aelita.hp / 3, 0, 100)}%`;
+      st.dom.xanaBar.classList.toggle("code", code > 0);
+      if (code > 0) lyPlaySfx("xana");
+    }
+  }
 }
 
 function flashAlert(st, text, tone = "") {
@@ -2982,7 +3165,7 @@ function flashAlert(st, text, tone = "") {
 function updateDestinationArrow(st, focusW, aelita) {
   const el = st.dom.arrow;
   if (!el || !st.cam || !focusW || focusW.inTower || !st.towers?.length || st.mission?.phase===LY_PHASE.grabbing) { if (el) el.hidden = true; return; }
-  const site = aelita?.corrupt ? st.towers[1] : st.towers[0];
+  const site = st.sector5 ? st.sector5.destination(focusW) : aelita?.corrupt ? st.towers[1] : st.towers[0];
   if (!site) { el.hidden = true; return; }
   const dx = site.x - focusW.x, dz = site.z - focusW.z, dist = Math.hypot(dx, dz);
   if (dist < 12) { el.hidden = true; return; }
@@ -2991,10 +3174,10 @@ function updateDestinationArrow(st, focusW, aelita) {
   el.hidden = false;
   el.style.setProperty("--a", `${-ang}rad`);
   el.classList.toggle("clean", !!aelita?.corrupt);
-  st.dom.arrowTxt.textContent = `${aelita?.corrupt ? "Clean tower" : "Red tower"} ${Math.round(dist)} m`;
+  st.dom.arrowTxt.textContent = `${site.label || (aelita?.corrupt ? "Inactive Tower" : "X.A.N.A.-activated Tower")} ${Math.round(dist)} m`;
 }
 
-// ------------------------------------------------------------------ corruption choice and spectating
+// ------------------------------------------------------------------ possession choice and spectating
 function syncChoicePanel(st, rs) {
   if (st.matchOver || st.spec || !st.dom.choice) return;
   const corrupt = rs?.status === LY_STATUS.choosing;
@@ -3031,46 +3214,45 @@ function closeChoicePanel(st) {
 }
 
 function charAvailability(st, c) {
-  const r = st.mission?.roster;
-  const e = entityByChar(st, c);
-  if (!r) return { ok: false, why: "" };
-  if (!((r.used >> c) & 1)) return { ok: true, why: "Available" };
-  if (st.allyAelita && c === 1) return { ok: false, why: e?.corrupt ? "Corrupted · AI Aelita" : "AI Aelita is on the mission" };
-  if (e?.corrupt) return { ok: false, why: "Corrupted by XANA" };
-  const seat = r.seats.findIndex((s) => s.char === c);
-  if (seat >= 0) {
-    const s = r.seats[seat];
-    if (s.status === LY_STATUS.eliminated) return { ok: false, why: "Permanently devirtualized" };
-    return { ok: false, why: `${seat === st.meSeat ? "Your warrior" : `In use by ${st.warriors[seat]?.name || "P" + (seat + 1)}`}${s.status === LY_STATUS.respawning ? " · respawning" : ""}` };
+  const r=st.mission?.roster;
+  const e=entityByChar(st,c);
+  if(!r) return {ok:false,state:"used",why:"Unavailable"};
+  if(!((r.used>>c)&1)) return {ok:true,state:"free",why:"Available"};
+  if(e?.corrupt) return {ok:false,state:"xana",why:"Possessed"};
+  const seat=r.seats.findIndex(s=>s.char===c);
+  const status=r.seats[seat]?.status;
+  if(status===LY_STATUS.eliminated) return {ok:false,state:"out",why:"Permanently Devirtualized"};
+  if(status===LY_STATUS.respawning) return {ok:false,state:"used",why:"Revirtualizing"};
+  if(seat>=0 || e?.alive) {
+    const owner=e?.ai?"AI":st.warriors[seat]?.name;
+    return {ok:false,state:"used",why:owner?"Active · "+owner:"Active"};
   }
-  return { ok: false, why: e ? "In the mission" : "Already selected this match" };
+  return {ok:false,state:"used",why:"Previously Virtualized"};
 }
 
 function renderChoicePanel(st, rs) {
-  const me = st.warriors[st.meSeat];
   const free = availableChars(st);
   if (st.choicePick != null && !free.includes(st.choicePick)) st.choicePick = null;
   if (st.choicePick == null && free.length) st.choicePick = free[0];
   const pending = st.swapRequest && st.elapsed - st.swapRequest.at < 3;
   const corrupted = rs.status === LY_STATUS.choosing;
-  const choiceHint = me?.charId===1
-    ? "Defeat corrupted Aelita before she enters Code XANA to win. Choose another warrior or spectate."
-    : "Your warrior keeps fighting for XANA. Virtualize an unused warrior nearby, or spectate and recover it if your team defeats it.";
+  const choiceHint = "Your warrior is under X.A.N.A.'s control. Virtualize another available warrior or remain as a spectator.";
   const cards = LY_CHARS.map((ch) => {
     const a = charAvailability(st, ch.id);
-    const state = a.ok ? "free" : /Corrupted/.test(a.why) ? "xana" : /Permanently/.test(a.why) ? "out" : "used";
+    const state = a.state;
     return `<button type="button" class="ly-wcard ${state}" data-pick="${ch.id}" aria-pressed="${st.choicePick === ch.id}" ${a.ok ? "" : "disabled"}
       style="--wc:${ch.hex}" aria-label="${esc(ch.name)}: ${esc(a.why)}">
       <span class="pt"><i></i></span><b>${esc(ch.name)}</b><small>${esc(a.why)}</small></button>`;
   }).join("");
   const html = `<div class="box">
-    <h3 id="lyChoiceTitle">${corrupted ? `XANA corrupted ${esc(LY_CHARS[me?.charId]?.name || "your warrior")}` : "Choose a warrior"}</h3>
-    <p class="sub">${corrupted ? choiceHint : "Virtualize an unused warrior nearby, or keep spectating."}</p>
+    <h3 id="lyChoiceTitle">${corrupted ? "X.A.N.A. POSSESSION" : "Character Selection"}</h3>
+    <p class="sub">${corrupted ? choiceHint : "Virtualize an available warrior or continue as a spectator."}</p>
     <div class="ly-wgrid">${cards}</div>
-    <p class="ly-left">Respawns remaining: <b>${rs.left}</b> of ${LY_COOP.respawns}${free.length ? "" : " · no warriors remain"}</p>
+    ${free.length ? `<p class="ly-loadout">${esc(GC.lyokoLoadout(st.choicePick))}</p>` : ""}
+    <p class="ly-left">Revirtualizations remaining: <b>${rs.left}</b> of ${LY_COOP.respawns}${free.length ? "" : " · no warriors remain"}</p>
     <div class="acts">
-      <button type="button" class="primary" data-choice="go" ${free.length && !pending ? "" : "disabled"}>${pending ? "Virtualizing…" : "Virtualize " + esc(LY_CHARS[st.choicePick]?.name || "")}</button>
-      <button type="button" class="gc-ghost" data-choice="spec">${corrupted ? "Spectate" : "Keep spectating"}</button>
+      <button type="button" class="primary" data-choice="go" ${free.length && !pending ? "" : "disabled"}>${pending ? "Virtualizing…" : "Virtualize Warrior"}</button>
+      <button type="button" class="gc-ghost" data-choice="spec">Continue as Spectator</button>
     </div>
   </div>`;
   if (html === st.choiceHtml) return;
@@ -3094,10 +3276,10 @@ function renderChoicePanel(st, rs) {
 function renderSpecControls(st, rs) {
   const list = viewableEntities(st);
   const free = availableChars(st).length;
-  const html = `<span class="lbl">${esc(lyStatusText(rs) || "Spectating")}</span>
-    ${list.map((e, i) => `<button type="button" data-follow="${i}" aria-pressed="${st.specFollowEntity === e}">${i + 1} · ${esc(e.orphan ? LY_CHARS[e.charId].name : e.name)}${e.corrupt ? " (XANA)" : ""}</button>`).join("")}
+  const html = `<span class="lbl">${esc(rs?.status===LY_STATUS.eliminated ? lyStatusText(rs) : "Spectator Mode")}</span>
+    ${list.map((e, i) => `<button type="button" data-follow="${i}" aria-pressed="${st.specFollowEntity === e}">${i + 1} · ${esc(e.corrupt ? "Possessed "+lyWarriorName(e) : e.ai ? "AI Aelita" : e.name)}</button>`).join("")}
     <button type="button" data-follow="-1" aria-pressed="${!st.specFollowEntity}">Orbit</button>
-    ${rs && rs.status !== LY_STATUS.eliminated && free ? `<button type="button" class="pick" data-choose="1">Choose warrior (C)</button>` : ""}`;
+    ${rs && rs.status !== LY_STATUS.eliminated && free ? `<button type="button" class="pick" data-choose="1">Select Warrior (C)</button>` : ""}`;
   if (html === st.specHtml) return;
   st.specHtml = html;
   st.dom.specCtl.innerHTML = html;
@@ -3131,8 +3313,27 @@ function drawRadar(st) {
       c.stroke();
     }
   }
+  if(st.carthage) {
+    const focusW=cameraWarrior(st);
+    for(const [x,y,z] of st.transfers) {
+      if(focusW && Math.abs(y-focusW.y)>7) continue;
+      c.beginPath();
+      c.strokeStyle="#aafff8";c.lineWidth=1.5;
+      c.arc(cx+x*scale,cy+z*scale,3.2,0,Math.PI*2);c.stroke();
+    }
+    if(st.sector5) {
+      const goal=st.sector5.destination(focusW);
+      if(goal) {
+        c.strokeStyle="#ffda6e";c.lineWidth=2;
+        c.beginPath();c.arc(cx+goal.x*scale,cy+goal.z*scale,4,0,Math.PI*2);c.stroke();
+      }
+    } else if(!st.carthage.unlocked.value) {
+      c.fillStyle="#ff6876";
+      c.fillRect(cx+26*scale-2,cy-46*scale-2,4,4);
+    }
+  }
   // Towers at their actual sites: the corrupted tower is a red square, the clean tower a cyan ring.
-  (st.towers || []).forEach((site, i) => {
+  if(!st.sector5) (st.towers || []).forEach((site, i) => {
     const x = cx + site.x * scale, y = cy + site.z * scale;
     if (st.mode === 1 && i === 0) { c.fillStyle = "#ff2a4b"; c.fillRect(x - 4, y - 4, 8, 8); }
     else if (st.mode === 1) { c.strokeStyle = "#63edff"; c.lineWidth = 2; c.beginPath(); c.arc(x, y, 4.5, 0, Math.PI * 2); c.stroke(); c.lineWidth = 1; }
@@ -3256,6 +3457,10 @@ LYOKO.onEvent = function (ev, data) {
       if (st.mode === 0 && Number.isInteger(data.state.char_id)) w.charId = data.state.char_id;
     }
     const fromHost = st.room.players[data.s] === st.room.h;
+    if(st.carthage && !st.isHost && fromHost && Number.isFinite(data.t) && data.t>(st.carthage.hostT??-1)) {
+      st.carthage.hostT=data.t;
+      st.carthage.syncTarget=data.t/1000-st.elapsed;
+    }
     for (const e of (data.ev || [])) {
       if(e.k==="ride" && st.isHost && st.mode===1 && e.by===data.s && w && !w.corrupt &&
           e.v2===w.charId && !missionControlsWarrior(st,w) && typeof rideRequest==="function") {
@@ -3334,13 +3539,20 @@ LYOKO.onEvent = function (ev, data) {
       } else if (e.k === "mon_hit" && st.mode === 1) {
         const mon = st.monsters.find((m) => (m.id & 255) === e.tgt);
         if (mon && (st.spec || e.by !== st.meSeat)) damageMonster(st, mon, (e.v2 & 1) ? e.v1 / 2 : e.v1, !!(e.v2 & 1), e.by, !!(e.v2 & 2));
-      } else if(e.k==="tower_deact" && st.isHost && e.by===data.s && w && st.mode===1) {
+      } else if(e.k==="sector_hold" && st.sector5 && w && e.by===data.s) {
+        st.sector5.remoteInput(w,data.state,e.v1===1);
+      } else if(e.k==="sector_key" && st.carthage && e.by===data.s && w && data.state &&
+                (data.state.flags&FLAG_ALIVE) && !(data.state.flags&FLAG_INTERIOR) && (st.sector5?st.sector5.atKey(data.state):atCarthageKey(data.state)) &&
+                (st.mode===0 || (st.isHost && !missionControlsWarrior(st,w)))) {
+        if(st.sector5) st.sector5.activateKey(data.state);
+        else st.carthage.unlocked.value=true;
+      } else if(e.k==="tower_deact" && !st.sector5 && st.isHost && e.by===data.s && w && st.mode===1) {
         const r=data.state;
         if(r && r.char_id===1 && w.charId===1 && (r.flags&FLAG_ALIVE) && (r.flags&FLAG_INTERIOR) && !(r.flags&FLAG_CLEAN_TOWER) &&
             !missionControlsWarrior(st,w)) {
           const atTerminal={...w,x:r.x,y:r.y,z:r.z,inTower:true,towerIndex:0,alive:true};
           if(towerInteraction(st,atTerminal)==="terminal" && canUseTowerTerminal(st,atTerminal))
-            finishMatch(st,"Lyoko Warriors","Aelita entered Code Lyoko in the corrupted tower");
+            finishMatch(st,"Lyoko Warriors","Code Lyoko accepted. Tower deactivated.");
         }
       }
     }
@@ -3375,13 +3587,17 @@ LYOKO.applyMonSync = function (ms, restoring=false) {
   const st = LYOKO.state;
   if (!st || st.mode !== 1 || !ms || (st.isHost && !st.spec && !restoring)) return;
   if (!st.worldReady) { st.pendingMonSync=ms; return; }
+  if(st.sector5 && !ms.mission?.sector5) return;
+  if(!restoring && st.monSyncT!=null && ms.t<st.monSyncT) return;
   if (ms.wave !== undefined) st.wave = ms.wave;
   if (ms.tower_pct !== undefined) st.towerPct = ms.tower_pct;
   if (ms.team_score !== undefined) st.teamScore = ms.team_score;
   if (ms.t !== undefined && Number.isFinite(ms.t)) {
-    // Drop stale or reordered reconciliation packets.
-    if (st.monSyncT != null && ms.t < st.monSyncT && !restoring) return;
     st.monSyncT = ms.t;
+    if(st.carthage && !st.isHost && ms.t>(st.carthage.hostT??-1)) {
+      st.carthage.hostT=ms.t;
+      st.carthage.syncTarget=ms.t/1000-st.elapsed;
+    }
   }
   if(ms.mission) {
     applyMissionSnapshot(st,ms.mission,restoring);

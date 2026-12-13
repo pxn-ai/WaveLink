@@ -13,3 +13,6 @@ grc/*.py
 
 # the native radio engine, built per PC (python3 -m wavelink build-native)
 wavelink/native/libwavelink_native.*
+
+!wavelink/web/static/models/lyoko/carthage/dome.jpg
+!wavelink/web/static/models/lyoko/carthage/*.png

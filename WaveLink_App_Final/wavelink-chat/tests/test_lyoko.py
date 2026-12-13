@@ -123,6 +123,9 @@ def build_minimal_glb() -> bytes:
 def part1_codecs():
     print("1. Code Lyoko binary codecs & sector resolver")
     res = L.smoke_verify()
+    sector_key = dict(seq=15, k="sector_key", by=1, tgt=255, a=26., b=26., c=-46., v1=0, v2=0)
+    decoded_key = L.unpack_state(L.pack_state(b"abc", 1, 4, 320, {}, [sector_key]))
+    check("Sector 5 Key round trips through a normal event record", decoded_key["events"] == [sector_key])
     check("34-byte player state header + round-trip codecs pass",
           res["head_bytes"] == 34 and res["ev_bytes"] == 51 and res["mon_bytes"] == 32, res)
     check("resolve_sector keeps explicit 0..4 and maps 255 deterministically",
@@ -147,6 +150,7 @@ def part1_codecs():
     check("mission snapshot v2 (36 bytes + 8 per corrupted warrior) round-trips; v1 still decodes",
           res["mission_bytes"] == 14 + 36 + 8, res)
     for kind, fields in (("swap", {"by": 2, "tgt": 255, "v1": 9}), ("virt", {"by": 1, "tgt": 3, "v1": 1}),
+                         ("sector_hold", {"by": 1, "tgt": 255, "v1": 1}),
                          ("edevirt", {"by": 254, "tgt": 2, "v1": 3})):
         ev = dict(seq=7, k=kind, a=-41.5, b=6.05, c=109.0, v2=0, **fields)
         got = L.unpack_state(L.pack_state(b"abc", 1, 3, 77, {}, [ev]))["events"][0]
@@ -179,6 +183,16 @@ def part1_codecs():
         prev = layouts[1][i]
     check("seeded layout choice never repeats the previous tower pair where alternatives exist",
           repeats == 0 and L.choose_layout(1, 42) == L.choose_layout(1, 42))
+
+    key_run = dict(scenario="KEY_RUN", phase="INTERFACE_DOWNLOAD", status="ACTIVE", wave=1,
+                   timerRunning=False, timerSeconds=42.68, coreLayers=[1000, 1000, 500],
+                   downloadProgress=61.37, aelitaDrain=32.25)
+    s5 = L.pack_mon_sync(b"abc", 1, 100, 0, 0, 340, [], dict(full, sector5=key_run))
+    check("Sector 5 timer, download and drain round-trip in a 16-byte extension",
+          L.unpack_mon_sync(s5)["mission"]["sector5"] == key_run and L.SECTOR5.size == 16)
+    check("Malformed Sector 5 trailer and invalid layers rejected",
+          L.unpack_mon_sync(s5[:-1]) is None and L.unpack_mon_sync(s5[:-16] + b"\xff" * 16) is None
+          and L.clean_sector5(dict(key_run, coreLayers=[9000, 1000, 500])) is None)
 
 
 # ============================================================================ 2. Simulated RF Air
@@ -322,8 +336,12 @@ def part2_rf_air():
               and 0 <= alice.hub.rooms[coop_rid]["o"]["layout"] < len(L.tower_layouts()[4]))
         mission = dict.fromkeys(L.MISSION_AXES, 2.25)
         mission.update(phase=3, target=1, converted=[dict(c=0, o=7, x=1., y=2., z=3., hp=70)], diverted=0, age=55,
-                       hp=273, flags=4, ahp=273, aflags=4, used=0x83, roster=[1 | 2 << 3 | 2 << 5], code=12)
+                       hp=273, flags=4, ahp=273, aflags=4, used=0xA3, roster=[1 | 2 << 3 | 2 << 5], code=12)
+        mission["sector5"] = dict(scenario="CORE_DEFENSE", phase="DEFEND", status="ACTIVE", wave=2,
+                                  timerRunning=False, timerSeconds=150, coreLayers=[0, 610, 500],
+                                  downloadProgress=0, aelitaDrain=0)
         mission = L.clean_mission(mission)
+        check("Co-op restore preserves the Sector 5 Key bit", mission["used"] == 0xA3)
         alice.hub.lyoko_post(
             coop_rid,
             {"t": 500, "x": 0.0, "y": 0.0, "z": 8.0, "yaw": 0.0, "pitch": 0.0, "hp": 100, "char_id": 1},
@@ -353,6 +371,20 @@ def part2_rf_air():
         check("host telegraph reaches the spectator with Manta mine and aim intact",
               wait(lambda: (drain_mons(), any(e["v1"] == 17 and e["tgt"] == 32 and e["c"] == -64.0
                                               for e in carol_casts))[1], 8.0))
+        final = dict(mission["sector5"], wave=3, coreLayers=[0, 0, 324])
+        alice.hub.lyoko_post(coop_rid, {"t": 2200, "x": 0, "y": -32, "z": 19},
+                             mon_sync=dict(mission=dict(mission, sector5=final), wave=3, t=2200,
+                                           mons=[dict(id=38, type=8, x=0, y=-32, z=13.4, hp=250)]))
+        check("Spectator advances to the boss wave with the same Core health",
+              wait(lambda: (drain_mons(), carol_mons[-1]["mission"]["sector5"] == final)[1], 8.0)
+              and carol_mons[-1]["mons"][0]["type"] == 8)
+        reason = "All three waves cleared. Core secured."
+        final = dict(final, status="VICTORY")
+        alice.hub.lyoko_post(coop_rid, {}, finish=dict(winner="Lyoko Warriors", wave=3,
+                                                        sector5=final, reason=reason, res=[]))
+        check("The reliable finish preserves the Sector 5 outcome and reason for spectators",
+              wait(lambda: (carol.hub.live.get(coop_rid, {}).get("results") or {}).get("sector5") == final, 8.0)
+              and carol.hub.live[coop_rid]["results"]["reason"] == reason)
         alice.hub.leave(coop_rid)
         carol.hub.unwatch(coop_rid)
     finally:
@@ -691,7 +723,7 @@ def part3_playwright_browser():
 
 # ============================================================================ 4. Co-op overhaul in the real renderer
 async def _coop_overhaul_checks(base):
-    """Drive one solo co-op match through capture, corruption and replacement in WebGL."""
+    """Drive one solo co-op match through capture, possession and replacement in WebGL."""
     from playwright.async_api import async_playwright
     errors = []
     async with async_playwright() as p:
@@ -736,7 +768,7 @@ async def _coop_overhaul_checks(base):
             hold = await pg.evaluate("""(() => { const st = LYOKO.state, w = st.warriors[0], art = st.scyArt;
               return {visible: art.root.visible, weights: art.tentacles.map(c => +c.weight.toFixed(2)),
                 lifted: +(w.y - (w.capture?.floor ?? w.y)).toFixed(2), pulses: art.pulses.filter(p => p.sprite.visible).length,
-                alert: document.querySelector('#lyAlert')?.textContent || '', banner: document.querySelector('#lyBanner')?.textContent || '',
+                objective: document.querySelector('#lyTopPill')?.textContent || '', banner: document.querySelector('#lyBanner')?.textContent || '',
                 finite: art.chains.every(c => c.bones.every(b => [b.quaternion.x, b.quaternion.y, b.quaternion.z, b.quaternion.w].every(Number.isFinite)))}; })()""")
             hold.update(await pg.evaluate("""(() => { const st = LYOKO.state, gl = st.renderer.getContext();
               st.renderer.render(st.scene, st.cam);
@@ -746,7 +778,8 @@ async def _coop_overhaul_checks(base):
               return {lit, programs: progs.length, glError: gl.getError()}; })()"""))
             check("capture renders the IK hold: all eight tentacles engaged, victim lifted, transfer pulses, HUD warning",
                   hold["visible"] and min(hold["weights"]) > .6 and hold["lifted"] > .3 and hold["pulses"] > 0
-                  and hold["finite"] and "held" in hold["banner"] and hold["lit"] >= 5 and hold["glError"] == 0, hold)
+                  and hold["finite"] and hold["banner"].startswith("Possession in ") and "possession in progress" in hold["objective"]
+                  and hold["lit"] >= 5 and hold["glError"] == 0, hold)
             await pg.wait_for_function("() => LYOKO.state.warriors[0].corrupt === true", timeout=90000, polling=100)
             await pg.wait_for_function("() => (LYOKO.state.warriors[0].model?.fx?.uniforms.uLyCorrupt.value || 0) > .6",
                                        timeout=60000, polling=100)
@@ -754,7 +787,7 @@ async def _coop_overhaul_checks(base):
               const cards = [...document.querySelectorAll('#lyChoice .ly-wcard')].map(c => c.className.replace('ly-wcard ', ''));
               return {hp: w.hp, status: rs.status, choice: !document.querySelector('#lyChoice').hidden, cards,
                 phase: st.mission.phase, others: st.scene.children.length}; })()""")
-            check("corrupted Aelita gains +200 LP (300) and the player gets the warrior choice with Aelita marked",
+            check("Possessed Aelita gains +200 LP (300) and the player gets the warrior choice with Aelita marked",
                   corrupt["hp"] == 300 and corrupt["status"] == 2 and corrupt["choice"]
                   and len(corrupt["cards"]) == 5 and corrupt["cards"][1] == "xana"
                   and all(c == "free" for i, c in enumerate(corrupt["cards"]) if i != 1), corrupt)
@@ -770,7 +803,7 @@ async def _coop_overhaul_checks(base):
                 orphan: !!orphan && orphan.corrupt && !orphan.gone, choice: !document.querySelector('#lyChoice').hidden,
                 avail: availableChars(st), aelitaHp: orphan?.hp,
                 sameModel: orphan && orphan.model && w.model && orphan.model.root === w.model.root}; })()""")
-            check("replacement Yumi virtualizes with protection; corrupted Aelita stays as an abandoned XANA entity; registry updated",
+            check("Yumi virtualizes with protection while Possessed Aelita remains under X.A.N.A. control",
                   swap["char"] == 2 and swap["status"] == 0 and swap["used"] & 0b111 == 0b110 and swap["orphan"]
                   and swap["virtT"] > 0 and swap["protectT"] >= swap["virtT"] and not swap["choice"]
                   and swap["avail"] == [0, 3, 4] and not swap["sameModel"], swap)
@@ -783,7 +816,7 @@ async def _coop_overhaul_checks(base):
 
 
 def part4_coop_overhaul_browser():
-    print("4. Co-op overhaul in the WebGL renderer: capture, corruption, replacement")
+    print("4. Co-op overhaul in the WebGL renderer: capture, possession, replacement")
     air, nodes, tmp = make_stations(1, ebn0=28, key="lyoko-coop-key", seed=31)
     port = free_port()
     srv = serve(nodes[0], "127.0.0.1", port)

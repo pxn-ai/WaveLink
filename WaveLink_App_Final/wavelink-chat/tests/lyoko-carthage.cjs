@@ -1,0 +1,448 @@
+// Run with node tests/lyoko-carthage.cjs. No GPU or station required.
+const assert=require("node:assert/strict");
+const fs=require("node:fs");
+const path=require("node:path");
+const vm=require("node:vm");
+const root=path.resolve(__dirname,"../wavelink/web/static");
+global.location={search:""};
+global.window={addEventListener(){}};
+global.document={};
+global.fetch=async url=>new Response(fs.readFileSync(path.join(root,url.replace("/static/",""))));
+for(const name of ["lyoko-carthage","lyoko-world","lyoko-physics","lyoko-nav","lyoko-vehicles",
+  "lyoko-encounters","lyoko-director","lyoko-mission","lyoko-sector5","lyoko-rides","lyoko-scyphozoa","lyoko-avatar","lyoko"]) {
+  vm.runInThisContext(fs.readFileSync(path.join(root,name+".js"),"utf8"),{filename:name});
+}
+async function state(scenario="KEY_RUN",host=true,charId=1,snapshot=null,seed=10) {
+  window.location={search:scenario?"?sector5Scenario="+scenario:""};
+  const w={name:"Test",charId,seat:0,flags:3,alive:true,grounded:true,hp:100,
+    vx:0,vy:0,vz:0,shieldT:0,fireCd:0,cooldown:0,attackT:0,vehicleT:0,abilityT:0};
+  const s=LYOKO.state={sector:4,mode:1,wave:1,seed,warriors:[w],meSeat:0,dom:{},joy:{x:0,y:0},
+    touchBtns:{},monsters:[],projectiles:[],outEvents:[],resumed:true,elapsed:0,evSeq:1};
+  Object.assign(s,{isHost:host,teamScore:0,towerPct:100,room:{players:[2],h:2},rid:"trial"});
+  Object.assign(w,{score:0,deaths:0,kills:0});
+  await openLyokoWorld(s,{mon_sync:snapshot});
+  assert(s.carthage);
+  return [s,w];
+}
+function interact(s,w) {
+  LYOKO.keys.add("f");
+  handleTowerInteraction(s,w);
+  LYOKO.keys.delete("f");
+  handleTowerInteraction(s,w);
+}
+async function runner(index,startAt=0,unlocked=false) {
+  const [s,w]=await state();
+  s.carthage.unlocked.value=unlocked;
+  s.elapsed=startAt;
+  for(let i=0;i<60*62&&!w.inTower;i++) {
+    s.elapsed+=1/60;
+    updateCarthage(s,s.elapsed);
+    stepCodeRunner(s,w,index,1/60);
+    if(process.env.TRACE && i%120===0)
+      console.log(index,i/60,...[w.x,w.y,w.z].map(x=>x.toFixed(2)),w.navRoute?.[0],w.grounded);
+    if(!w.alive) break;
+  }
+  assert(w.inTower&&w.towerIndex===index,"route "+index+" stalled at "+[w.x,w.y,w.z]+" t="+s.elapsed);
+  console.log("AI completed site",index,"in",(s.elapsed-startAt).toFixed(2),"seconds");
+}
+function sweep(s,w,from,delta) {
+  [w.x,w.y,w.z]=from;
+  const start=actorPosition(w);
+  w.x+=delta[0];w.y+=delta[1];w.z+=delta[2];
+  resolveActorMotion(s,w,start);
+}
+
+function checkSolids(s,w) {
+  for(const [label,x,y,z,ceiling] of [
+      ["Entry deck",0,10,-36,13.32],["Lift",0,33,-48,36.8],
+      ["Gallery",16,24,42,26.79],["Balcony",0,-36,17,-33.08],
+      ["Arena floor",0,1,10,5.7],["Key Room",22,22,-40,25],
+      ["Arena ceiling",0,18,0,23.12],["Bridge",0,10,-40,13.37]]) {
+    sweep(s,w,[x,y,z],[0,7,0]);
+    assert(w.y+1.89<=ceiling+.01,label+" underside at "+w.y);
+  }
+  sweep(s,w,[0,82,-74],[0,0,-6]);
+  assert(w.z> -76,"interface controls");
+  sweep(s,w,[0,85,-74],[0,0,-6]);
+  assert(w.z> -77.5,"hologram");
+  sweep(s,w,[0,-28,9],[0,0,-7]);
+  assert(w.z>7.1,"outer Core shield");
+  sweep(s,w,[-14.5,25,-54],[0,0,-9]);
+  assert(w.z> -58,"common tower shaft");
+  sweep(s,w,[12,23,46.9],[-8,0,0]);
+  assert(w.x>8,"docked pod outside the old cylindrical hull");
+  sweep(s,w,[24,26,-46],[8,0,0]);
+  assert(w.x<28.4,"monolith");
+  sweep(s,w,[10,7,0],[15,0,0]);
+  assert(w.x<21.5,"Arena wall");
+  sweep(s,w,[0,38,-48],[0,44,0]);
+  assert(w.y>=81.98,"clear elevator shaft");
+  for(const spot of s.transfers) {
+    sweep(s,w,spot,[0,0,0]);
+    assert(Math.hypot(w.x-spot[0],w.y-spot[1],w.z-spot[2])<.02,"clear landing "+spot);
+  }
+}
+
+function checkTraps(s,w) {
+  let time=0;
+  for(const [name,x,y,z,hp] of [["opposed walls",0,14,-37.75,80],["press",2.6,14,-48,70],
+    ["gallery jaws",8,26,-52,80],["bridge edge",4.4,12,-40,80],
+    ["bridge surface",0,14.025,-40,100],["clear deck",0,14,-35,100]]) {
+    Object.assign(w,{x,y,z,hp:100,protectT:0,trapSafeUntil:0});
+    for(let i=0;i<300;i++) {
+      updateCarthage(s,time+=1/60);
+      resolveActorMotion(s,w,actorPosition(w));
+      for(const trap of Object.values(s.carthage.traps)) {
+        const b=trap.box;
+        assert(w.y>=b.maxY-.001 || w.y+1.89<=b.minY || w.x+.53<=b.minX || w.x-.53>=b.maxX ||
+          w.z+.53<=b.minZ || w.z-.53>=b.maxZ,name+" trapped inside moving box at "+time);
+      }
+    }
+    assert.equal(w.hp,hp,name+" damage over one cycle");
+  }
+
+  // Only the seat owner applies player damage. The host owns AI damage.
+  const ally=s.allyAelita={...w,seat:4,ai:true,x:2.6,y:14,z:-48,hp:100,trapSafeUntil:0};
+  const remote={...w,seat:1,x:0,y:14,z:-37.75,hp:100};
+  s.warriors.push(remote);
+  Object.assign(w,{x:8,y:26,z:-52,protectT:4});
+  for(let f=0;f<300;f++) {
+    updateCarthage(s,time+=1/60);
+    resolveActorMotion(s,ally,actorPosition(ally));
+  }
+  assert.equal(ally.hp,70);
+  assert.equal(remote.hp,100);
+  assert.equal(w.hp,100,"spawn protection");
+  s.allyAelita=null;
+  s.warriors.pop();
+  w.protectT=0;
+}
+
+// Sweep starting positions across the entry, the staggered presses and both
+// sides of the upper passage. A second press may close while the first is down.
+function checkCrushClearance(s,w) {
+  for(const dt of [1/60,1/24,.05]) for(let i=0;i<=10;i++) {
+    const x=i*.34-1.7,press=1.45+i*.77;
+    for(const [px,y,z] of [[x,14,-37.75],[x,14,-38.25],[press,14,-48],[press,14,-46.6],[8,26,-53.35+i*.27]]) {
+      Object.assign(w,{x:px,y,z,hp:100,trapSafeUntil:0,grounded:true,vx:0,vy:0,vz:0,yaw:0});
+      for(let t=0;t<4.5;t+=dt) {
+        updateCarthage(s,t);
+        stepLocalPlayer(s,dt);
+        for(const {box:b} of Object.values(s.carthage.traps)) {
+          assert(w.y>=b.maxY-.01 || w.y+1.86<=b.minY || w.x+.5<=b.minX || w.x-.5>=b.maxX ||
+            w.z+.5<=b.minZ || w.z-.5>=b.maxZ,"crush at "+[px,y,z,t,dt]);
+        }
+      }
+    }
+  }
+}
+
+async function checkSector5Missions() {
+  let sent;
+  global.api=async (url,payload)=>{sent=payload;};
+  const dt=1/30;
+  function tick(st,frames) {
+    for(let i=0;i<frames && !st.matchOver;i++) {
+      st.elapsed+=dt;
+      updateCarthage(st,st.elapsed);
+      stepProjectiles(st,dt);
+      stepCoopMonsters(st,dt);
+      stepModeRules(st,dt);
+    }
+  }
+  // Known match seeds on opposite sides of the independent 50% draw.
+  assert.equal((await state(null,true,1,null,0))[0].sector5.scenario,"KEY_RUN");
+  assert.equal((await state(null,true,1,null,1))[0].sector5.scenario,"CORE_DEFENSE");
+  const [s]=await state("CORE_DEFENSE");
+  const o=s.sector5;
+  assert.deepEqual(o.coreLayers,[1000,1000,500]);
+  assert(s.carthage.unlocked.value);
+  tick(s,450);
+  assert(o.coreLayers[0]<1000,"attacks actually reach the Core");
+  assert(Object.values(s.carthage.traps).every(t=>t.d===0 && Number.isFinite(t.box.minX+t.box.minY+t.box.minZ)));
+  o.hitCore(o.coreLayers[0]+60);
+  assert.deepEqual(o.coreLayers,[0,940,500]);
+  assert.equal(s.carthage.coreRadius,5.5);
+  postLocalState(s);
+  const snapshot=sent.mon;
+  const [peer]=await state("KEY_RUN",false);
+  assert.equal(peer.sector5.scenario,null,"a non-host URL never rolls the mission");
+  LYOKO.applyMonSync(snapshot);
+  const synced=peer.sector5.snapshot();
+  assert.deepEqual(synced,o.snapshot());
+  peer.sector5.hitCore(500);
+  tick(peer,18);
+  assert.deepEqual(peer.sector5.snapshot(),synced);
+  const [restored]=await state("KEY_RUN",true,1,snapshot);
+  assert.deepEqual(restored.sector5.snapshot(),synced);
+  assert.equal(restored.monsters.length,3);
+  const clear=()=>{
+    for(const m of restored.monsters) damageMonster(restored,m,255,false,0);
+    restored.sector5.step(dt);
+  };
+  clear();
+  assert.equal(restored.wave,2);
+  assert(restored.monsters.some(m=>m.type===7));
+  clear();
+  const boss=restored.monsters.find(m=>m.type===8);
+  assert(boss && boss.hp===250);
+  tick(restored,90);
+  assert(restored.sector5.coreLayers[1]<940);
+  clear();
+  assert.equal(sent.fin.sector5.status,"VICTORY");
+  assert.match(sent.fin.reason,/three waves/);
+  o.hitCore(940);
+  assert.equal(s.carthage.coreRadius,2.2);
+  o.hitCore(500);
+  assert.equal(sent.fin.sector5.status,"DEFEAT");
+  assert.match(sent.fin.reason,/destroyed/);
+
+  const [maze,a]=await state();
+  const key=maze.sector5;
+  tick(maze,30);
+  assert(!key.timerRunning && key.timerSeconds===150);
+  Object.assign(a,{x:0,y:14,z:-35});
+  tick(maze,30);
+  assert(key.timerRunning && Math.abs(key.timerSeconds-149)<1e-6);
+  assert(Object.values(maze.carthage.traps).some(t=>t.d));
+  key.activateKey(a);
+  assert.equal(key.phase,"FIND_KEY","reject out-of-range activation");
+  Object.assign(a,{x:26,y:26,z:-46});
+  interact(maze,a);
+  const stopped=key.timerSeconds;
+  tick(maze,30);
+  assert(key.downloading && !key.timerRunning && key.timerSeconds===stopped);
+  assert(Object.values(maze.carthage.traps).every(t=>!t.d));
+  Object.assign(a,{x:0,y:81.982,z:-74});
+  assert.equal(towerInteraction(maze,a),"download");
+  LYOKO.keys.add("f");
+  tick(maze,30);
+  assert(maze.monsters.some(m=>m.type===6));
+  assert(maze.mission.phase===LY_PHASE.stalking);
+  // Interrupt approaching grapples, exactly as a defender's hit does.
+  const rescue=()=>missionShotContact(maze,{space:0,rad:.15,vx:0,vz:-1,x:maze.mission.sx,y:maze.mission.sy,z:maze.mission.sz},
+    {x:maze.mission.sx,y:maze.mission.sy,z:maze.mission.sz+.2});
+  assert(rescue());
+  LYOKO.keys.delete("f");
+  const partial=key.downloadProgress;
+  tick(maze,15);
+  assert.equal(key.downloadProgress,partial);
+  LYOKO.keys.add("f");
+  for(let i=0;i<500 && !maze.matchOver;i++) {
+    if(maze.mission.phase===LY_PHASE.stalking) rescue();
+    if(i%25===0) for(const m of maze.monsters) if(m.alive) damageMonster(maze,m,100,false,0);
+    tick(maze,1);
+  }
+  LYOKO.keys.delete("f");
+  assert.equal(key.downloadProgress,100);
+  assert.equal(sent.fin.sector5.status,"VICTORY");
+  assert.match(sent.fin.reason,/download complete/);
+
+  const [loss,captive]=await state();
+  Object.assign(captive,{x:26,y:26,z:-46});interact(loss,captive);
+  Object.assign(captive,{x:0,y:81.982,z:-74});
+  tick(loss,200);
+  assert.equal(loss.mission.phase,LY_PHASE.grabbing);
+  while(loss.sector5.aelitaDrain<98 && !loss.matchOver) tick(loss,3);
+  assert(!loss.matchOver && loss.mission.age>11.7);
+  tick(loss,15);
+  assert.equal(loss.sector5.aelitaDrain,100);
+  assert.match(sent.fin.reason,/drained/);
+  const [timeout,runner]=await state();
+  timeout.sector5.timerSeconds=.1;
+  Object.assign(runner,{x:0,y:14,z:-35});
+  tick(timeout,3);
+  assert.match(sent.fin.reason,/collapsed/);
+  for(const scenario of ["CORE_DEFENSE","KEY_RUN"]) {
+    const [wipe,last]=await state(scenario);
+    last.alive=false;
+    tick(wipe,1);
+    assert.match(sent.fin.reason,/All warriors/);
+    assert.equal(wipe.sector5.status,"DEFEAT");
+  }
+  // Run the same two-player requests a peer posts to the host. A local
+  // override must never change the host's scenario or advance a peer clock.
+  const [network,host]=await state("KEY_RUN");
+  const guest=makeWarriorEntity(network,1,0,host);
+  network.room.players.push(3);
+  network.warriors.push(guest);
+  network.mission.roster=newRoster(network);
+  const send=(k,v1)=>LYOKO.onEvent("lyoko",{r:network.rid,s:1,
+    state:{x:guest.x,y:guest.y,z:guest.z,flags:guest.flags,char_id:guest.charId},ev:[{k,by:1,v1}]});
+  send("sector_key",0);
+  assert(!network.sector5.downloading);
+  Object.assign(guest,{x:26,y:26,z:-46});
+  send("sector_key",0);
+  assert(network.sector5.downloading);
+  Object.assign(guest,{x:1,y:81.982,z:-74});
+  send("sector_hold",1);
+  tick(network,3);
+  assert.equal(network.sector5.downloadProgress,0,"the remote holder still needs Aelita");
+  Object.assign(host,{x:-1,y:81.982,z:-74});
+  tick(network,26);
+  const filled=network.sector5.downloadProgress;
+  assert(filled>0 && filled<5);
+  tick(network,4);
+  assert.equal(network.sector5.downloadProgress,filled,"lost hold packets cannot continue the download");
+  postLocalState(network);
+  const [follower]=await state("CORE_DEFENSE",false);
+  LYOKO.applyMonSync(sent.mon);
+  assert.deepEqual(follower.sector5.snapshot(),network.sector5.snapshot());
+  assert(follower.carthage.unlocked.value);
+  LYOKO.applyMonSync({...sent.mon,t:0,mission:{...sent.mon.mission,sector5:{...sent.mon.mission.sector5,phase:"FIND_KEY"}}});
+  assert(follower.sector5.downloading,"stale snapshots cannot restore the countdown");
+  const [takeover,former]=await state("KEY_RUN");
+  takeover.warriors.push(makeWarriorEntity(takeover,1,0,former));
+  takeover.mission.roster=newRoster(takeover);
+  Object.assign(former,{x:26,y:26,z:-46});interact(takeover,former);
+  former.alive=false;
+  rosterSeat(takeover,0).status=LY_STATUS.eliminated;
+  tick(takeover,Math.ceil(LY_COOP.respawnDelay*30)+3);
+  assert(!takeover.matchOver && takeover.allyAelita?.alive);
+  const [observer]=await state(null,false);
+  applyMissionSnapshot(observer,missionSnapshot(takeover));
+  assert(observer.allyAelita?.alive && entityByChar(observer,1)===observer.allyAelita);
+  applyEntityDefeat(observer,observer.allyAelita,3,254);
+  applyMissionSnapshot(observer,missionSnapshot(takeover));
+  assert(observer.allyAelita?.alive && !observer.allyAelita.gone);
+  const [escort,player]=await state("KEY_RUN",true,0);
+  Object.assign(player,{x:26,y:26,z:-46});interact(escort,player);
+  tick(escort,45*30);
+  assert(escort.sector5.atScreen(escort.allyAelita) && !escort.matchOver,"AI reaches the Interface");
+  const remote={char_id:player.charId,flags:FLAG_ALIVE,x:26,y:26,z:-46};
+  escort.sector5.remoteInput(player,remote,true);
+  assert(!escort.sector5.holds.get(player.seat),"ignore remote hold from the Key Room");
+  Object.assign(remote,{x:0,y:81.982,z:-74});
+  escort.sector5.remoteInput(player,remote,true);
+  const expires=escort.sector5.holds.get(player.seat);
+  assert(expires>escort.elapsed && expires<escort.elapsed+1);
+  escort.sector5.remoteInput(player,remote,false);
+  assert(!escort.sector5.holds.get(player.seat));
+  console.log("Sector 5 host roll, restore, waves, shield hits, Key, escort, download, grapple and all outcomes passed");
+}
+
+async function test() {
+  await checkSector5Missions();
+  const [s,w]=await state();
+  const c=s.carthage;
+  const tour=JSON.parse(fs.readFileSync(path.join(root,"models/lyoko/carthage/tour.json")));
+  const preview=await loadCarthageAssets(false,true);
+  assert(!preview.walls && !preview.roots && preview.frames.length===480);
+  assert.equal(tour.length,480);
+  assert(tour.every(row=>row.length===8&&row.every(Number.isFinite)));
+  assert.equal(Object.keys(c.meta.cameras).length,7);
+  assert.equal(Object.keys(c.traps).length,14);
+  assert.equal(c.meta.zones.length,8);
+  for(const p of [...s.spawnPads,...s.pickups]) assert.equal(groundHeightAt(s,p.x,p.y,p.z,.1),p.y);
+  for(const [x,y,z] of s.transfers) assert.equal(groundHeightAt(s,x,y,z,.1),y);
+  const ground=y=>groundHeightAt(s,0,y,-48,.1,true);
+  assert.equal(ground(15),14);
+  assert.equal(ground(39),38);
+  assert.equal(groundHeightAt(s,0,-31,15,.1,true),-32);
+  assert.equal(groundHeightAt(s,0,6,15,.1,true),6);
+  assert.equal(groundHeightAt(s,0,11,-28.2,.1,true),10.12);
+  checkSolids(s,w);
+  checkTraps(s,w);
+  checkCrushClearance(s,w);
+  const bridge=()=>groundHeightAt(s,0,14,-39.8,.1,true);
+  assert(bridge()>13.9);
+  updateCarthage(s,1.1);
+  assert.equal(bridge(),null);
+  updateCarthage(s,5);
+  assert(bridge()>13.9);
+  for(let i=0;i<s.transfers.length;i++) {
+    [w.x,w.y,w.z]=s.transfers[i];
+    interact(s,w);
+    assert.equal(w.carthageTrip.i,i);
+    assert.equal(towerInteraction(s,w),"");
+    const begin=c.time;
+    updateCarthage(s,begin+(i<4?.4:i===4?1.76:2.05));
+    if(i<4) {
+      assert(w.carthageTrip.hover>0 && w.y===s.transfers[i][1]);
+      updateCarthage(s,begin+.65);
+      assert.equal(w.y,s.transfers[i^1][1]);
+    } else {
+      assert(Math.abs(w.y-59.991)<.01 && w.y===c.lift.maxY);
+      assert.equal(groundHeightAt(s,0,w.y,-48,.1,true),w.y);
+      assert.equal(ground(39),14,"no invisible platform");
+    }
+    updateCarthage(s,begin+4);
+    assert(!w.carthageTrip);
+    const [x,y,z]=s.transfers[i^1];
+    assert(Math.hypot(w.x-x,w.y-y,w.z-z)<.1,"Transfer "+i+" reached "+[w.x,w.y,w.z]);
+  }
+  // Test a late descent request after the empty car has already returned.
+  [w.x,w.y,w.z]=s.transfers[5];
+  const called=c.time;
+  interact(s,w);
+  updateCarthage(s,called+1);
+  assert(c.lift.maxY>38 && c.lift.maxY<80 && w.y===81.982,"wait on the terrace");
+  updateCarthage(s,called+6);
+  assert.equal(w.y,38);
+  assert(!c.rider && !w.carthageTrip);
+  Object.assign(w,{x:26,y:26,z:-46});
+  updateCarthage(s,36.1);
+  assert.equal(bridge(),null);
+  assert.equal(towerInteraction(s,w),"key");
+  interact(s,w);
+  assert(c.unlocked.value);
+  updateCarthage(s,36.1);
+  assert.equal(bridge(),null,"the Key must not snap the bridge");
+  updateCarthage(s,36.9);
+  assert(bridge()>13.9);
+  Object.assign(w,{x:2.6,y:14,z:-48,hp:100});
+  for(let i=0;i<150;i++) updateCarthage(s,37+i/30);
+  assert.equal(w.hp,100,"parked traps are safe");
+  Object.assign(w,{x:0,z:-16,y:6,yaw:0});
+  LYOKO.keys.add("w");
+  for(let i=0;i<270 && w.z> -47.5;i++) stepLocalPlayer(s,1/60);
+  LYOKO.keys.delete("w");
+  assert(w.z< -47.4&&Math.abs(w.y-14)<.1,"walk up the gateway stairs and across the locked spans");
+  for(const dt of [1/60,1/24,.05]) {
+    const flights=[
+      [[0,6,-22],[0,14,-34.5]],[[10,14,-49.5],[10,20,-58.6]],
+      [[8.5,20,-59.5],[-.6,26,-59.5]],[[5,26,-51],[5,32,-42]],
+      [[6.5,32,-41],[14,38,-41]],[[1,14,-49.5],[1,20.6,-58]],[[-5.4,20.6,-58],[-5.4,26,-50.5]]
+    ];
+    for(const [a,b] of flights) for(const [[x,y,z],[tx,ty,tz]] of [[a,b],[b,a]]) {
+      Object.assign(w,{x,y,z,yaw:Math.atan2(x-tx,z-tz),grounded:true,vx:0,vy:0,vz:0});
+      LYOKO.keys.add("w");
+      for(let i=0;i<2.6/dt && Math.hypot(w.x-tx,w.z-tz)>.32;i++) stepLocalPlayer(s,dt);
+      LYOKO.keys.delete("w");
+      assert(Math.hypot(w.x-tx,w.z-tz)<.33 && Math.abs(w.y-ty)<.08,"stairs "+[a,b,dt]);
+    }
+  }
+  const snap=missionSnapshot(s);
+  const [client]=await state();
+  applyMissionSnapshot(client,snap,true);
+  assert(client.carthage.unlocked.value);
+  console.log("Layered collision, transfers, Key and trap sync passed");
+  await runner(0);
+  await runner(1,1,true);
+  for(const phase of [0,1,2,2.5,3,4]) await runner(1,phase);
+  const [danger,victim]=await state();
+  Object.assign(victim,{x:2.6,y:14,z:-48,hp:25,protectT:0,virtT:0});
+  for(let f=1;f<=150;f++) {
+    danger.elapsed=f/60;
+    updateCarthage(danger,danger.elapsed);
+    resolveActorMotion(danger,victim,actorPosition(victim));
+  }
+  assert(!victim.alive && victim.hp===0 && victim.deaths===1);
+  assert.equal(danger.outEvents.filter(e=>e.k==="devirt").length,1);
+  console.log("Press, moving edge and wall damage, safe decks and single lethal hit passed");
+  const trigger=await state();
+  const host=trigger[0],remote=trigger[1];
+  host.room={players:[2],h:2};host.rid="trial";
+  const request=(seq,x)=>LYOKO.onEvent("lyoko",{s:0,r:"trial",ev:[{k:"sector_key",by:0,seq}],
+    state:{x,y:26,z:-46,flags:FLAG_ALIVE,char_id:remote.charId}});
+  request(1,0);
+  assert(!host.carthage.unlocked.value,"out-of-range Key request");
+  request(2,26);
+  assert(host.carthage.unlocked.value,"valid Key request");
+  window.location={search:"?carthage=legacy"};
+  const legacy=LYOKO.state={...host,carthage:null,isHost:false,mode:0,warriors:[remote],webgl:false};
+  await openLyokoWorld(legacy,{});
+  assert(!legacy.carthage && legacy.worldReady && legacy.terrainPolys.length>0);
+  console.log("Key validation and procedural fallback passed");
+}
+test().catch(e=>{console.error(e);process.exitCode=1;});

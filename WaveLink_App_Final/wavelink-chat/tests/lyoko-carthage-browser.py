@@ -1,0 +1,268 @@
+"""Local-only Carthage verification with a simulated station and no physical radio."""
+import base64
+import os
+from pathlib import Path
+import runpy
+import shutil
+
+from playwright.sync_api import sync_playwright
+
+
+def check_mission(page, scenario, out):
+    page.click(".poster.p-lyoko .go")
+    page.click(".lobby.lyoko .primary")
+    page.wait_for_function("() => LYOKO.state?.worldReady && !LYOKO.state.warriors[0]?.virtT", timeout=70000)
+    actual = page.evaluate("() => LYOKO.state.sector5?.scenario")
+    assert actual == scenario, actual
+    page.screenshot(path=str(out / f"{scenario}_start.png"))
+    if scenario == "CORE_DEFENSE":
+        frames = page.evaluate("""() => {
+          const s=LYOKO.state, o=s.sector5, c=s.carthage;
+          if(Object.values(c.traps).some(t=>t.d!==0 || !Number.isFinite(t.box.minY)))
+            throw Error("Invalid parked traps");
+          if(!o.meshes.every(Boolean) || !c.unlocked.value || !s.monsters.every(m=>m.type===6))
+            throw Error("Unbound Core or incorrect wave");
+          const prev=s.cam.clone();
+          carthageShot(s.cam,c.meta.cameras.Cam_Core_Chamber);
+          const render=()=>{drawCarthage(s);return s.renderer.domElement.toDataURL();};
+          const normal=render();
+          o.hitCore(25);
+          const red=render();
+          if(red===normal) throw Error("Missing Core flash");
+          updateCarthage(s,s.elapsed+.2);
+          o.hitCore(o.coreLayers[0]);
+          if(o.meshes[0].visible || !o.meshes[1].visible) throw Error("Shield visibility");
+          s.cam.copy(prev);
+          for(let wave=1;wave<=2;wave++){
+            for (const m of s.monsters) damageMonster(s,m,255,false,0);
+            o.step(.01);
+          }
+          return [normal,red];
+        }""")
+        for name, frame in zip(("Core", "Flash"), frames):
+            (out / f"Sector5_{name}.png").write_bytes(base64.b64decode(frame.split(",")[1]))
+        page.wait_for_function("() => LYOKO.state.monsters.some(m=>m.type===8 && m.mesh)", timeout=30000)
+        page.evaluate("""() => {
+          const s=LYOKO.state,w=s.warriors[0];
+          Object.assign(w,{x:0,y:-32,z:19,yaw:0,pitch:.06});
+        }""")
+        page.wait_for_function("() => document.querySelector('#lyTopPill').textContent.includes('3/3')")
+        page.wait_for_function("""() => {
+          const layers=document.querySelectorAll("#lySector5 .s5-layers i");
+          return layers.length===3 && layers[0].offsetWidth===0 && layers[1].offsetWidth>0;
+        }""")
+        # Allow the previous wave's destruction effects to clear the balcony.
+        page.wait_for_function("time => LYOKO.state.elapsed > time + 1.3", arg=page.evaluate("LYOKO.state.elapsed"))
+        assert "Possessed William" in page.locator("#lySub").inner_text()
+        page.screenshot(path=str(out / "Sector5_Boss.png"))
+        page.evaluate("""() => {
+          const s=LYOKO.state;
+          for(const m of s.monsters) damageMonster(s,m,255,false,0);
+          s.sector5.step(.01);
+        }""")
+        page.get_by_text("VICTORY", exact=True).first.wait_for(timeout=12000)
+    else:
+        page.evaluate("""() => {
+          const s=LYOKO.state,w=s.warriors[0],o=s.sector5;
+          Object.assign(w,{x:26,y:26,z:-46});
+          o.step(.05);
+          if(!o.timerRunning || o.timerSeconds>=150) throw Error("Clock did not start");
+          LYOKO.keys.add("f");handleTowerInteraction(s,w);
+          LYOKO.keys.delete("f");handleTowerInteraction(s,w);
+          if(!o.downloading || o.timerRunning) throw Error("Key failed");
+          const a=entityByChar(s,1);
+          Object.assign(w,{x:-1,y:81.982,z:-74,yaw:0,pitch:.21});
+          Object.assign(a,{x:1,y:81.982,z:-74,aiFlight:null,virtT:0});
+          LYOKO.keys.add("f");handleTowerInteraction(s,w);
+          o.step(.05);
+          LYOKO.keys.delete("f");handleTowerInteraction(s,w);
+          if(!(o.downloadProgress>0) || o.holds.get(w.seat)) throw Error("Interface hold failed");
+          Object.assign(w,{z:-68.8});
+          o.downloadProgress=43;
+          beginStalk(s,a);confirmRestraint(s,a);
+          Object.assign(s.mission,{sx:a.x,sy:a.y+LY_COOP.lift+SCY.holdHeight,sz:a.z+SCY.holdBack,age:3});
+          holdCaptive(s,a,.016);
+          o.aelitaDrain=32;
+        }""")
+        page.wait_for_function("""() => {
+          const tracks=[...document.querySelectorAll('#lySector5 .s5-track')];
+          return LYOKO.state.scyArt?.fade>.8 && tracks.length===2 &&
+            tracks.every(t=>Math.abs(t.firstElementChild.offsetWidth/t.offsetWidth*100-Number(t.ariaValueNow))<4);
+        }""", timeout=30000)
+        page.screenshot(path=str(out / "Sector5_Drain.png"))
+        page.evaluate("""() => {
+          const s=LYOKO.state;
+          s.sector5.aelitaDrain=99.99;
+          s.sector5.step(.04);
+        }""")
+        page.get_by_text("DEFEAT", exact=True).first.wait_for(timeout=12000)
+    page.screenshot(path=str(out / f"{scenario}_result.png"))
+    print("Verified", scenario, flush=True)
+
+
+def check(browser, port):
+    page = browser.new_page(viewport={"width": 1120, "height": 760})
+    errors = []
+    page.on("pageerror", lambda err: errors.append(str(err)))
+    page.on("console", lambda msg: errors.append(msg.text[:500]) if msg.type == "error"
+            or msg.text.startswith("[Sector 5] Missing") else None)
+    page.on("console", lambda msg: print(msg.type, msg.text[:1600], flush=True)
+            if msg.type in ("error", "warning") else None)
+    scenario = os.environ.get("CARTHAGE_SCENARIO")
+    page.goto(f"http://127.0.0.1:{port}/?sector5Scenario={scenario or 'KEY_RUN'}")
+    for selector in ("#gcBtn", ".poster.p-lyoko [data-lymode='1']", ".poster.p-lyoko [data-lychar='0']",
+                     ".poster.p-lyoko [data-lysec='4']"):
+        page.click(selector)
+    if scenario:
+        check_mission(page, scenario, Path(os.environ.get("CARTHAGE_PREVIEWS", "/tmp")))
+        assert not errors, errors
+        return
+    result = page.evaluate("""async () => {
+        const a=await loadCarthageAssets(true,true);
+        const s=window.inspection={webgl:true,mode:1,terrainPolys:[],colliders:[],disposables:[],
+          renderer:new THREE.WebGLRenderer({antialias:true}),scene:new THREE.Scene(),exterior:new THREE.Group(),
+          cam:new THREE.PerspectiveCamera(50,4/3,.15,1000),frames:a.frames};
+        s.scene.add(s.exterior);
+        buildCarthageScene(s,a);
+        return Object.keys(a.meta.cameras);
+    }""")
+    out = Path(os.environ.get("CARTHAGE_PREVIEWS", "/tmp"))
+    width = int(os.environ.get("CARTHAGE_WIDTH", "672"))
+    for name in result + ["Tour_230", "Tour_440"]:
+        shot = page.evaluate("""([name,width])=>{
+          const s=window.inspection,tour=name.startsWith('Tour_'),idx=Number(name.slice(5))-1;
+          s.cam.aspect=tour?16/9:4/3;
+          s.renderer.setSize(width,Math.round(width/s.cam.aspect));
+          carthageShot(s.cam,tour?s.frames[idx]:s.carthage.meta.cameras[name]);
+          updateCarthage(s,tour?idx/24:0);
+          drawCarthage(s);
+          if(s.renderer.getContext().getError()) throw Error("WebGL error");
+          return s.renderer.domElement.toDataURL();
+        }""", [name, width])
+        (out/f"WaveLink_{name}.png").write_bytes(base64.b64decode(shot.split(",")[1]))
+        print(name, flush=True)
+    # Check rendered changes, including the glass itself and the long cyan pipes.
+    output = page.evaluate("""() => {
+      const s=window.inspection,c=s.carthage;
+      s.renderer.setSize(480,360);s.cam.aspect=4/3;
+      const sample=(id,t)=>{
+        carthageShot(s.cam,c.meta.cameras[id]);
+        updateCarthage(s,t);
+        drawCarthage(s);
+        const gl=s.renderer.getContext(), pixels=new Uint8Array(480*360*4);
+        gl.readPixels(0,0,480,360,gl.RGBA,gl.UNSIGNED_BYTE,pixels);
+        return pixels;
+      };
+      const difference=(a,b,x0,y0,x1,y1)=>{
+        let sum=0;
+        for(let x=x0;x<x1;x++)for(let y=y0;y<y1;y++){
+          const i=4*(x+y*480);
+          if(Math.abs(a[i+1]-b[i+1])>3) sum++;
+        }
+        return sum;
+      };
+      const test=(id,box)=>{
+        const before=sample(id,0);
+        return [difference(before,sample(id,.71),...box),difference(before,sample(id,5),...box)];
+      };
+      return {tunnels:test('Cam_Hero_Exterior',[0,100,95,180]),
+        hologram:test('Cam_Interface_Dome',[275,174,396,252])};
+    }""")
+    print("Moved pixels and five-second loop differences",output,flush=True)
+    for moved, reset in output.values():
+        assert moved > 30 and reset == 0
+    page.evaluate("""() => {
+      const s=window.inspection;
+      s.disposables.forEach(o=>o.dispose());disposeLyokoObject(s.scene);s.renderer.dispose();
+      delete window.inspection;
+    }""")
+    if os.environ.get("CARTHAGE_ART_ONLY"):
+        assert not errors, errors
+        return
+    page.click("[data-ly-tour]")
+    page.wait_for_function("() => document.querySelector('.carthage-tour span')?.textContent.includes(' · ')", timeout=60000)
+    page.select_option(".carthage-tour select", "Cam_Interface_Dome")
+    page.wait_for_function("() => document.querySelector('.carthage-tour span')?.textContent.startsWith('Live')")
+    page.click(".carthage-tour button")
+    page.wait_for_selector(".carthage-tour", state="detached")
+    page.click(".poster.p-lyoko .go")
+    page.click(".lobby.lyoko .primary")
+    page.wait_for_function("() => LYOKO.state?.worldReady", timeout=60000)
+    print("MATCH", page.evaluate("""() => {
+      const s=LYOKO.state;
+      if(!s.carthage || !s.webgl || s.towers.length!==2) throw Error("Wrong sector");
+      return [s.warriors[0].y,s.carthage.clock.value,s.monsters.length,s.carthage.unlocked.value];
+    }"""), flush=True)
+    page.wait_for_function("() => LYOKO.state.elapsed>1", timeout=60000)
+    page.screenshot(path=str(out/"WaveLink_match.png"))
+    page.wait_for_function("() => !LYOKO.state.warriors[LYOKO.state.meSeat].virtT", timeout=60000)
+    # Run interactions on the live match in a single event turn to sample exact phases.
+    shots = page.evaluate("""() => {
+      const s=LYOKO.state,c=s.carthage,w=s.warriors[s.meSeat],shots={};
+      if(s.towerArt.length!==1 || !c.liftParts.length || !c.buttonParts.length) throw Error("Missing animated parts");
+      const advance=dt=>{
+        s.elapsed+=dt;updateCarthage(s,s.elapsed);
+        stepVisuals(s,1/60);updateCamera(s,1/60);
+      };
+      const capture=name=>{
+        drawCarthage(s);
+        if(s.renderer.getContext().getError()) throw Error(name+" WebGL error");
+        shots[name]=s.renderer.domElement.toDataURL();
+      };
+      const activate=(pos,yaw=0)=>{
+        [w.x,w.y,w.z]=pos;
+        Object.assign(w,{vx:0,vy:0,vz:0,yaw,pitch:0,facing:yaw+Math.PI,grounded:true});
+        LYOKO.keys.add("f");handleTowerInteraction(s,w);
+        LYOKO.keys.delete("f");handleTowerInteraction(s,w);
+      };
+      activate(s.transfers[0]);
+      advance(.37);
+      if(!c.pads[0].scan.visible || w.carthageTrip?.hover<=0) throw Error("Missing transfer scan");
+      capture("Transfer");
+      advance(.4);
+      if(!c.pads[1].scan.visible || w.y!==-32) throw Error("Missing arrival");
+      capture("Arrival");
+      advance(.5);
+      activate([26,26,-46],-Math.PI/2);
+      advance(.4);
+      if(!c.keyWave.visible || c.buttonParts[0].obj.position.x<=c.buttonParts[0].base) throw Error("Key press");
+      capture("Key");
+      advance(1.2);
+      activate(s.transfers[4]);
+      advance(1.76);
+      if(Math.abs(w.y-59.991)>.01 || c.lift.maxY!==w.y || c.liftParts.some(p=>Math.abs(p.obj.position.y-p.base-w.y+38)>.001))
+        throw Error("Elevator and passenger out of sync");
+      capture("Elevator");
+      advance(2.4);
+      if(w.carthageTrip || w.y!==81.982) throw Error("Incomplete trip");
+      capture("Terrace");
+      Object.assign(w,{x:-14.5,y:14,z:-49,pitch:.38});
+      advance(.1);
+      capture("Tower");
+      return shots;
+    }""")
+    for name, shot in shots.items():
+        (out/f"WaveLink_{name}.png").write_bytes(base64.b64decode(shot.split(",")[1]))
+        print(name, flush=True)
+    assert not errors, errors
+
+
+if __name__ == "__main__":
+    m = runpy.run_path("tests/test_lyoko.py")
+    air, nodes, tmp = m["make_stations"](1, ebn0=28, key="lyoko-carthage", seed=31)
+    port = m["free_port"]()
+    srv = m["serve"](nodes[0], "127.0.0.1", port)
+    try:
+        with sync_playwright() as p:
+            browser = p.chromium.launch(headless=True, executable_path=os.environ.get("LYOKO_CHROME") or None,
+                                        args=["--use-gl=angle","--use-angle=swiftshader","--enable-webgl",
+                                              "--ignore-gpu-blocklist","--enable-unsafe-swiftshader"])
+            try:
+                check(browser, port)
+            finally:
+                browser.close()
+    finally:
+        srv.shutdown()
+        for node in nodes:
+            node.stop()
+        shutil.rmtree(tmp, ignore_errors=True)

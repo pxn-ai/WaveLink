@@ -260,6 +260,7 @@ function navLineClear(st, p, q) {
 
 // A* between two world points. Returns smoothed waypoints (excluding the start) or null.
 function navPath(st, grid, from, to, opts = {}) {
+  if(grid.layered) return carthagePath(grid,from,to);
   const start = nearestWalkable(grid, from.x, from.z, opts.snap ?? 4, from.y);
   const goalCell = nearestWalkable(grid, to.x, to.z, opts.snap ?? 4, to.y, start >= 0 ? grid.comp?.[start] ?? -1 : -1);
   if (start < 0 || goalCell < 0) return null;
@@ -337,6 +338,7 @@ function navBlockTowers(st, grid, opts = {}) {
 // Runtime Carthage navigator: built once per match on the host when an AI first needs it.
 function carthageNav(st) {
   if (st.sector !== 4) return null;
+  if(st.carthage) return st.carthageNav??=carthageGraph(st);
   if (!st.carthageNav) {
     const grid = buildNavGrid(st, {cell: LY_NAV.cell, minX: -72, maxX: 132, minZ: -86, maxZ: 120, components: false, margin: LY_NAV.margin});
     navBlockTowers(st, grid);

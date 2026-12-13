@@ -22,7 +22,7 @@ MODE_COOP = 1
 SECTORS = ("Forest", "Desert", "Ice", "Mountain", "Sector 5")
 SECTOR_RANDOM = 255
 CHARS = ("Odd", "Aelita", "Yumi", "Ulrich", "William")
-MONSTERS = ("Kankrelat", "Blok", "Hornet", "Megatank", "Krab", "Tarantula", "Creeper", "Manta")
+MONSTERS = ("Kankrelat", "Blok", "Hornet", "Megatank", "Krab", "Tarantula", "Creeper", "Manta", "Possessed William")
 
 REPEATS = 4            # send each recent event across this many consecutive packets
 MAX_EVENTS = 6         # maximum event records carried by a single state packet
@@ -57,6 +57,8 @@ EV_NAMES = {
     9: "player_hurt",  # by = mon_id, tgt = victim seat, v1 = dmg
     12: "swap",        # co-op replacement request: by = seat, tgt = char_id (255 = spectate), v1 = nonce
     13: "virt",        # (re)virtualization: by = seat, tgt = char_id, a/b/c = landing point, v1 = kind
+    17: "sector_hold",  # leased Interface input, validated by the host
+    16: "sector_key",  # Carthage switch request, validated against the sender position
     15: "ride",        # request: a = offer epoch, by = authenticated seat, tgt = driver character, v1 = action, v2 = actor character
     14: "edevirt",     # host-resolved defeat of an entity: by = killer, tgt = char_id, a/b/c = xyz, v1 = outcome
 }
@@ -300,7 +302,7 @@ def unpack_state(data: bytes):
 # Optional host mission snapshot, appended after the ordinary monster records (version 2, 36 bytes):
 #   phase (B), target char_id (B, 255 = none), n_converted (B), diverted (B), phase age in tenths (H),
 #   Scyphozoa, captive and AI-ally positions (9h, centimetres), captive HP (H), captive flags (B: high nibble ride epoch),
-#   ally HP (H), ally flags (B: low nibble original flags, high nibble ride state), registry (B: one bit per character used this match, 0x80 = AI ally),
+#   ally HP (H), ally flags (B: low nibble original flags, high nibble ride state), registry (B: bits 0..4 = characters, 0x20 = Sector 5 Key, 0x80 = AI ally),
 #   roster (4B: status | respawns_left << 3 | char_id << 5 per seat, 0xFF = no seat),
 #   corrupted-Aelita code progress in tenths of a second (B, 0..30).
 # Each corrupted warrior follows as 8 bytes: char_id | owner_seat << 3 (7 = abandoned), x, y, z (h), HP (B).
@@ -317,6 +319,55 @@ ROSTER_NONE = 0xFF
 
 def _roster_byte(b) -> bool:
     return 0 <= b <= 255 and (b & 7) <= 4 and (b >> 5) in (0, 1, 2, 3, 4, NO_CHAR)
+
+
+# Optional Sector 5 trailer. Phase also identifies the scenario. Centiseconds
+# and hundredths of a percent fit in 16 bits without changing older missions.
+SECTOR5 = struct.Struct(">BBBB6H")
+S5_PHASES = ("DEFEND", "FIND_KEY", "INTERFACE_DOWNLOAD")
+S5_STATUS = ("ACTIVE", "VICTORY", "DEFEAT")
+
+
+def clean_sector5(raw):
+    if not isinstance(raw, dict):
+        return None
+    try:
+        phase, status, running, wave = (raw[k] for k in ("phase", "status", "timerRunning", "wave"))
+        scenario = "CORE_DEFENSE" if phase == "DEFEND" else "KEY_RUN"
+        if (phase not in S5_PHASES or status not in S5_STATUS or raw["scenario"] != scenario
+                or type(running) is not bool or (running and (phase != "FIND_KEY" or status != "ACTIVE"))
+                or type(wave) is not int or wave not in (1, 2, 3)):
+            return None
+        layers = raw["coreLayers"]
+        if (not isinstance(layers, (list, tuple)) or len(layers) != 3
+                or any(type(v) is not int or not 0 <= v <= cap for v, cap in zip(layers, (1000, 1000, 500)))):
+            return None
+        result = dict(scenario=scenario, phase=phase, status=status, timerRunning=running,
+                      wave=wave, coreLayers=list(layers))
+        for key, maximum in (("timerSeconds", 150), ("downloadProgress", 100), ("aelitaDrain", 100)):
+            v = raw[key]
+            if type(v) not in (int, float) or not 0 <= v <= maximum:
+                return None
+            result[key] = round(v * 100) / 100
+        return result
+    except KeyError:
+        return None
+
+
+def pack_sector5(s):
+    return SECTOR5.pack(S5_PHASES.index(s["phase"]), S5_STATUS.index(s["status"]),
+                        s["timerRunning"], s["wave"], round(s["timerSeconds"] * 100),
+                        *s["coreLayers"], round(s["downloadProgress"] * 100), round(s["aelitaDrain"] * 100))
+
+
+def unpack_sector5(data):
+    phase, status, running, wave, timer, outer, inner, core, progress, drain = SECTOR5.unpack(data)
+    if phase >= len(S5_PHASES) or status >= len(S5_STATUS) or running > 1:
+        return None
+    return clean_sector5(dict(scenario="CORE_DEFENSE" if phase == 0 else "KEY_RUN",
+                              phase=S5_PHASES[phase], status=S5_STATUS[status], timerRunning=bool(running),
+                              wave=wave, timerSeconds=timer/100, coreLayers=[outer, inner, core],
+                              downloadProgress=progress/100, aelitaDrain=drain/100))
 
 
 def clean_mission(raw):
@@ -347,9 +398,14 @@ def clean_mission(raw):
         code = int(raw.get("code", 0))
         if not 0 <= used <= 255 or not 0 <= code <= 255:
             return None
-        return dict(phase=phase, target=target, converted=allies, diverted=int(bool(raw.get("diverted", 0))),
+        extra = {}
+        if "sector5" in raw:
+            extra["sector5"] = clean_sector5(raw["sector5"])
+            if extra["sector5"] is None:
+                return None
+        return dict(**extra, phase=phase, target=target, converted=allies, diverted=int(bool(raw.get("diverted", 0))),
                     ahp=min(300, _u16(raw["ahp"])), aflags=_u8(raw["aflags"]), age=_u16(raw["age"]),
-                    hp=min(300, _u16(raw["hp"])), flags=_u8(raw["flags"]), used=used & 0x9F,
+                    hp=min(300, _u16(raw["hp"])), flags=_u8(raw["flags"]), used=used & 0xBF,
                     roster=roster, code=min(30, code), **{k: _i16(raw[k]) / 100 for k in MISSION_AXES})
     except (ValueError, OverflowError, TypeError, KeyError, AttributeError):
         return None
@@ -363,6 +419,8 @@ def pack_mission(objective) -> bytes:
                           *roster, objective["code"])]
     for q in objective["converted"]:
         parts.append(CONVERTED.pack(q["c"] | q["o"] << 3, _i16(q["x"]), _i16(q["y"]), _i16(q["z"]), q["hp"]))
+    if "sector5" in objective:
+        parts.append(pack_sector5(objective["sector5"]))
     return b"".join(parts)
 
 
@@ -374,6 +432,13 @@ def unpack_mission(data: bytes, off: int):
     n = data[off + 2]
     if n > len(CHARS) - 1:
         return None
+    sector5 = None
+    if rest == MISSION.size + n * CONVERTED.size + SECTOR5.size:
+        sector5 = unpack_sector5(data[-SECTOR5.size:])
+        if sector5 is None:
+            return None
+        data = data[:-SECTOR5.size]
+        rest -= SECTOR5.size
     if rest == MISSION.size + n * CONVERTED.size:
         (phase, target, n, diverted, age, *vals) = MISSION.unpack_from(data, off)
         coords, (hp, bits, ahp, aflags, used, *roster), code = vals[:9], vals[9:-1], vals[-1]
@@ -392,6 +457,8 @@ def unpack_mission(data: bytes, off: int):
                    ahp=ahp, aflags=aflags)
     else:
         return None
+    if sector5 is not None:
+        raw["sector5"] = sector5
     raw.update(zip(MISSION_AXES, (v / 100 for v in coords)))
     return clean_mission(raw)
 

@@ -2237,7 +2237,13 @@ class GameHub:
                     deaths=max(0, min(255, int(dt))) if isinstance(dt, (int, float)) and not isinstance(dt, bool) else 0,
                     gone=bool(r.get("gone")),
                 ))
-        return dict(winner=winner, reason=reason, wave=wave, res=clean_res)
+        result = dict(winner=winner, reason=reason, wave=wave, res=clean_res)
+        # The reliable finish can arrive before the final periodic snapshot.
+        sector5 = L.clean_sector5(fin.get("sector5"))
+        if (sector5 and sector5["status"] != "ACTIVE" and room.get("biome") == 4
+                and room.get("o", {}).get("mode") == L.MODE_COOP):
+            result["sector5"] = sector5
+        return result
 
     def lyoko_post(self, rid: str, state: dict, events=(), mon_sync=None, finish=None) -> bool:
         """Store latest local 3D Warrior state/events (and optional Co-op monster sync or host finish)."""
@@ -2327,6 +2333,8 @@ class GameHub:
 
                     objective = L.clean_mission(mon_sync.get("mission"))
                     if objective is not None:
+                        if room.get("biome") != 4:
+                            objective.pop("sector5", None)
                         clean_ms["mission"] = objective
 
             with rt["plock"]:
@@ -2348,7 +2356,11 @@ class GameHub:
                         ms["mission"]["phase"], ms["mission"]["target"], ms["mission"]["used"],
                         ms["mission"]["aflags"] & 0xF0,
                         tuple(ms["mission"]["roster"]), tuple((q["c"], q["o"]) for q in ms["mission"]["converted"]))
-                    if key(prev_ms) != key(clean_ms):
+                    def sector5_key(ms):
+                        s = ms.get("mission", {}).get("sector5")
+                        if s:
+                            return s["phase"], s["status"], s["timerRunning"], s["coreLayers"]
+                    if key(prev_ms) != key(clean_ms) or sector5_key(prev_ms) != sector5_key(clean_ms):
                         rt["mon_force"] = True
                     rt["mon_last_wave"] = clean_ms["wave"]
                     rt["mon_sync"] = clean_ms
@@ -2583,7 +2595,8 @@ class GameHub:
                     and room["o"].get("mode") == L.MODE_COOP
                     and room["state"] in ("playing", "over")):
                 prev = rt.get("mon_sync")
-                if prev and int(prev.get("t", -1)) > int(um["t"]) and prev.get("wave", 1) == um["wave"]:
+                if prev and int(prev.get("t", -1)) > int(um["t"]) and (
+                        prev.get("wave", 1) == um["wave"] or prev.get("mission", {}).get("sector5")):
                     return
                 rt["mon_sync"] = msg_body
                 rt["mon_at"] = now_m
@@ -2597,7 +2610,8 @@ class GameHub:
                 live["last_heard"] = now_m
                 srt = self.spec_rt.setdefault(rid, {})
                 prev = srt.get("mon_sync")
-                if prev and int(prev.get("t", -1)) > int(um["t"]) and prev.get("wave", 1) == um["wave"]:
+                if prev and int(prev.get("t", -1)) > int(um["t"]) and (
+                        prev.get("wave", 1) == um["wave"] or prev.get("mission", {}).get("sector5")):
                     return
                 srt["mon_sync"] = msg_body
                 if self.spectating == rid:
@@ -2820,7 +2834,7 @@ class GameHub:
                 if not isinstance(o["results"], dict):
                     self.stats["gc_bad_live"] += 1
                     return
-                clean_res = self._clean_lyoko_finish({"players": []}, o["results"])
+                clean_res = self._clean_lyoko_finish({"biome": sector, "o": {"mode": mode}}, o["results"])
                 if clean_res is None:
                     self.stats["gc_bad_live"] += 1
                     return
