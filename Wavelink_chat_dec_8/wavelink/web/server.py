@@ -291,6 +291,11 @@ def make_handler(node):
                         mon_sync=j.get("mon"), finish=j.get("fin"),
                     )
                     return self._json({"ok": ok, "t": node.hub.host_now(j["r"])})
+                if u.path == "/api/gc/pals":
+                    j = json.loads(body)
+                    ok = node.hub.pals_post(j["r"], j.get("s") or {}, j.get("ev") or (),
+                                            world=j.get("w"), finish=j.get("fin"))
+                    return self._json({"ok": ok, "t": node.hub.host_now(j["r"])})
                 if u.path == "/api/gc":
                     return self._json(game_action(node.hub, json.loads(body)))
                 if u.path == "/api/read":

@@ -1,12 +1,12 @@
 "use strict";
 /* Game center shell: posters, invitations, live spectators, and lobbies.  The games live in
-   uno.js (UNO), race.js (Slot Rush), and lyoko.js (Code Lyoko); they register in GC.mods.
+   uno.js (UNO), race.js (Slot Rush), lyoko.js (Code Lyoko) and pals.js (Element Pals); they register in GC.mods.
    Uses app.js globals ($, S, api, toast, esc, hue, contactName). */
 
 const GC = {
   snap: null, open: false, focus: null, mods: {}, laps: 3, biome: 255,
-  lyokoMode: 1, lyokoSector: 255, lyokoChar: 0,
-  pick: { uno: new Set(), race: new Set(), lyoko: new Set() },
+  lyokoMode: 1, lyokoSector: 255, lyokoChar: 0, palsLevel: 0, palsChar: 0,
+  pick: { uno: new Set(), race: new Set(), lyoko: new Set(), pals: new Set() },
   clocks: {}, anim: 0, lyokoAnim: 0, mounted: null,
 };
 const GC_BIOMES = [
@@ -37,6 +37,21 @@ const GC_LYOKO_CHARS = [
   [3, "Ulrich", "#eab308"],
   [4, "William", "#38bdf8"],
 ];
+// Element Pals: the cast (original chibi elemental kids) and the 8 levels, all open from the start
+const GC_PALS_CHARS = [
+  [0, "Ripple", "#3b9cff", "water"],
+  [1, "Pebble", "#4caf50", "earth"],
+  [2, "Ember", "#ff5a3c", "fire"],
+  [3, "Breeze", "#ffb423", "air"],
+];
+const GC_PALS_LEVELS = ["Meadow Hop", "Tower Together", "Heavy Crate", "Plate Party", "Element Gates", "Team Lift", "Sky Steps", "Grand Finale"];
+GC.palsLevelName = (l) => `${(l | 0) + 1}. ${GC_PALS_LEVELS[l | 0] || GC_PALS_LEVELS[0]}`;
+GC.palsCharName = (c) => (GC_PALS_CHARS[c | 0] || GC_PALS_CHARS[0])[1];
+GC.palsFace = (c, size = 26) => (typeof PALS !== "undefined" && PALS.portrait ? `<img class="pa-face" src="${PALS.portrait(c | 0, size)}" alt="" width="${size}" height="${size}">` : "");
+GC.palsCharsHtml = (cur, attr) => GC_PALS_CHARS.map(([id, lbl, col, el]) =>
+  `<button type="button" ${attr}="${id}" aria-pressed="${cur === id}" style="--pc:${col}" title="${esc(lbl)} (${el})">${GC.palsFace(id)}<span>${esc(lbl)}</span></button>`).join("");
+GC.palsLevelsHtml = (cur, attr) => GC_PALS_LEVELS.map((nm, i) =>
+  `<button type="button" ${attr}="${i}" aria-pressed="${cur === i}"><b>${i + 1}</b>${esc(nm)}</button>`).join("");
 GC.lyokoModeName = (m) => (GC_LYOKO_MODES.find((x) => x[0] === m) || GC_LYOKO_MODES[0])[1];
 GC.sectorName = (s) => (GC_LYOKO_SECTORS.find((x) => x[0] === s) || GC_LYOKO_SECTORS[0])[2];
 GC.charName = (c) => (GC_LYOKO_CHARS.find((x) => x[0] === c) || GC_LYOKO_CHARS[0])[1];
@@ -117,7 +132,7 @@ GC.render = function () {
   $("#gcBtn .dot").hidden = !invites;
   if (!GC.open || !GC.snap) return;
   const room = GC.current();
-  const inGame = room && room.me_seat !== null && (room.state === "playing" || (room.state === "over" && (room.g === "race" || room.g === "lyoko")));
+  const inGame = room && room.me_seat !== null && (room.state === "playing" || (room.state === "over" && (room.g === "race" || room.g === "lyoko" || room.g === "pals")));
   if (inGame) {
     if (!GC.mods[room.g]) return;
     if (GC.mounted?.r !== room.r || GC.mounted?.spec) { GC.unmount(); GC.mounted = { r: room.r, g: room.g, spec: false }; cancelAnimationFrame(GC.anim); }
@@ -204,7 +219,9 @@ GC.renderHome = function () {
         ? `, ${esc(r.o.laps)} laps · ${esc(GC.biomeName(r.o.biome ?? 255))}`
         : r.g === "lyoko"
           ? ` · ${esc(GC.lyokoModeName(r.o.mode ?? 0))} · ${esc(GC.sectorName(r.o.sector ?? 255))}`
-          : "";
+          : r.g === "pals"
+            ? ` · level ${esc(GC.palsLevelName(r.o.level ?? 0))}`
+            : "";
       return `<div class="invite"><span class="who"><b>${esc(host)}</b> invites you to ${esc(game)}
         <small>${esc(r.seats.length)} players${extra}</small></span>
         <button class="yes" data-act="join" data-r="${esc(r.r)}">Join</button><button class="no" data-act="decline" data-r="${esc(r.r)}">Not now</button></div>`;
@@ -223,7 +240,9 @@ GC.renderHome = function () {
       ? `${GC.biomeName(r.biome)} · ${r.o?.laps || 3} laps${r.live_state === "finished" ? " · finished" : ""}`
       : r.g === "lyoko"
         ? `${GC.lyokoModeName(r.mode ?? 0)} · ${GC.sectorName(r.sector ?? 0)}${r.live_state === "finished" ? " · finished" : ""}`
-        : (r.live_state === "finished" ? "round finished" : "live round");
+        : r.g === "pals"
+          ? `${GC.palsLevelName(r.level ?? 0)}${r.live_state === "finished" ? " · cleared" : ""}`
+          : (r.live_state === "finished" ? "round finished" : "live round");
     return `<div class="invite live-row"><span class="live-badge"><i class="live-dot" aria-hidden="true"></i>LIVE</span>
       <span class="who"><b>${esc(game)}</b> · ${esc(sub)}<small>${esc(names)}</small></span>
       <button class="watch" data-act="watch" data-r="${esc(r.r)}">Watch</button></div>`;
@@ -231,6 +250,7 @@ GC.renderHome = function () {
   const liveSec = liveRows ? `<div class="live-sec"><div class="live-hdr">Live Now</div>${liveRows}</div>` : "";
   const n = (g) => GC.pick[g].size;
   const lyDisabled = GC.lyokoMode === 0 && n("lyoko") === 0;
+  const paBtnLabel = n("pals") ? `Invite ${n("pals")} to play` : "Play solo";
   const lyBtnLabel = n("lyoko") ? `Invite ${n("lyoko")} to Lyoko` : (GC.lyokoMode === 1 ? "Solo Co-op" : "Invite");
   $("#gcBody").innerHTML = `${GC.bar("Game center", "", true)}
     <div class="gc-dock">${dock}${liveSec}</div>
@@ -270,6 +290,18 @@ GC.renderHome = function () {
         <div class="row"><button class="go" data-act="invite" data-g="lyoko" ${lyDisabled ? "disabled" : ""}>${esc(lyBtnLabel)}</button>
           <span class="hint">${GC.lyokoMode === 1 ? "Solo or 1 to 3 stations" : "Pick 1 to 3 stations"}</span></div>
       </section>
+      <section class="poster p-pals">
+        <div class="pa-poster-cast" aria-hidden="true">${GC_PALS_CHARS.map(([id]) => GC.palsFace(id, 64)).join("")}</div>
+        <h2>Element <em>Pals</em></h2>
+        <p class="tag">Cute co-op puzzle platformer for 1 to 4. Stack up, push together, hold the plates and open the element gates: every level grows with your team.</p>
+        <div class="pick">${GC.pickHtml("pals")}</div>
+        <div class="pa-opts">
+          <div class="pa-chars" role="group" aria-label="Your pal">${GC.palsCharsHtml(GC.palsChar, "data-pachar")}</div>
+          <div class="pa-lvls" role="group" aria-label="Level">${GC.palsLevelsHtml(GC.palsLevel, "data-palv")}</div>
+        </div>
+        <div class="row"><button class="go" data-act="invite" data-g="pals">${esc(paBtnLabel)}</button>
+          <span class="hint">Solo (two pals, swap with Q) or 1 to 3 stations</span></div>
+      </section>
     </div>`;
   const body = $("#gcBody");
   GC.wire(body);
@@ -284,6 +316,8 @@ GC.renderHome = function () {
   body.querySelectorAll("[data-lymode]").forEach((b) => (b.onclick = () => { GC.lyokoMode = +b.dataset.lymode; GC.renderHome(); }));
   body.querySelectorAll("[data-lychar]").forEach((b) => (b.onclick = () => { GC.lyokoChar = +b.dataset.lychar; GC.renderHome(); }));
   body.querySelectorAll("[data-lysec]").forEach((b) => (b.onclick = () => { GC.lyokoSector = +b.dataset.lysec; GC.renderHome(); }));
+  body.querySelectorAll("[data-pachar]").forEach((b) => (b.onclick = () => { GC.palsChar = +b.dataset.pachar; GC.renderHome(); }));
+  body.querySelectorAll("[data-palv]").forEach((b) => (b.onclick = () => { GC.palsLevel = +b.dataset.palv; GC.renderHome(); }));
   GC.backdrop(body.querySelector(".poster.p-race canvas.bg"), GC.biome);
   GC.lyokoBackdrop(body.querySelector(".poster.p-lyoko canvas.bg"), GC.lyokoSector);
 };
@@ -294,7 +328,9 @@ GC.invite = async function (g) {
     ? { laps: GC.laps, biome: GC.biome }
     : g === "lyoko"
       ? { mode: GC.lyokoMode, sector: GC.lyokoSector, char: GC.lyokoChar }
-      : {};
+      : g === "pals"
+        ? { level: GC.palsLevel, char: GC.palsChar }
+        : {};
   const j = await GC.post({ a: "create", game: g, players, o });
   GC.pick[g].clear();
   GC.focus = j.r;
@@ -344,18 +380,19 @@ GC.lyokoBackdrop = function (cv, sectorOpt = 255) {
 // ------------------------------------------------------------------ lobby
 GC.renderLobby = function (r) {
   const me = GC.me(), host = r.h === me, game = GC.snap.games[r.g];
-  const needsSync = r.g === "race" || r.g === "lyoko";
+  const needsSync = r.g === "race" || r.g === "lyoko" || r.g === "pals";
   const synced = (a) => !needsSync || a === r.h || r.sync?.[a];
   const chars = r.o?.chars || {};
   const rows = r.seats.map((a) => {
     const st = r.st[a] || "invited";
     let txt = a === r.h ? "host" : GC_STATUS[st] || st;
     if (needsSync && st === "joined" && a !== r.h) txt = synced(a) ? "in, clock synced" : "in, syncing clock…";
-    const cBadge = r.g === "lyoko" ? `<span class="ly-wtag" style="--wc:${(GC_LYOKO_CHARS.find((x) => x[0] === (chars[a] ?? 0)) || GC_LYOKO_CHARS[0])[2]}">${esc(GC.charName(chars[a] ?? 0))}</span>` : "";
+    const cBadge = r.g === "lyoko" ? `<span class="ly-wtag" style="--wc:${(GC_LYOKO_CHARS.find((x) => x[0] === (chars[a] ?? 0)) || GC_LYOKO_CHARS[0])[2]}">${esc(GC.charName(chars[a] ?? 0))}</span>`
+      : r.g === "pals" && chars[a] !== undefined ? `<span class="pa-tag" style="--pc:${(GC_PALS_CHARS[chars[a] | 0] || GC_PALS_CHARS[0])[2]}">${GC.palsFace(chars[a], 20)}${esc(GC.palsCharName(chars[a]))}</span>` : "";
     return `<li class="${st}"><span class="dot"></span><span class="nm">${esc(GC.name(r, a))}${a === me ? " (you)" : ""}${cBadge}</span><span class="st">${esc(txt)}</span></li>`;
   }).join("");
   const joined = r.seats.filter((a) => r.st[a] === "joined");
-  const minP = (r.g === "lyoko" && r.o?.mode === 1) ? 1 : 2;
+  const minP = ((r.g === "lyoko" && r.o?.mode === 1) || r.g === "pals") ? 1 : 2;
   const ready = joined.length >= minP && joined.every(synced);
   let acts = "", note = "";
   if (r.state === "closed") {
@@ -364,20 +401,24 @@ GC.renderLobby = function (r) {
   } else if (r.state === "invited") {
     acts = `<button class="primary" data-act="join" data-r="${esc(r.r)}">Join</button><button class="gc-ghost" data-act="decline" data-r="${esc(r.r)}">Not now</button>`;
   } else if (host) {
-    const verb = r.g === "lyoko" ? `Virtualize (${joined.length})` : `Start with ${joined.length} players`;
+    const verb = r.g === "lyoko" ? `Virtualize (${joined.length})`
+      : r.g === "pals" ? (joined.length === 1 ? `Play level ${(r.o?.level ?? 0) + 1} solo` : `Play level ${(r.o?.level ?? 0) + 1} with ${joined.length} pals`)
+        : `Start with ${joined.length} players`;
     acts = `<button class="primary" data-act="start" data-r="${esc(r.r)}" ${ready ? "" : "disabled"}>${esc(verb)}</button>
       <button class="gc-ghost" data-act="leave" data-r="${esc(r.r)}">Close room</button>`;
     note = joined.length < minP ? "Start becomes available when someone joins. Stations that haven't answered stay out."
-      : !ready ? "Waiting for the clock sync (a few pings over the air)." : "Choose your Warrior below before virtualizing.";
+      : !ready ? "Waiting for the clock sync (a few pings over the air)."
+        : r.g === "pals" ? "Pick the level and your pal. Everyone can change pals until you start." : "Choose your Warrior below before virtualizing.";
   } else {
     acts = `<button class="gc-ghost" data-act="leave" data-r="${esc(r.r)}">Leave</button>`;
-    note = `${GC.name(r, r.h)} starts the game. Pick your Warrior above.`;
+    note = `${GC.name(r, r.h)} starts the game. Pick your ${r.g === "pals" ? "pal" : "Warrior"} above.`;
   }
   const activeBiome = r.biome !== null && r.biome !== undefined ? r.biome : (r.g === "lyoko" ? (r.o?.sector ?? 255) : (r.o?.biome ?? 255));
   const loc = r.g === "lyoko" ? GC.sectorName(activeBiome) : GC.biomeName(activeBiome);
   const sub = r.state === "closed" ? "Room closed"
     : r.g === "race" ? `${r.o.laps} laps · ${loc}, ${GC.name(r, r.h)} is hosting`
       : r.g === "lyoko" ? `${GC.lyokoModeName(r.o?.mode ?? 0)} · ${loc}, ${GC.name(r, r.h)} is hosting`
+      : r.g === "pals" ? `Level ${GC.palsLevelName(r.o?.level ?? 0)}, ${GC.name(r, r.h)} is hosting`
         : `${GC.name(r, r.h)} is hosting and deals`;
   let locPick = "";
   if (host && r.g === "race" && r.state === "lobby") {
@@ -393,8 +434,13 @@ GC.renderLobby = function (r) {
       ? `<div class="ly-chars" role="group" aria-label="Your Warrior">${GC_LYOKO_CHARS.map(([id, lbl, col]) =>
         `<button type="button" data-lobby-lychar="${id}" aria-pressed="${myChar === id}"><i style="--wc:${col}"></i>${esc(lbl)}</button>`).join("")}</div>` : "";
     locPick = `<div class="ly-opts lobby-lyopts">${hostPick}${charPick}</div>`;
+  } else if (r.g === "pals" && r.state === "lobby") {
+    const hostPick = host ? `<div class="pa-lvls" role="group" aria-label="Level">${GC.palsLevelsHtml(r.o?.level ?? 0, "data-lobby-palv")}</div>` : "";
+    const charPick = r.st[me] === "joined"
+      ? `<div class="pa-chars" role="group" aria-label="Your pal">${GC.palsCharsHtml(chars[me] ?? (r.seats.indexOf(me) % 4), "data-lobby-pachar")}</div>` : "";
+    locPick = `<div class="pa-opts lobby-paopts">${hostPick}${charPick}</div>`;
   }
-  const hasBg = r.g === "race" || r.g === "lyoko";
+  const hasBg = r.g === "race" || r.g === "lyoko";        // (Element Pals: a CSS sky)
   $("#gcBody").innerHTML = `<div class="lobby-bg ${r.g}">${hasBg ? "<canvas></canvas>" : ""}</div>
     ${GC.bar(`<button class="gc-ghost" data-act="home">Game center</button>`)}
     <div class="lobby ${r.g}"><h3>${esc(game)}</h3><p class="sub">${esc(sub)}</p>${locPick}<ul>${rows}</ul>
@@ -408,6 +454,12 @@ GC.renderLobby = function (r) {
     GC.post({ a: "opts", r: r.r, o: { sector: +b.dataset.lobbyLysec } }).catch((e) => toast(e.message))));
   $("#gcBody").querySelectorAll("[data-lobby-lychar]").forEach((b) => (b.onclick = () =>
     GC.post({ a: "char", r: r.r, c: +b.dataset.lobbyLychar }).catch((e) => toast(e.message))));
+  $("#gcBody").querySelectorAll("[data-lobby-palv]").forEach((b) => (b.onclick = () =>
+    GC.post({ a: "opts", r: r.r, o: { level: +b.dataset.lobbyPalv } }).catch((e) => toast(e.message))));
+  $("#gcBody").querySelectorAll("[data-lobby-pachar]").forEach((b) => (b.onclick = () => {
+    GC.palsChar = +b.dataset.lobbyPachar;
+    GC.post({ a: "char", r: r.r, c: +b.dataset.lobbyPachar }).catch((e) => toast(e.message));
+  }));
   if (r.g === "race") GC.backdrop($("#gcBody .lobby-bg canvas"), activeBiome);
   if (r.g === "lyoko") GC.lyokoBackdrop($("#gcBody .lobby-bg canvas"), activeBiome);
 };
