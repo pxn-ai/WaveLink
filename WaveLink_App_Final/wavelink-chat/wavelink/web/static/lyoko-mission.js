@@ -67,7 +67,7 @@ function missionControlsWarrior(st,w) {
 function missionAge(st) {
   const m=st.mission;
   if(!m) return 0;
-  return st.isHost ? m.age : m.age+Math.max(0,(st.elapsed||0)-(m.ageAt||0));
+  return st.isHost || st.freeRoam ? m.age : m.age+Math.max(0,(st.elapsed||0)-(m.ageAt||0));
 }
 
 function makeMissionActors(st, snapshot) {
@@ -677,7 +677,7 @@ function stepCodeRunner(st,w,index,dt) {
       if(w.terminalPrep<.32 || Math.abs(Math.sin(w.yaw/2))>.2) return;
       w.codeTime=(w.codeTime||0)+dt;
       if(w.codeTime>=LY_CODE_TIME) {
-        if(index===1) finishMatch(st,"X.A.N.A.","Code XANA accepted. Tower activated.");
+        if(index===1) finishMatch(st,"X.A.N.A.","Code XANA accepted. Sector destroyed.","ENDING_CODE_XANA");
         else triggerCodeLyoko(st,w);
       }
     }

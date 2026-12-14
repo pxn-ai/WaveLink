@@ -265,7 +265,7 @@ class Sector5TravelSequence {
       carthageNav:null,warriorNav:null,seaMat:null,footprint:null,scyArt:null,ride:null,
       towerMesh:null,towerArt:[],interior:null,exterior:null,director:null,monsters:[],projectiles:[],
       fxPulses:[],voxels:[],pendingCasts:null,wave:1,noticeState:null,actionHint:"",interaction:"",
-      camFrom:null,captureView:null,heldCam:0,terminalCam:0,outEvents:[],deactivated:false});
+      camFrom:null,captureView:null,heldCam:0,terminalCam:0,outEvents:[],deactivated:!!st.freeRoam});
     for(const w of st.warriors) {
       Object.assign(w,{remote:null,vehicleT:0,abilityT:0,vehicleHp:0,capture:null,passengerOf:null,
         inTower:false,missionPosition:null,carthageTrip:null,navRoute:null,brain:null,corrupt:false});

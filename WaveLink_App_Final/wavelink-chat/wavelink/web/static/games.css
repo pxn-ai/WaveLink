@@ -1279,3 +1279,15 @@
 .ly-exits b { color:#65ebff; margin-right:8px; }
 .ly-exits small { color:#94dce7; float:right; }
 .ly-exits button[data-close],.ly-exits button[data-finish] { grid-column:1/-1; text-align:center; }
+
+/* Surface-sector endings share the existing result dialog and touch layout. */
+.ly-ending :is(.ly-hud,.ly-spec-bar,.ly-specctl,.ly-keys,.ly-transit,.gc-bar) { visibility:hidden; }
+.ly-ending .ly-flash { background:radial-gradient(ellipse,#fff,#79efff); transition:none; }
+.ly-ending .ly-modal { z-index:7; background:rgba(2,10,24,.53); }
+.ly-ending .ly-modal .box { --signal:#63eaff; border-color:var(--signal); padding:30px 20px; }
+.ly-ending .ly-modal .lost { --signal:#ff6878; box-shadow:0 0 42px #ff1e2d33; }
+.ly-ending .ly-modal h3 { margin:8px 0; color:white; font-size:clamp(30px,5vw,44px); }
+.ly-ending .ly-verdict { font:700 13px monospace; color:var(--signal); letter-spacing:.24em; }
+.ly-ending .ly-modal .sub { margin:10px 0 22px; }
+.ly-ending .acts button { min-height:44px; }
+.ly-ending .acts button:disabled { opacity:.55; cursor:default; }
