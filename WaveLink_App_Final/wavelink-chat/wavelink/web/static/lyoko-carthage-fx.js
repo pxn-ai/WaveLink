@@ -10,6 +10,7 @@ function carthageMaterial(info, lights, clock, unlocked, zone, assets) {
   const transparent=["TUNNEL","SHIELD","SCREEN","BARRIER","GRID"].includes(effect);
   const uniforms={
     time:clock, unlocked, hitUntil:{value:-1},
+    tunnelAxis:{value:new T.Vector2()},tunnelOpen:{value:0},railY:{value:-100},
     pattern:{value:effect==="TUNNEL"?assets.packets:assets.hologram},
     illum:{value:zone==="hangar" ? (name.startsWith("Skid |") ? 1.22 : .42) :
       zone==="zone" ? (name.startsWith("Key |") ? .35 : .51) : zone==="core" ? .62 : zone==="arena" ? .9 : .9},
@@ -41,6 +42,8 @@ function carthageMaterial(info, lights, clock, unlocked, zone, assets) {
       uniform sampler2D pattern;
       uniform float power,time,metal,rough,illum,hitUntil;
       uniform bool unlocked;
+      uniform vec2 tunnelAxis;
+      uniform float tunnelOpen,railY;
       #ifdef SOLID
         uniform vec4 sources[N_LIGHTS],lightDir[N_LIGHTS];
         uniform vec3 lightColor[N_LIGHTS];
@@ -112,6 +115,17 @@ function carthageMaterial(info, lights, clock, unlocked, zone, assets) {
           // The blue emission is added to the transparent substrate in Blender.
           alpha=min(.99,.52+.45*density);
           rgb=(vec3(.00605,.13014,1.)*.45*(1.-density)+rgb*vec3(1.3,.95,1.9)*density)/alpha;
+          // Four arms are batched in one mesh. Select one by signed distance
+          // along its Blender axis, leaving the other three packet flows live.
+          float along=dot(P.xz,tunnelAxis);
+          if(along>93. && tunnelOpen>0.){
+            float front=mix(90.,314.,tunnelOpen)-along;
+            float open=smoothstep(-3.,4.,front);
+            float wave=exp(-.17*front*front);
+            float stripe=line(fract(along/12.)-.5,.012);
+            alpha=mix(alpha,.105+.39*stripe,open)+.58*wave;
+            rgb=mix(rgb,vec3(.05,.78,1.45)*(1.+stripe*2.5),open)+vec3(2.8,5.,5.6)*wave;
+          }
         #elif defined(SCREEN)
           alpha=texture2D(pattern,vec2(tex.x,tex.y-phase)).r;
           rgb*=vec3(.96,.77,1.16);
@@ -141,6 +155,10 @@ function carthageMaterial(info, lights, clock, unlocked, zone, assets) {
           if(unlocked) rgb=vec3(.02,.68,.95);
         #elif defined(LUMINOUS) && !defined(ROOM_CORE)
           rgb*=vec3(1.46,1.29,1.84);
+        #endif
+        #if defined(ROOM_LIFT) || defined(ROOM_INTERFACE)
+          if(railY>0. && abs(P.x)<4. && abs(P.z+48.)<3.6)
+            rgb+=vec3(.24,2.8,4.1)*exp(-.45*pow(abs(P.y-railY),2.));
         #endif
         #if defined(SHIELD) || defined(HEART)
           // Linear-light #FF2A3C goes through the existing HDR bright pass.

@@ -885,7 +885,7 @@ LYOKO.show = function (room, box) {
   const spec = !!room.spectator;
   const meSeat = room.me_seat ?? null;
   const mode = room.o?.mode ?? room.mode ?? 0;
-  const sector = (room.biome !== null && room.biome !== undefined) ? room.biome : (room.sector ?? 0);
+  const sector = room.mon_sync?.mission?.travel?.world ?? room.biome ?? room.sector ?? 0;
   const seed = room.seed ?? 1337;
   const players = room.players || [];
   const names = room.names || {};
@@ -895,7 +895,7 @@ LYOKO.show = function (room, box) {
     <canvas class="ly-world"></canvas>
     <div class="ly-flash"></div>
     ${GC.bar(
-      `${spec ? '<span class="spec-badge">Spectator</span>' : ""}<span class="ly-game-title">Code Lyoko · </span>${esc(LY_SECTORS[sector]?.name || "Sector")}`,
+      `${spec ? '<span class="spec-badge">Spectator</span>' : ""}<span class="ly-game-title">Code Lyoko · </span><span id="lySectorName">${esc(LY_SECTORS[sector]?.name || "Sector")}</span>`,
       `<button type="button" class="gc-ghost" data-act="${spec ? "unwatch" : "leave"}" data-r="${esc(room.r)}" aria-label="${spec ? "Leave" : "Leave mission"}">Leave${spec ? "" : '<span class="ly-leave-label">mission</span>'}</button>`,
       true,
     )}
@@ -972,6 +972,7 @@ LYOKO.show = function (room, box) {
     cv,
     dom: {
       roomEl: box.querySelector(".lyoko-room"),
+      sectorName: box.querySelector("#lySectorName"),
       flash: box.querySelector(".ly-flash"),
       wName: box.querySelector("#lyWName"),
       lpWrap: box.querySelector("#lyLpWrap"),
@@ -1132,7 +1133,8 @@ LYOKO.show = function (room, box) {
       scene.fog = new T.FogExp2(sec.fog, sec.fogDensity || 0.0058);
 
       const cam = new T.PerspectiveCamera(56, (cv.clientWidth || 640) / Math.max(1, cv.clientHeight || 400), 0.12, 2400);
-      scene.add(new T.HemisphereLight(sec.hemiSky, sec.hemiGround, 1.05));
+      const hemi=new T.HemisphereLight(sec.hemiSky, sec.hemiGround, 1.05);
+      scene.add(hemi);
 
       const gl = renderer.getContext();
       const dbgExt = gl && gl.getExtension && gl.getExtension("WEBGL_debug_renderer_info");
@@ -1163,6 +1165,7 @@ LYOKO.show = function (room, box) {
       const rim = new T.DirectionalLight(sec.edge, 0.58);
       rim.position.set(-sdx * 38, 22, -sdz * 38);
       scene.add(rim);
+      st.worldLights=[hemi,sun,rim];
 
       st.renderer = renderer;
       st.scene = scene;
@@ -1216,6 +1219,9 @@ function disposeLyokoObject(root, sharedState) {
   const resources = new Set();
   const bitmaps = new Set();
   root?.traverse((obj) => {
+    // Hoverboards and Mantas share the cached vehicle's geometry, material and
+    // ImageBitmap across player models, pickups and successive sector maps.
+    if (root!==sharedState?.scene && sharedState?.vehicleParts?.has(obj.geometry)) return;
     if (obj.geometry && !obj.isSprite) resources.add(obj.geometry);
     if (obj.skeleton) resources.add(obj.skeleton);
     if (!obj.material) return;
@@ -1278,7 +1284,7 @@ LYOKO.syncTouchOverlay = function () {
   const blocked = (typeof GCCHAT !== "undefined" && GCCHAT.open)
     || (typeof S !== "undefined" && S.dashOpen)
     || !!document.querySelector(".sheet");
-  st.dom.touch.hidden = !!blocked || st.matchOver;
+  st.dom.touch.hidden = !!blocked || st.matchOver || !!st.travel?.locked;
 };
 
 function onWindowResize() { if (LYOKO.state) resizeRenderer(LYOKO.state); }
@@ -1305,7 +1311,7 @@ function wireControls(st) {
 
   cv.addEventListener("contextmenu", (e) => e.preventDefault());
   cv.addEventListener("mousedown", (e) => {
-    if (st.matchOver) return;
+    if (st.matchOver || st.travel?.locked) return;
     if (st.spec || st.viewSpectate) {
       st.draggingLook = true;
       st.lastMouse = { x: e.clientX, y: e.clientY };
@@ -1500,6 +1506,7 @@ LYOKO.onKey = function (e) {
   const st = LYOKO.state;
   if (!st || st.matchOver) return false;
   const k = e.key.toLowerCase();
+  if(st.travel?.key(k)) return true;
   if (st.spec) {
     if (k === "0" || k === "f") { setSpecCam(st, -1); return true; }
     if (["1", "2", "3", "4"].includes(k)) {
@@ -1561,6 +1568,7 @@ function lifeLocked(w) { return !!(w && (w.virtT > 0 || w.gone)); }
 function attackLocked(w) { return !!(w && (w.virtT > 0 || w.protectT > 0 || w.gone)); }
 
 function triggerJump(st) {
+  if(st.travel?.locked) return;
   const me = st.warriors[st.meSeat];
   if (!me || !me.alive || missionControlsWarrior(st,me) || me.carthageTrip || me.frozenT>0 || lifeLocked(me)) return;
   if (me.passengerOf!=null) return;
@@ -1572,7 +1580,7 @@ function triggerJump(st) {
 
 function firePrimary(st) {
   const me = st.warriors[st.meSeat];
-  if (!st.worldReady || !me || !me.alive || missionControlsWarrior(st,me) || me.frozenT>0 || attackLocked(me) || (me.inTower && !canFireInside(st,me)) || me.fireCd > 0 || (me.charId===4 && me.abilityT>0)) return;
+  if (st.travel?.locked || !st.worldReady || !me || !me.alive || missionControlsWarrior(st,me) || me.frozenT>0 || attackLocked(me) || (me.inTower && !canFireInside(st,me)) || me.fireCd > 0 || (me.charId===4 && me.abilityT>0)) return;
   if (me.passengerOf!=null || me.carthageTrip) return;
   const cd = LY_CHARS[me.charId] || LY_CHARS[0];
   if (me.charId===2 && st.projectiles.filter(p=>p.ownerSeat===me.seat && p.kind===2 && !p.isMon).length>=2) return;
@@ -1625,6 +1633,7 @@ function activateWarriorAbility(st,w,target=null,broadcast=true) {
 }
 
 function triggerAbility(st) {
+  if(st.travel?.locked) return;
   const me=st.warriors[st.meSeat];
   if(!st.worldReady || !me?.alive || missionControlsWarrior(st,me) ||
      me.carthageTrip || me.frozenT>0 || me.inTower || attackLocked(me)) return;
@@ -1939,13 +1948,35 @@ function stepFrame(st, now) {
   }
 
   if (!st.worldReady) return;
-  st.elapsed += dt;
+  st.elapsed += st.travel?.locked?clamp(rawDt,.001,.25):dt;
+  st.travel?.tick();
+  if(!st.worldReady) return;
   if(st.sector5) st.sector5.realDt=Math.max(0,rawDt);
   if(st.carthage) updateCarthage(st,st.elapsed);
   if (st.skyMat) st.skyMat.uniforms.uTime.value = st.elapsed;
   if (st.seaMat) st.seaMat.uniforms.uTime.value = st.elapsed;
 
   tickLifeTimers(st, dt);
+  if(!st.travel?.locked) stepLyokoSimulation(st,dt);
+  stepVisuals(st, dt);
+  updateCamera(st, dt);
+  updateHud(st);
+  drawRadar(st);
+  st.travel?.display();
+
+  if (st.renderer && st.scene && st.cam) {
+    if(st.carthage) drawCarthage(st);
+    else st.renderer.render(st.scene, st.cam);
+  } else {
+    draw2DFallback(st);
+  }
+  if (!st.spec && st.meSeat !== null && !st.matchOver && now - st.lastPost >= 50) {
+    st.lastPost = now;
+    postLocalState(st);
+  }
+}
+
+function stepLyokoSimulation(st,dt) {
   // Movement sweeps subdivide by distance so fast flight cannot skip thin surfaces.
   if (!st.spec && !st.matchOver && st.meSeat !== null) {
     stepLocalPlayer(st, dt);
@@ -1959,23 +1990,6 @@ function stepFrame(st, now) {
   stepProjectiles(st, dt);
   stepCoopMonsters(st, dt);
   stepModeRules(st, dt);
-  stepVisuals(st, dt);
-  updateCamera(st, dt);
-  updateHud(st);
-  drawRadar(st);
-
-  if (st.renderer && st.scene && st.cam) {
-    if(st.carthage) drawCarthage(st);
-    else st.renderer.render(st.scene, st.cam);
-  } else {
-    draw2DFallback(st);
-  }
-
-  // Post local state at ~20 Hz (hub broadcasts 34B DGRAM on TD-CDMA cycle)
-  if (!st.spec && st.meSeat !== null && !st.matchOver && now - st.lastPost >= 50) {
-    st.lastPost = now;
-    postLocalState(st);
-  }
 }
 
 // Lifecycle timers for every warrior entity on this station.
@@ -2722,8 +2736,9 @@ function cameraWarrior(st) {
   return target?.alive && !target.gone ? target : null;
 }
 
-function updateCamera(st) {
+function updateCamera(st,dt,gameplayOnly=false) {
   if (!st.cam) return;
+  if(!gameplayOnly && st.travel?.art?.camera()) return;
   const finishSky = () => {
     if (st.skyMesh) st.skyMesh.position.set(st.cam.position.x, 0, st.cam.position.z);
     if (st.forestCanopy) st.forestCanopy.position.set(st.cam.position.x, 0, st.cam.position.z);
@@ -3539,6 +3554,8 @@ LYOKO.onEvent = function (ev, data) {
       } else if (e.k === "mon_hit" && st.mode === 1) {
         const mon = st.monsters.find((m) => (m.id & 255) === e.tgt);
         if (mon && (st.spec || e.by !== st.meSeat)) damageMonster(st, mon, (e.v2 & 1) ? e.v1 / 2 : e.v1, !!(e.v2 & 1), e.by, !!(e.v2 & 2));
+      } else if(e.k==="sector_trip" && st.isHost && st.mode===1 && e.by===data.s) {
+        st.travel?.accept(w,data.state,e.v1,e.v2);
       } else if(e.k==="sector_hold" && st.sector5 && w && e.by===data.s) {
         st.sector5.remoteInput(w,data.state,e.v1===1);
       } else if(e.k==="sector_key" && st.carthage && e.by===data.s && w && data.state &&
@@ -3586,9 +3603,17 @@ function flushPendingVirt(st) {
 LYOKO.applyMonSync = function (ms, restoring=false) {
   const st = LYOKO.state;
   if (!st || st.mode !== 1 || !ms || (st.isHost && !st.spec && !restoring)) return;
-  if (!st.worldReady) { st.pendingMonSync=ms; return; }
-  if(st.sector5 && !ms.mission?.sector5) return;
   if(!restoring && st.monSyncT!=null && ms.t<st.monSyncT) return;
+  if (!st.worldReady) {
+    if(!st.pendingMonSync || ms.t>=st.pendingMonSync.t) st.pendingMonSync=ms;
+    return;
+  }
+  const trip=ms.mission?.travel;
+  if(st.travel && trip && trip.world!==st.sector) {
+    if(trip.serial>st.travel.serial) return st.travel.changeWorld(trip.world,ms);
+    return;
+  }
+  if(st.sector5 && !ms.mission?.sector5) return;
   if (ms.wave !== undefined) st.wave = ms.wave;
   if (ms.tower_pct !== undefined) st.towerPct = ms.tower_pct;
   if (ms.team_score !== undefined) st.teamScore = ms.team_score;

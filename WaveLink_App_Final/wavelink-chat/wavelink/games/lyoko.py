@@ -57,6 +57,7 @@ EV_NAMES = {
     9: "player_hurt",  # by = mon_id, tgt = victim seat, v1 = dmg
     12: "swap",        # co-op replacement request: by = seat, tgt = char_id (255 = spectate), v1 = nonce
     13: "virt",        # (re)virtualization: by = seat, tgt = char_id, a/b/c = landing point, v1 = kind
+    18: "sector_trip",  # guest travel request, verified by host against player position
     17: "sector_hold",  # leased Interface input, validated by the host
     16: "sector_key",  # Carthage switch request, validated against the sender position
     15: "ride",        # request: a = offer epoch, by = authenticated seat, tgt = driver character, v1 = action, v2 = actor character
@@ -328,6 +329,51 @@ S5_PHASES = ("DEFEND", "FIND_KEY", "INTERFACE_DOWNLOAD")
 S5_STATUS = ("ACTIVE", "VICTORY", "DEFEAT")
 
 
+# A tagged travel trailer follows the optional objective. Age is measured
+# in host milliseconds and the SCIPIO pickup point uses signed centimetres.
+TRAVEL = struct.Struct(">BBBBBHIhhh")
+TRAVEL_STATES = ("SURFACE", "SCIPIO", "TRANSPORTER_IN", "ARENA_GATE_OPEN",
+                 "ELEVATOR_ASCENT", "TERRACE", "TUNNEL_OPENING", "TUNNEL_EXIT", "SURFACE_ARRIVAL")
+
+
+def clean_travel(t):
+    if not isinstance(t, dict):
+        return None
+    state, world, target = t.get("state"), t.get("world"), t.get("targetSector")
+    if state not in TRAVEL_STATES or type(world) is not int or world not in range(5):
+        return None
+    if (world < 4) != (state in ("SURFACE", "SCIPIO", "SURFACE_ARRIVAL")):
+        return None
+    if target is not None and (type(target) is not int or target not in range(5)):
+        return None
+    if state in ("TUNNEL_OPENING", "TUNNEL_EXIT"):
+        if target not in range(4):
+            return None
+    elif target != {"SCIPIO": 4, "SURFACE_ARRIVAL": world}.get(state):
+        return None
+    serial, age, started, origin = (t.get(k) for k in ("serial", "age", "started", "origin"))
+    if (type(serial) is not int or not 0 <= serial <= 65535 or type(started) is not bool
+            or type(age) is not int or not 0 <= age < 1 << 32 or not isinstance(origin, (list, tuple))
+            or len(origin) != 3 or any(type(x) not in (int, float) or not -327.68 <= x <= 327.67 for x in origin)):
+        return None
+    return dict(state=state, world=world, targetSector=target, serial=serial, age=age,
+                started=started, origin=[round(x, 2) for x in origin])
+
+
+def pack_travel(t):
+    target = t["targetSector"]
+    return TRAVEL.pack(0xA5, TRAVEL_STATES.index(t["state"]), t["world"], 255 if target is None else target,
+                       t["started"], t["serial"], t["age"], *(round(x * 100) for x in t["origin"]))
+
+
+def unpack_travel(data):
+    tag, state, world, target, started, serial, age, *origin = TRAVEL.unpack(data)
+    if tag != 0xA5 or state >= len(TRAVEL_STATES) or started > 1:
+        return None
+    return clean_travel(dict(state=TRAVEL_STATES[state], world=world, targetSector=None if target == 255 else target,
+                             started=bool(started), serial=serial, age=age, origin=[x/100 for x in origin]))
+
+
 def clean_sector5(raw):
     if not isinstance(raw, dict):
         return None
@@ -399,6 +445,10 @@ def clean_mission(raw):
         if not 0 <= used <= 255 or not 0 <= code <= 255:
             return None
         extra = {}
+        if "travel" in raw:
+            extra["travel"] = clean_travel(raw["travel"])
+            if extra["travel"] is None:
+                return None
         if "sector5" in raw:
             extra["sector5"] = clean_sector5(raw["sector5"])
             if extra["sector5"] is None:
@@ -421,6 +471,8 @@ def pack_mission(objective) -> bytes:
         parts.append(CONVERTED.pack(q["c"] | q["o"] << 3, _i16(q["x"]), _i16(q["y"]), _i16(q["z"]), q["hp"]))
     if "sector5" in objective:
         parts.append(pack_sector5(objective["sector5"]))
+    if "travel" in objective:
+        parts.append(pack_travel(objective["travel"]))
     return b"".join(parts)
 
 
@@ -432,6 +484,13 @@ def unpack_mission(data: bytes, off: int):
     n = data[off + 2]
     if n > len(CHARS) - 1:
         return None
+    travel = None
+    if rest - MISSION.size - n * CONVERTED.size in (TRAVEL.size, TRAVEL.size + SECTOR5.size):
+        travel = unpack_travel(data[-TRAVEL.size:])
+        if travel is None:
+            return None
+        data = data[:-TRAVEL.size]
+        rest -= TRAVEL.size
     sector5 = None
     if rest == MISSION.size + n * CONVERTED.size + SECTOR5.size:
         sector5 = unpack_sector5(data[-SECTOR5.size:])
@@ -457,6 +516,8 @@ def unpack_mission(data: bytes, off: int):
                    ahp=ahp, aflags=aflags)
     else:
         return None
+    if travel is not None:
+        raw["travel"] = travel
     if sector5 is not None:
         raw["sector5"] = sector5
     raw.update(zip(MISSION_AXES, (v / 100 for v in coords)))

@@ -2332,7 +2332,15 @@ class GameHub:
                     )
 
                     objective = L.clean_mission(mon_sync.get("mission"))
-                    if objective is not None:
+                    prev_ms = rt.get("mon_sync") or {}
+                    if (prev_ms.get("mission", {}).get("travel") and (
+                            int(tms) < prev_ms["t"] or not objective or "travel" not in objective)):
+                        # HTTP posts can finish out of order during a map load.
+                        clean_ms = None
+                    elif objective is not None:
+                        if "travel" in objective and objective["travel"]["world"] != room.get("biome"):
+                            room["biome"] = objective["travel"]["world"]
+                            room["o"].pop("layout", None)
                         if room.get("biome") != 4:
                             objective.pop("sector5", None)
                         clean_ms["mission"] = objective
@@ -2360,7 +2368,11 @@ class GameHub:
                         s = ms.get("mission", {}).get("sector5")
                         if s:
                             return s["phase"], s["status"], s["timerRunning"], s["coreLayers"]
-                    if key(prev_ms) != key(clean_ms) or sector5_key(prev_ms) != sector5_key(clean_ms):
+                    def travel_key(ms):
+                        trip = ms.get("mission", {}).get("travel")
+                        return (trip["serial"], trip["started"]) if trip else None
+                    if (key(prev_ms) != key(clean_ms) or sector5_key(prev_ms) != sector5_key(clean_ms)
+                            or travel_key(prev_ms) != travel_key(clean_ms)):
                         rt["mon_force"] = True
                     rt["mon_last_wave"] = clean_ms["wave"]
                     rt["mon_sync"] = clean_ms
@@ -2596,8 +2608,13 @@ class GameHub:
                     and room["state"] in ("playing", "over")):
                 prev = rt.get("mon_sync")
                 if prev and int(prev.get("t", -1)) > int(um["t"]) and (
-                        prev.get("wave", 1) == um["wave"] or prev.get("mission", {}).get("sector5")):
+                        prev.get("wave", 1) == um["wave"] or prev.get("mission", {}).get("sector5")
+                        or prev.get("mission", {}).get("travel")):
                     return
+                travel = um.get("mission", {}).get("travel")
+                if travel and travel["world"] != room.get("biome"):
+                    room["biome"] = travel["world"]
+                    room["o"].pop("layout", None)
                 rt["mon_sync"] = msg_body
                 rt["mon_at"] = now_m
                 emit_msg = dict(r=rid, **msg_body)
@@ -2611,8 +2628,13 @@ class GameHub:
                 srt = self.spec_rt.setdefault(rid, {})
                 prev = srt.get("mon_sync")
                 if prev and int(prev.get("t", -1)) > int(um["t"]) and (
-                        prev.get("wave", 1) == um["wave"] or prev.get("mission", {}).get("sector5")):
+                        prev.get("wave", 1) == um["wave"] or prev.get("mission", {}).get("sector5")
+                        or prev.get("mission", {}).get("travel")):
                     return
+                travel = um.get("mission", {}).get("travel")
+                if travel and travel["world"] != live.get("sector"):
+                    live["sector"] = travel["world"]
+                    live["layout"] = None
                 srt["mon_sync"] = msg_body
                 if self.spectating == rid:
                     emit_msg = dict(r=rid, **msg_body)

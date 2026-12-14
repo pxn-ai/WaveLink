@@ -165,7 +165,7 @@ function updateCarthage(st,seconds) {
     Object.assign(box,{minX:lo[0]+dx,maxX:hi[0]+dx,minY:lo[1]+dy,maxY:hi[1]+dy,
       minZ:lo[2]+dz,maxZ:hi[2]+dz});
   }
-  if(st.warriors) {
+  if(st.warriors && !st.travel?.locked) {
     const actors=missionEntities(st);
     updateCarthageTrips(st,actors);
     if(!st.matchOver && !c.unlocked.value) carthageTrapHits(st,actors);
@@ -267,11 +267,12 @@ function carthageContacts(st,p,r,h) {
 
 function carthageLink(st,w) {
   return st.transfers.findIndex(([x,y,z],i)=>Math.hypot(w.x-x,w.z-z)<2 && Math.abs(w.y-y)<2 &&
-    (i<4 || (!st.carthage.rider && (i===5 || st.carthage.lift.maxY===38))));
+    (i<4 || (!st.carthage.rider && (i===5 || (st.carthage.lift.maxY===38 && (!st.travel || st.travel.canAscend))))));
 }
 
 function startCarthageTrip(st,w,i) {
   const c=st.carthage;
+  if(i===4 && st.travel && st.mode===1) return false; // The host boards the whole party together.
   if(i<0 || w.carthageTrip || (i>=4 && c.rider)) return false;
   const trip=w.carthageTrip={i,start:c.time,from:[w.x,w.y,w.z]};
   w.vx=w.vy=w.vz=w.aiSpeed=0;
@@ -353,7 +354,10 @@ function updateCarthageTrips(st,actors) {
       w.y=c.lift.maxY;
       if(t<board+travel+(up?.65:.12)) continue;
       c.rider=null;
-      if(!up) w.yaw=-Math.PI/2;
+      if(!up) {
+        w.yaw=-Math.PI/2;
+        if(st.travel) st.travel.holdBoard=true;
+      }
     }
     [w.x,w.y,w.z]=dest;
     w.carthageTrip=null;
