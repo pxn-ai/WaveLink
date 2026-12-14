@@ -453,8 +453,9 @@ class GameHub:
                 biome=e["sector"],
                 chars=dict(e.get("chars") or {}),
                 o={"mode": e["mode"], "sector": e["sector"], "chars": dict(e.get("chars") or {}),
+                   "free_roam": e.get("free_roam", False),
                    **({"layout": e["layout"]} if e.get("layout") is not None else {})},
-                t0=srt.get("spec_t0", e.get("spec_t0")),
+                t0=e.get("spec_t0") if e.get("results") else srt.get("spec_t0", e.get("spec_t0")),
                 results=e.get("results"),
                 last_lyoko=[dict(v, ev=[]) for v in srt.get("last", {}).values()],
                 vkind=dict(srt.get("vkind", {})),
@@ -663,13 +664,16 @@ class GameHub:
         self._send_lobby(room)
         self._publish()
 
-    def start_game(self, rid: str, opts: dict | None = None):
+    def start_game(self, rid: str, opts: dict | None = None, *, rematch=None):
         with self.lock:
             room = self._room(rid)
             if room["h"] != self.addr:
                 raise ValueError("only the host can start")
             if room["state"] not in ("lobby", "over"):
                 raise ValueError("already running")
+            if rematch is not None and (room["g"] != "lyoko" or room["state"] != "over"
+                                        or rematch != room["n"] or not room["results"].get("ending")):
+                raise ValueError("This round has already changed")
             if opts is not None:
                 if not isinstance(opts, dict):
                     raise ValueError("invalid options")
@@ -709,7 +713,8 @@ class GameHub:
                 for idx, a in enumerate(players):
                     if str(a) not in chars:
                         chars[str(a)] = idx % len(L.CHARS)
-                biome = L.resolve_sector(room["o"].get("sector"), seed)
+                biome = room["biome"] if rematch is not None else L.resolve_sector(room["o"].get("sector"), seed)
+                room["o"].pop("free_roam", None)
                 room["o"].pop("layout", None)
                 if room["o"].get("mode") == L.MODE_COOP:
                     # Each warrior exists once per co-op match.
@@ -734,6 +739,8 @@ class GameHub:
                 room["s0"] = None
             msg = dict(t="start", r=rid, g=room["g"], seed=room["seed"], biome=room["biome"],
                        p=players, t0=room["t0"], s0=room["s0"], o=room["o"], n=room["n"])
+            if rematch is not None:
+                msg["action"] = "REMATCH"
         for a in dropped:
             self._send(a, dict(t="close", r=rid, why="The game started without you"))
         for a in players:
@@ -901,6 +908,8 @@ class GameHub:
                 clean_o["chars"] = c_opt
             if type(x.get("layout")) is int and 0 <= x["layout"] < 64:
                 clean_o["layout"] = x["layout"]
+            if x.get("free_roam") is True:
+                clean_o["free_roam"] = True
             o["o"] = clean_o
         if "biome" in o:
             b_top = _clean_biome(o["biome"], allow_random=False)
@@ -910,7 +919,7 @@ class GameHub:
                 o["biome"] = b_top
         t = o.get("t")
         if t in ("inv", "ans", "lobby", "sync", "start", "leave", "close", "note",
-                 "rejoin", "host", "ui", "uv", "ue", "rf", "rr", "lchar", "lr",
+                 "rejoin", "host", "ui", "uv", "ue", "rf", "rr", "lchar", "lr", "lchoice",
                  "live", "spectate_req", "uno_pub") and "r" not in o:
             self.stats["gc_bad_room_id"] += 1
             return
@@ -1009,6 +1018,8 @@ class GameHub:
         with self.lock:
             room = self.rooms.get(o["r"])
             if not room or room["h"] != src or self.addr not in o["p"]:
+                return
+            if room["g"] == "lyoko" and o.get("n", 1) <= room.get("n", 0):
                 return
             new_o = o.get("o") or room["o"]
             biome = _clean_biome(o.get("biome"), allow_random=False)
@@ -2238,6 +2249,20 @@ class GameHub:
                     gone=bool(r.get("gone")),
                 ))
         result = dict(winner=winner, reason=reason, wave=wave, res=clean_res)
+        ending = fin.get("ending")
+        if (room.get("o", {}).get("mode") == L.MODE_COOP and room.get("biome") in range(4)
+                and ending in ("ENDING_CODE_LYOKO", "ENDING_CODE_XANA")
+                and winner == ("Lyoko Warriors" if ending == "ENDING_CODE_LYOKO" else "X.A.N.A.")):
+            result["ending"] = ending
+            if _is_num(fin.get("at")):
+                result["at"] = fin["at"]
+            # Compact frozen roster for identical cameras even if the last datagram was lost.
+            actors = fin.get("actors")
+            if isinstance(actors, list):
+                result["actors"] = [row for row in actors[:L.MAX_MONS]
+                                    if isinstance(row, list) and len(row) == 5
+                                    and all(type(v) is int and abs(v) <= 32767 for v in row)
+                                    and 0 <= row[0] <= 255 and 0 <= row[1] < len(L.MONSTERS)]
         # The reliable finish can arrive before the final periodic snapshot.
         sector5 = L.clean_sector5(fin.get("sector5"))
         if (sector5 and sector5["status"] != "ACTIVE" and room.get("biome") == 4
@@ -2245,13 +2270,14 @@ class GameHub:
             result["sector5"] = sector5
         return result
 
-    def lyoko_post(self, rid: str, state: dict, events=(), mon_sync=None, finish=None) -> bool:
+    def lyoko_post(self, rid: str, state: dict, events=(), mon_sync=None, finish=None, round_no=None) -> bool:
         """Store latest local 3D Warrior state/events (and optional Co-op monster sync or host finish)."""
         fin_out = None
         with self.lock:
             room = self.rooms.get(rid)
             rt = self.rt.get(rid)
             if (not room or room["g"] != "lyoko" or room["state"] not in ("playing", "over")
+                    or (round_no is not None and room["n"] != round_no)
                     or rt is None or rt.get("seat") is None
                     or self.addr not in (room.get("players") or [])
                     or room["st"].get(self.addr) not in ("joined", "away")):
@@ -2377,7 +2403,8 @@ class GameHub:
                     rt["mon_last_wave"] = clean_ms["wave"]
                     rt["mon_sync"] = clean_ms
                     rt["mon_at"] = self.mono()
-            if finish is not None and room["h"] == self.addr and room["state"] == "playing":
+            if (finish is not None and room["h"] == self.addr and room["state"] == "playing"
+                    and not room["o"].get("free_roam")):
                 fin_out = self._clean_lyoko_finish(room, finish)
         if fin_out is not None:
             self._lyoko_finish(rid, fin_out)
@@ -2389,13 +2416,17 @@ class GameHub:
             rt = self.rt.get(rid)
             if not room or room["g"] != "lyoko" or room["state"] != "playing" or rt is None:
                 return
+            if fin.get("ending"):
+                # Relative to the shared round epoch, independent of frame rate and loading time.
+                fin["at"] = round(self.host_now(rid) - room["t0"] + (0.8 if len(room["players"]) > 1 else 0), 3)
+            rnd = room["n"]
             room["results"] = fin
             room["state"] = "over"
             rt["over_at"] = self.mono()
             players = [a for a in room["players"] if a != self.addr and room["st"].get(a) == "joined"]
         for a in players:
-            self._send(a, dict(t="lr", r=rid, res=fin))
-        self._emit("lyokoover", dict(r=rid, res=fin))
+            self._send(a, dict(t="lr", r=rid, n=rnd, res=fin))
+        self._emit("lyokoover", dict(r=rid, n=rnd, res=fin))
         self._broadcast_live(rid)
         self._publish()
 
@@ -2403,7 +2434,8 @@ class GameHub:
         rid = o["r"]
         with self.lock:
             room = self.rooms.get(rid)
-            if not room or room["g"] != "lyoko" or room["h"] != src:
+            if (not room or room["g"] != "lyoko" or room["h"] != src or room["state"] != "playing"
+                    or room["o"].get("free_roam") or o.get("n", room["n"]) != room["n"]):
                 return
             fin = self._clean_lyoko_finish(room, o.get("res"))
             if fin is None:
@@ -2412,8 +2444,51 @@ class GameHub:
             room["state"] = "over"
             if rid in self.rt:
                 self.rt[rid]["over_at"] = self.mono()
-        self._emit("lyokoover", dict(r=rid, res=fin))
+        self._emit("lyokoover", dict(r=rid, n=room["n"], res=fin))
         self._publish()
+
+    def lyoko_choice(self, rid, action, rnd):
+        if type(rnd) is not int:
+            raise ValueError("Missing round number")
+        if action == "REMATCH":
+            return self.start_game(rid, rematch=rnd)
+        with self.lock:
+            room = self._room(rid)
+            required = {"FREE_ROAM": "ENDING_CODE_LYOKO", "LOBBY": "ENDING_CODE_XANA"}
+            if (room["g"] != "lyoko" or room["h"] != self.addr or room["state"] != "over"
+                    or rnd != room["n"] or action not in required or room["results"].get("ending") != required[action]):
+                raise ValueError("Only the host can choose the next step for this ending")
+            msg = dict(t="lchoice", r=rid, action=action, n=rnd)
+            peers = [a for a in self._members(room) if a != self.addr]
+            self._apply_lyoko_choice(room, action)
+        for peer in peers:
+            self._send(peer, msg)
+        self._broadcast_live(rid, state_override="ended" if action == "LOBBY" else None)
+        self._publish()
+
+    def _on_lchoice(self, src, o):
+        with self.lock:
+            room = self.rooms.get(o["r"])
+            if (not room or room["g"] != "lyoko" or room["h"] != src or room["n"] != o.get("n")
+                    or room["state"] not in ("playing", "over") or room["o"].get("free_roam")
+                    or o.get("action") not in ("FREE_ROAM", "LOBBY")):
+                return
+            self._apply_lyoko_choice(room, o["action"])
+        self._publish()
+
+    def _apply_lyoko_choice(self, room, action):
+        rid = room["r"]
+        room["results"] = None
+        if action == "LOBBY":
+            room.update(state="lobby", players=[], t0=None, s0=None)
+            self.rt[rid] = {}
+        else:
+            room["state"] = "playing"
+            room["o"]["free_roam"] = True
+            rt = self.rt[rid]
+            with rt["plock"]:
+                rt.update(over_at=None, mon_force=True, next_slot=None)
+                rt["events"].clear()
 
     def _lyoko_slots(self, now: float):
         if self.tdcdma:
@@ -2679,6 +2754,8 @@ class GameHub:
                 msg["laps"] = int(room["o"].get("laps", 3))
             else:
                 msg["mode"] = int(room["o"].get("mode", L.MODE_PVP))
+                if room["o"].get("free_roam"):
+                    msg["free_roam"] = True
                 msg["sector"] = int(room["biome"])
                 msg["chars"] = {str(k): int(v) for k, v in (room["o"].get("chars") or {}).items()}
                 if type(room["o"].get("layout")) is int:
@@ -2866,6 +2943,7 @@ class GameHub:
                 return
             now_m = self.mono()
             extra = dict(seed=seed, mode=mode, sector=sector, biome=sector, chars=chars, layout=layout,
+                         free_roam=o.get("free_roam") is True,
                          spec_t0=now_m - el_f - 0.05, results=clean_res)
         now_m = self.mono()
         emit_res = None
@@ -2892,7 +2970,7 @@ class GameHub:
                 last_heard=now_m, discovered=(cur.get("discovered", now_m) if cur else now_m),
             )
             entry.update(extra)
-            if game in ("race", "lyoko") and cur and cur.get("spec_t0") is not None and prev_n == rnd_n:
+            if game in ("race", "lyoko") and not (game == "lyoko" and clean_res) and cur and cur.get("spec_t0") is not None and prev_n == rnd_n:
                 entry["spec_t0"] = cur["spec_t0"]
             self.live[rid] = entry
             srt = self.spec_rt.setdefault(rid, {})

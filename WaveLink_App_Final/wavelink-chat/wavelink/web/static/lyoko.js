@@ -1029,7 +1029,8 @@ LYOKO.show = function (room, box) {
     waveClearTimer: 0,
     towerPct: mode === 1 ? 100 : 0,
     towerHold: 0,
-    deactivated: false,
+    freeRoam: !!room.o?.free_roam,
+    deactivated: !!room.o?.free_roam,
     teamScore: 0,
     matchOver: false,
     elapsed: 0,
@@ -1061,6 +1062,7 @@ LYOKO.show = function (room, box) {
   st.aiDifficulty=aiOptions.get("lyokoAI")||"normal";
   st.aiDebugEnabled=aiOptions.get("lyokoDebug")==="1";
   LYOKO.state = st;
+  if(mode===1) st.ending=new GameEndingCinematic(st);
 
   // Build Warriors from room players & Warrior selections
 
@@ -1212,7 +1214,8 @@ LYOKO.updateRoomMeta = function (room) {
   if (!st) return;
   st.room = room;
   if (!st.spec) st.isHost = room.h === GC.me();
-  if (room.results && !st.matchOver) LYOKO.showResults(room.results);
+  if (room.o?.free_roam && !st.freeRoam) st.ending?.explore();
+  if (room.results && (!st.matchOver || room.results.ending)) LYOKO.showResults(room.results);
 };
 
 function disposeLyokoObject(root, sharedState) {
@@ -1243,6 +1246,7 @@ LYOKO.unmount = function () {
   const st = LYOKO.state;
   if (!st) return;
   cancelAnimationFrame(st.animId);
+  st.ending?.dispose();
   window.removeEventListener("resize", onWindowResize);
   window.removeEventListener("blur", onWindowBlur);
   document.removeEventListener("visibilitychange", onVisChange);
@@ -1273,6 +1277,7 @@ LYOKO.clearInputs = function () {
   st.touchBtns.fire = false; st.touchBtns.skill = false;
   st.touchBtns.jump = false; st.touchBtns.code = false; st.touchBtns.down = false;
   st.draggingLook = false;
+  st.mouseFire = false;
   const knob = st.box?.querySelector("#ltKnob");
   if (knob) knob.style.transform = "translate3d(0, 0, 0)";
   st.box?.querySelectorAll(".lt-btn.active").forEach((b) => b.classList.remove("active"));
@@ -1948,6 +1953,12 @@ function stepFrame(st, now) {
   }
 
   if (!st.worldReady) return;
+  if (st.ending?.active) {
+    st.ending.tick();
+    if(st.renderer) st.renderer.render(st.scene,st.cam);
+    else draw2DFallback(st);
+    return;
+  }
   st.elapsed += st.travel?.locked?clamp(rawDt,.001,.25):dt;
   st.travel?.tick();
   if(!st.worldReady) return;
@@ -1958,6 +1969,7 @@ function stepFrame(st, now) {
 
   tickLifeTimers(st, dt);
   if(!st.travel?.locked) stepLyokoSimulation(st,dt);
+  if(st.ending?.active) return;
   stepVisuals(st, dt);
   updateCamera(st, dt);
   updateHud(st);
@@ -2008,7 +2020,7 @@ function stepRespawn(st, me, dt) {
   const rs = rosterSeat(st, me.seat);
   if (rs?.status === LY_STATUS.eliminated) { me.gone = true; me.flags = 0; return; }
   if (me.respawnT > 0 || me.gone) { me.flags = 0; return; }
-  if (rs && rs.status !== LY_STATUS.respawning) { me.flags = 0; return; }   // awaiting the host's verdict
+  if (!st.freeRoam && rs && rs.status !== LY_STATUS.respawning) { me.flags = 0; return; }   // awaiting the host's verdict
   const anchors = me.recoverAt ? [me.recoverAt] : [];
   for (const q of loyalTargets(st)) if (q !== me && !q.inTower) anchors.push(q);
   const home = st.spawnPads[me.seat % st.spawnPads.length];
@@ -2197,7 +2209,7 @@ function devirtualizeWarrior(st, victim, killerSeat) {
   if (victim.seat === st.meSeat) {
     queueEv(st, { k: "devirt", a: victim.x, b: victim.y, c: victim.z, by: killerSeat, tgt: victim.seat, v1: 0, v2: 0 });
     // The host's roster decides whether this was the last life; the final-life warning is shown earlier.
-    if (st.isHost && st.mode === 1) rosterHostStep(st);
+    if (st.isHost && st.mode === 1 && !st.freeRoam) rosterHostStep(st);
   }
 }
 
@@ -2376,6 +2388,7 @@ function stepModeRules(st, dt) {
   if (st.matchOver) return;
   const me = !st.spec ? st.warriors[st.meSeat] : null;
   st.actionHint=handleTowerInteraction(st,me);
+  if(st.freeRoam) return;
   if(st.mode===0) {
     if(!st.isHost || st.warriors.length<2) return;
     const survivors=pvpSurvivors(st);
@@ -2403,12 +2416,12 @@ function pvpSurvivors(st) {
 function triggerCodeLyoko(st,who) {
   const w=typeof who==="object" ? who : who===4?st.allyAelita:st.warriors[who];
   if(st.sector5 || !st.isHost || st.matchOver || !canUseTowerTerminal(st,w) || towerInteraction(st,w)!=="terminal") return;
-  st.deactivated=true;lyPlaySfx("win");
-  finishMatch(st,"Lyoko Warriors","Code Lyoko accepted. Tower deactivated.");
+  st.deactivated=true;
+  finishMatch(st,"Lyoko Warriors","Code Lyoko accepted. Tower deactivated.","ENDING_CODE_LYOKO");
 }
 
-function finishMatch(st, winner, reason) {
-  if (st.matchOver) return;
+function finishMatch(st, winner, reason, ending) {
+  if (st.matchOver || st.freeRoam) return;
   st.matchOver = true;
   const res = {
     winner,
@@ -2422,6 +2435,11 @@ function finishMatch(st, winner, reason) {
         score: Math.round(w.score), kills: w.kills, deaths: w.deaths,
       })),
   };
+  if (ending && st.isHost && st.terrain && st.ending) {
+    // The hub stamps the reliable finish. Even the host waits for that same timestamp.
+    st.ending.request(ending,res);
+    return;
+  }
   LYOKO.showResults(res);
   if (st.isHost) {
     postLocalState(st, res);
@@ -2458,7 +2476,8 @@ function lyResultCopy(st,res) {
 LYOKO.showResults = function (res) {
   const st = LYOKO.state;
   if(st?.sector5 && res?.sector5) st.sector5.restore(res.sector5);
-  if (!st || !st.dom.modal) return;
+  if (!st || !st.dom.modal || st.freeRoam) return;
+  if (res.ending && st.ending && st.sector<4) return st.ending.receive(res);
   st.matchOver = true;
   closeChoicePanel(st);
   if (st.dom.specCtl) st.dom.specCtl.hidden = true;
@@ -2510,7 +2529,7 @@ function stepVisuals(st, dt) {
   if (st.carthageCore) st.carthageCore.rotation.y+=dt*.32;
   animateScyphozoa(st,dt);
   for (const tower of st.towerArt||[]) tower.auraMat.uniforms.uTime.value=st.elapsed;
-  if (st.deactivated && st.towerMesh) st.towerMesh.auraMat.uniforms.uColor.value.setHex(0xffffff);
+  if (st.freeRoam && st.towerMesh) st.towerMesh.auraMat.uniforms.uColor.value.setHex(0x38b6ff);
   // Update pickup spinners
   for (const pk of st.pickups) {
     if (!pk.mesh) continue;
@@ -3041,7 +3060,7 @@ function updateHud(st) {
     const hint=st.actionHint;
     const actionable=st.interaction!=="terminal" || canUseTowerTerminal(st,focusW);
     if(!hint) {
-      banner=focusW.liftTo!=null ? "Tower lift" : focusW.y>LY_INTERIOR_Y+15
+      banner=focusW.liftTo!=null ? "Tower lift" : !st.freeRoam && focusW.y>LY_INTERIOR_Y+15
         ? "Approach the tower interface or take the lift down" : "Walk to the central lift";
     } else if(!actionable) banner=hint;
     else if(!st.touchMedia?.matches) banner="[F] "+hint; // Touch already labels the action button.
@@ -3073,6 +3092,13 @@ function lyStatusText(rs) {
 
 // Co-op objective, condition and status read-outs. Returns the centre banner text.
 function updateCoopHud(st, me, focusW) {
+  if(st.freeRoam) {
+    st.dom.topPill.textContent="Free-Roam";
+    st.dom.sub.textContent=st.carthage?"Use the elevator to reach the Data Tunnels":"Explore the sector · SCIPIO at the edge";
+    for(const el of [st.dom.lives,st.dom.status,st.dom.arrow,st.dom.xanaBar]) if(el) el.hidden=true;
+    st.dom.cross.hidden=!!st.spec;
+    return me && !me.alive?"Revirtualizing…":"";
+  }
   const m = st.mission, P = LY_PHASE, r = m?.roster;
   const captive = missionCaptive(st);
   const aelita = missionEntities(st).find((e) => e.charId === 1 && !e.gone);
@@ -3404,7 +3430,8 @@ function draw2DFallback(st) {
     c.stroke();
   }
   for(const [i,site] of (st.towers||[]).entries()) {
-    c.fillStyle=st.mode===1 && !i?"#ff294a":"#64ecff";
+    if(st.terrain?.deletion?.vanished(site)) continue;
+    c.fillStyle=st.mode===1 && !st.deactivated && !i?"#ff294a":"#64ecff";
     c.fillRect(cx+site.x*sc-4,cy+site.z*sc-4,8,8);
   }
   const m=st.mission;
@@ -3428,7 +3455,7 @@ function postLocalState(st, finish = null) {
   const me = st.warriors[st.meSeat];
   if (!me || st.spec) return;
   const payload = {
-    r: st.rid,
+    r: st.rid, n: st.round,
     s: {
       t: Math.round(st.elapsed * 1000),
       x: +me.x.toFixed(2), y: +me.y.toFixed(2), z: +me.z.toFixed(2),
@@ -3444,7 +3471,7 @@ function postLocalState(st, finish = null) {
     payload.mon = {
       wave: st.wave,
       tower_pct: Math.round(st.towerPct),
-      flags: (st.deactivated ? 1 : 0) | (st.mission.phase<<1),
+      flags: (st.deactivated ? 1 : 0) | (st.mission.phase<<1) | (st.freeRoam ? 16 : 0),
       mission: (()=>{const snap=missionSnapshot(st);if(typeof rideSnapshot==="function") {snap.aflags=rideSnapshot(st,snap.aflags);snap.flags=(snap.flags&15)|((st.ride?.epoch??0)<<4);}return snap;})(),
       team_score: Math.round(st.teamScore),
       t: Math.round(st.elapsed * 1000),
@@ -3457,12 +3484,16 @@ function postLocalState(st, finish = null) {
     };
   }
   if (finish && st.isHost) payload.fin = finish;
-  api("/api/gc/lyoko", payload).catch(() => {});
+  const posted=api("/api/gc/lyoko", payload);
+  if(finish?.ending) return posted;
+  posted.catch(() => {});
 }
 
 LYOKO.onEvent = function (ev, data) {
   const st = LYOKO.state;
   if (!st || !data || data.r !== st.rid) return false;
+  if(data.n!=null && data.n!==st.round) return false;
+  if(st.ending?.active && ev==="lyoko") return true;
   if (ev === "lyoko") {
     const w = st.warriors[data.s];
     if (w && (st.spec || w.seat !== st.meSeat)) {
@@ -3569,7 +3600,7 @@ LYOKO.onEvent = function (ev, data) {
             !missionControlsWarrior(st,w)) {
           const atTerminal={...w,x:r.x,y:r.y,z:r.z,inTower:true,towerIndex:0,alive:true};
           if(towerInteraction(st,atTerminal)==="terminal" && canUseTowerTerminal(st,atTerminal))
-            finishMatch(st,"Lyoko Warriors","Code Lyoko accepted. Tower deactivated.");
+            triggerCodeLyoko(st,atTerminal);
         }
       }
     }
@@ -3603,6 +3634,8 @@ function flushPendingVirt(st) {
 LYOKO.applyMonSync = function (ms, restoring=false) {
   const st = LYOKO.state;
   if (!st || st.mode !== 1 || !ms || (st.isHost && !st.spec && !restoring)) return;
+  if(st.ending?.active && !restoring) return;
+  if(!!(ms.flags&16)!==!!st.freeRoam) return;
   if(!restoring && st.monSyncT!=null && ms.t<st.monSyncT) return;
   if (!st.worldReady) {
     if(!st.pendingMonSync || ms.t>=st.pendingMonSync.t) st.pendingMonSync=ms;

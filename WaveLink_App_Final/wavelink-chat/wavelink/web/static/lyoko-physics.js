@@ -185,6 +185,7 @@ function worldContacts(st,p,r,h,actor) {
     bodyContact(p,r,h,tx,LY_INTERIOR_Y+LY_LIFT_HEIGHT+.91,-4.6,.025,1.28);
   } else {
     const t=st.terrain;
+    if(t?.deletion?.deleted(p.x,p.z)) return;
     if (t) {
       meshContacts(p,r,h,t.coords,t.cells);
       meshContacts(p,r,h,t.walls,t.wallCells);
@@ -195,6 +196,7 @@ function worldContacts(st,p,r,h,actor) {
       carthageContacts(st,p,r+margin,h+margin);
     } else if (st.carthageSolid) meshContacts(p,r,h,st.carthageSolid.coords,st.carthageSolid.cells);
     for (const site of st.towers || []) {
+      if(t?.deletion?.vanished(site)) continue;
       if (!st.towerSolid || Math.abs(p.x-site.x)>19+r || Math.abs(p.z-site.z)>15+r) continue;
       p.x-=site.x;p.y-=site.y;p.z-=site.z;
       meshContacts(p,r,h,st.towerSolid.coords,st.towerSolid.cells);

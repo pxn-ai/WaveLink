@@ -284,7 +284,7 @@ def make_handler(node):
                     j = json.loads(body)
                     ok = node.hub.lyoko_post(
                         j["r"], j.get("s") or {}, j.get("ev") or (),
-                        mon_sync=j.get("mon"), finish=j.get("fin"),
+                        mon_sync=j.get("mon"), finish=j.get("fin"), round_no=j.get("n"),
                     )
                     return self._json({"ok": ok, "t": node.hub.host_now(j["r"])})
                 if u.path == "/api/gc":
@@ -359,6 +359,8 @@ def game_action(hub, j: dict) -> dict:
         hub.set_char(rid, j.get("c"))
     elif a == "start":
         hub.start_game(rid, j.get("o"))
+    elif a == "lyoko_choice":
+        hub.lyoko_choice(rid, j.get("action"), j.get("n"))
     elif a == "leave":
         hub.leave(rid)
     elif a == "dismiss":

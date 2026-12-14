@@ -30,6 +30,7 @@ function terrainCells(coords) {
 }
 
 function surfaceHeight(terrain, x, y, z) {
+  if (terrain.deletion?.deleted(x,z)) return null;
   const a = terrain.coords;
   const bucket = terrain.cells.get(Math.floor(x/8) + "," + Math.floor(z/8));
   let best = null;
@@ -185,12 +186,17 @@ async function openLyokoWorld(st, room, sector=st.sector) {
   if (st.mode===1) {
     st.carthageNav=null;
     st.mission=newLyokoMission(st.seed);
+    if(st.freeRoam) {
+      st.mission.phase=LY_PHASE.clear;
+      if(st.carthage) st.carthage.unlocked.value=true;
+    }
   }
   parkVehicles(st);
   if(st.mode===1) makeMissionActors(st,st.pendingMonSync?.mission || room.mon_sync?.mission);
   if (is3D) {
-    if(!carthage) st.towerArt=[buildWayTower(st.exterior,tower,st.towers[0],st.mode===1)];
+    if(!carthage) st.towerArt=[buildWayTower(st.exterior,tower,st.towers[0],st.mode===1 && !st.freeRoam)];
     st.towerMesh=st.towerArt[0];
+    if(st.freeRoam && st.towerMesh) st.towerMesh.auraMat.uniforms.uColor.value.setHex(0x38b6ff);
     if (!carthage && st.mode===1) st.towerArt.push(buildWayTower(st.exterior,tower.clone(true),st.towers[1],false));
     buildLyokoTowerInterior(st,chamber);
     for (const pk of st.pickups) {
@@ -232,10 +238,10 @@ async function openLyokoWorld(st, room, sector=st.sector) {
   if(typeof Sector5TravelSequence!=="undefined" && (carthage || terrain) && (st.mode===1 || carthage))
     st.travel??=new Sector5TravelSequence(st);
   if (st.isHost && room.mon_sync) st.elapsed=Math.max(st.elapsed,room.mon_sync.t/1000);
-  if(st.mode===1 && carthage && typeof Sector5CoopManager!=="undefined") {
+  if(!st.freeRoam && st.mode===1 && carthage && typeof Sector5CoopManager!=="undefined") {
     const saved=(st.pendingMonSync||room.mon_sync)?.mission?.sector5;
     st.sector5=new Sector5CoopManager(st,saved);
-  } else if (st.mode===1 && !room.mon_sync) spawnMonstersForWave(st,st.wave);
+  } else if (!st.freeRoam && st.mode===1 && !room.mon_sync) spawnMonstersForWave(st,st.wave);
   st.travel?.mount(sync?.mission?.travel);
   st.worldReady=true;
   // The Carthage AI navigator (~0.3 s to build) is prepared while the team virtualizes,
@@ -246,7 +252,7 @@ async function openLyokoWorld(st, room, sector=st.sector) {
   if (st.pendingMonSync || room.mon_sync) LYOKO.applyMonSync(st.pendingMonSync || room.mon_sync,true);
   st.pendingMonSync=null;
   // Each warrior visibly virtualizes on its pad at the start of a match (not on a resume).
-  if (!changing && !st.resumed && !st.travel?.locked && typeof startVirtualization==="function") {
+  if (!changing && !st.resumed && !st.matchOver && !st.travel?.locked && typeof startVirtualization==="function") {
     const team=st.mode===1 ? missionEntities(st) : st.warriors;
     team.forEach((w,i)=>{ if (w.alive) startVirtualization(st,w,0,.08*i); });
   }
@@ -265,7 +271,7 @@ function chooseTowerLayout(st, data) {
 
 function buildDigitalSea(st) {
   const material=new THREE.ShaderMaterial({
-    uniforms:{uTime:{value:0}},
+    uniforms:{uTime:{value:0},uBloom:{value:0}},
     vertexShader:`
       varying vec3 world;
       void main() {
@@ -274,7 +280,7 @@ function buildDigitalSea(st) {
         gl_Position=projectionMatrix*viewMatrix*p;
       }`,
     fragmentShader:`
-      uniform float uTime;
+      uniform float uTime, uBloom;
       varying vec3 world;
       void main() {
         vec2 uv=world.xz*.22;
@@ -285,6 +291,7 @@ function buildDigitalSea(st) {
         vec3 deep=vec3(.035,.29,.48);
         vec3 crest=vec3(.27,.84,.87);
         gl_FragColor=vec4(mix(deep,crest,.22+.26*wave*detail+.28*smoothstep(.86,1.,wave)*detail),1.);
+        gl_FragColor.rgb+=vec3(.08,.86,1.)*uBloom*(.25+exp(-range*.055));
         #include <colorspace_fragment>
       }`,
   });
@@ -306,7 +313,7 @@ function buildWayTower(world, model, site, corrupted) {
   grp.add(wrapper);
   const auraMat=new T.ShaderMaterial({
     transparent:true,depthWrite:false,side:T.DoubleSide,
-    uniforms:{uTime:{value:0},uColor:{value:new T.Color(corrupted?0xff1026:0x8ddfff)}},
+    uniforms:{uTime:{value:0},uColor:{value:new T.Color(corrupted?0xff2a3c:0x8ddfff)},uCut:{value:-10}},
     vertexShader:`
       varying vec2 vPlane;
       void main(){
@@ -319,10 +326,12 @@ function buildWayTower(world, model, site, corrupted) {
       }`,
     fragmentShader:`
       uniform float uTime;
+      uniform float uCut;
       uniform vec3 uColor;
       varying vec2 vPlane;
       void main(){
         float x=vPlane.x, y=vPlane.y;
+        if(y<uCut) discard;
         float flow=y*1.6-uTime*3.+sin(x*3.1-y*.8+uTime);
         float flicker=.5+.3*sin(flow)+.2*sin(2.6*flow+x*2.);
         float crown=max(0.,y-20.85);
@@ -345,24 +354,28 @@ function buildWayTower(world, model, site, corrupted) {
   const rim=new T.Mesh(new T.CylinderGeometry(1.81,1.81,18.94,64,1,true),new T.ShaderMaterial({
     uniforms:auraMat.uniforms,transparent:true,depthWrite:false,
     vertexShader:`
-      varying float vRim;
+      varying float vRim,vHeight;
       void main(){
+        vHeight=position.y+11.44;
         vec4 p=modelViewMatrix*vec4(position,1.);
         vRim=pow(1.-max(0.,dot(normalMatrix*normal,normalize(-p.xyz))),1.65);
         gl_Position=projectionMatrix*p;
       }`,
     fragmentShader:`
       uniform vec3 uColor;
-      varying float vRim;
+      uniform float uCut;
+      varying float vRim,vHeight;
       void main(){
-        gl_FragColor=vec4(uColor,.05+.81*vRim);
+        if(vHeight<uCut) discard;
+        float seam=1.-smoothstep(.025,.10,abs(mod(vHeight,3.12)-1.56));
+        gl_FragColor=vec4(uColor*(1.+seam),.05+.81*vRim+.64*seam);
         #include <colorspace_fragment>
       }`
   }));
   rim.position.y=11.44;
   grp.add(rim);
   world.add(grp);
-  return {grp,auraMat};
+  return {grp,auraMat,shaft:wrapper};
 }
 
 function towerTexture(width,height,draw) {
@@ -581,7 +594,7 @@ function towerInteraction(st,w) {
   const r=Math.hypot(w.x,w.z);
   if (w.inTower) {
     const upper=w.y > LY_INTERIOR_Y+LY_LIFT_HEIGHT-2;
-    if (upper && Math.hypot(w.x,w.z+4.5)<2) return "terminal";
+    if (!st.freeRoam && upper && Math.hypot(w.x,w.z+4.5)<2) return "terminal";
     if (r < 1.9) return upper ? "descend" : "ascend";
     if (!upper && w.z>3.3) return "exit";
   } else {
@@ -606,7 +619,7 @@ function towerInteraction(st,w) {
 }
 
 function canUseTowerTerminal(st, warrior) {
-  return st.mode===1 && warrior?.charId===1 && warrior.alive && warrior.inTower && !warrior.corrupt &&
+  return !st.freeRoam && st.mode===1 && warrior?.charId===1 && warrior.alive && warrior.inTower && !warrior.corrupt &&
     !warrior.towerIndex && st.mission?.phase>0 && !missionControlsWarrior(st,warrior) && !(warrior.virtT>0);
 }
 
@@ -655,7 +668,7 @@ function handleTowerInteraction(st,w) {
   const terminal=w?.towerIndex ? "Inactive Tower" : canUseTowerTerminal(st,w) ? "Hold to enter Code Lyoko" : "Only Aelita can enter Code Lyoko.";
   const canInteract=action && (action!=="terminal" || canUseTowerTerminal(st,w));
   const labels = {
-    enter: entrance===1 ? (st.carthage?"Access Inactive Tower via Interface":"Enter Inactive Tower") : "Enter activated tower", exit: "Exit tower", ascend: "Ride lift up", descend: "Ride lift down",
+    enter: st.freeRoam?"Enter Way Tower":entrance===1 ? (st.carthage?"Access Inactive Tower via Interface":"Enter Inactive Tower") : "Enter activated tower", exit: "Exit tower", ascend: "Ride lift up", descend: "Ride lift down",
     scipio:"SCIPIO · Transport team to Sector 5", ascent:"Ascend together",extract:"Choose Data Tunnel",
     liftLocked:st.sector5?.defense?"Secure the Core to unlock the lift":"Activate the Key to unlock the lift",
     recover:"Return to the walkway",
