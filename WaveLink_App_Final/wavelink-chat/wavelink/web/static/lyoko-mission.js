@@ -1094,12 +1094,14 @@ function missionSnapshot(st) {
     ax:ally?.x||0,ay:ally?.y||0,az:ally?.z||0,ahp:ally?.hp||0,aflags:flags(ally),
     used:(r?.used??0)|(ally?0x80:0)|(st.carthage?.unlocked.value?0x20:0),
     roster:(r?.seats||[]).map(packRosterSeat),
+    ...(st.travel?{travel:st.travel.snapshot()}:{}),
     ...(st.sector5?.scenario?{sector5:st.sector5.snapshot()}:{}),
     code:Math.round(clamp((aelita?.corrupt && aelita.inTower && aelita.towerIndex===1 ? aelita.codeTime||0 : 0)*10,0,30))};
 }
 
 function applyMissionSnapshot(st,s,restoring=false) {
   const m=st.mission;if(!m || !s) return;
+  if(s.travel) st.travel?.receive(s.travel);
   if(st.sector5 && s.sector5) st.sector5.restore(s.sector5,restoring);
   else if(st.carthage && (s.used&0x20)) st.carthage.unlocked.value=true;
   const target=s.target ?? s.seat ?? 255;

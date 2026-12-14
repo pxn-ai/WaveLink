@@ -97,12 +97,14 @@ function sectorFootprint(st) {
   return canvas;
 }
 
-async function openLyokoWorld(st, room) {
-  const slug = LY_MAP_FILES[st.sector];
+async function openLyokoWorld(st, room, sector=st.sector) {
+  const changing=sector!==st.sector;
+  const slug = LY_MAP_FILES[sector];
   const is3D = st.webgl;
-  const modern=st.sector===4 && typeof loadCarthageAssets==="function" &&
+  const modern=sector===4 && typeof loadCarthageAssets==="function" &&
     new URLSearchParams(window.location?.search||"").get("carthage")!=="legacy";
   const carthage=modern ? await loadCarthageAssets(is3D).catch(error=>{
+    if(changing) throw error;
     console.warn("Carthage assets unavailable, using the procedural sector",error);
     return null;
   }) : null;
@@ -127,6 +129,8 @@ async function openLyokoWorld(st, room) {
     for (const obj of [map,tower,chamber]) disposeLyokoObject(obj);
     return;
   }
+  if(changing) st.travel.replaceWorld(sector);
+  const base=st.disposables?.length||0;
   st.towerSolid=towerSolid; st.carthageSolid=carthageSolid;
   st.sectorInfo = LY_SECTORS[st.sector];
   st.colliders=[]; st.jumpPads=[]; st.pickups=[]; st.terrainPolys=[];
@@ -222,11 +226,17 @@ async function openLyokoWorld(st, room) {
       w.pitch=room.mine.pitch ?? w.pitch;
     } else if (!w.remote) Object.assign(w,st.spawnPads[i%st.spawnPads.length]);
   });
+  if(st.travel?.roster && st.mission) st.mission.roster=st.travel.roster;
+  if(st.disposables) st.worldResources=st.disposables.slice(base);
+  const sync=st.pendingMonSync||room.mon_sync;
+  if(typeof Sector5TravelSequence!=="undefined" && (carthage || terrain) && (st.mode===1 || carthage))
+    st.travel??=new Sector5TravelSequence(st);
   if (st.isHost && room.mon_sync) st.elapsed=Math.max(st.elapsed,room.mon_sync.t/1000);
   if(st.mode===1 && carthage && typeof Sector5CoopManager!=="undefined") {
     const saved=(st.pendingMonSync||room.mon_sync)?.mission?.sector5;
     st.sector5=new Sector5CoopManager(st,saved);
   } else if (st.mode===1 && !room.mon_sync) spawnMonstersForWave(st,st.wave);
+  st.travel?.mount(sync?.mission?.travel);
   st.worldReady=true;
   // The Carthage AI navigator (~0.3 s to build) is prepared while the team virtualizes,
   // rather than the first time an AI warrior needs a route.
@@ -236,7 +246,7 @@ async function openLyokoWorld(st, room) {
   if (st.pendingMonSync || room.mon_sync) LYOKO.applyMonSync(st.pendingMonSync || room.mon_sync,true);
   st.pendingMonSync=null;
   // Each warrior visibly virtualizes on its pad at the start of a match (not on a resume).
-  if (!st.resumed && typeof startVirtualization==="function") {
+  if (!changing && !st.resumed && !st.travel?.locked && typeof startVirtualization==="function") {
     const team=st.mode===1 ? missionEntities(st) : st.warriors;
     team.forEach((w,i)=>{ if (w.alive) startVirtualization(st,w,0,.08*i); });
   }
@@ -576,10 +586,13 @@ function towerInteraction(st,w) {
     if (!upper && w.z>3.3) return "exit";
   } else {
     if(st.carthage && carthageRecovery(w)) return "recover";
+    const travel=st.travel?.action(w);
+    if(travel==="ascent" || travel==="liftLocked") return travel;
     if(st.sector5) {
       const s=st.sector5;
       if(s.phase==="FIND_KEY" && s.atKey(w)) return "key";
-      if(s.downloading && s.atScreen(w)) return "download";
+      if(s.downloading && s.status==="ACTIVE" && s.atScreen(w)) return "download";
+      if(travel==="extract") return travel;
       return carthageLink(st,w)>=0?"transfer":"";
     }
     if(st.carthage && !st.carthage.unlocked.value && atCarthageKey(w)) return "key";
@@ -587,6 +600,7 @@ function towerInteraction(st,w) {
     if (st.mode===1 && (site===1 || (site===0 && st.mission?.phase>0))) return "enter";
     if(st.carthage) return carthageLink(st,w)>=0?"transfer":"";
     if (st.transfers?.some(([x,y,z])=>Math.hypot(w.x-x,w.z-z)<2 && Math.abs(y-w.y)<2)) return "transfer";
+    if(travel==="scipio") return travel;
   }
   return "";
 }
@@ -603,7 +617,11 @@ function handleTowerInteraction(st,w) {
   const held=LYOKO.keys.has("f") || st.touchBtns.code;
   if(st.sector5) st.sector5.input(w,held && action==="download");
   if (w && held && !st.interactionHeld && action && action!=="terminal" && action!=="download") {
-    if (action==="enter" || action==="exit") {
+    if(action==="scipio") st.travel.request(S5_TRIP.enter);
+    else if(action==="ascent") st.travel.request(S5_TRIP.lift);
+    else if(action==="extract") st.travel.menu(true);
+    else if(action==="liftLocked") return "Elevator locked";
+    else if (action==="enter" || action==="exit") {
       if (action==="enter") w.towerIndex=entrance;
       const site=st.towers[w.towerIndex||0];
       w.inTower=action==="enter";
@@ -638,6 +656,8 @@ function handleTowerInteraction(st,w) {
   const canInteract=action && (action!=="terminal" || canUseTowerTerminal(st,w));
   const labels = {
     enter: entrance===1 ? (st.carthage?"Access Inactive Tower via Interface":"Enter Inactive Tower") : "Enter activated tower", exit: "Exit tower", ascend: "Ride lift up", descend: "Ride lift down",
+    scipio:"SCIPIO · Transport team to Sector 5", ascent:"Ascend together",extract:"Choose Data Tunnel",
+    liftLocked:st.sector5?.defense?"Secure the Core to unlock the lift":"Activate the Key to unlock the lift",
     recover:"Return to the walkway",
     download:"Hold to download", key:"Activate Key · lock the moving bridges", terminal, transfer: link>=0?st.carthage.labels[link]:"Transfer to next island",
   };
@@ -699,6 +719,7 @@ function makeMantaMount(group) {
       mat.color.setHex(0x484454); mat.roughness=.83;
       const mesh=new THREE.Mesh(geo,mat);
       template.add(mesh);
+      (st.vehicleParts??=new WeakSet()).add(geo);
       part.geometry.dispose();
     });
     return template;

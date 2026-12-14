@@ -151,6 +151,7 @@ def part1_codecs():
           res["mission_bytes"] == 14 + 36 + 8, res)
     for kind, fields in (("swap", {"by": 2, "tgt": 255, "v1": 9}), ("virt", {"by": 1, "tgt": 3, "v1": 1}),
                          ("sector_hold", {"by": 1, "tgt": 255, "v1": 1}),
+                         ("sector_trip", {"by": 1, "tgt": 255, "v1": 2}),
                          ("edevirt", {"by": 254, "tgt": 2, "v1": 3})):
         ev = dict(seq=7, k=kind, a=-41.5, b=6.05, c=109.0, v2=0, **fields)
         got = L.unpack_state(L.pack_state(b"abc", 1, 3, 77, {}, [ev]))["events"][0]
@@ -193,6 +194,19 @@ def part1_codecs():
     check("Malformed Sector 5 trailer and invalid layers rejected",
           L.unpack_mon_sync(s5[:-1]) is None and L.unpack_mon_sync(s5[:-16] + b"\xff" * 16) is None
           and L.clean_sector5(dict(key_run, coreLayers=[9000, 1000, 500])) is None)
+    for i, stage in enumerate(L.TRAVEL_STATES):
+        surface = stage in ("SURFACE", "SCIPIO", "SURFACE_ARRIVAL")
+        target = dict(SCIPIO=4, TUNNEL_OPENING=0, TUNNEL_EXIT=3, SURFACE_ARRIVAL=1).get(stage)
+        trip = dict(state=stage, world=1 if surface else 4, targetSector=target, serial=i,
+                    age=678, started=not surface, origin=[-31.68, 7.32, 117.0])
+        objective = dict(full, travel=trip)
+        if not surface:
+            objective["sector5"] = key_run
+        packet = L.pack_mon_sync(b"abc", 1, 100, 0, 0, 400, [], objective)
+        check(f"Travel stage {stage} round-trips", L.unpack_mon_sync(packet)["mission"]["travel"] == trip)
+    check("Reject damaged travel tag, invalid destination and impossible travel world",
+          L.unpack_mon_sync(packet[:-17] + b"\x00" + packet[-16:]) is None
+          and L.clean_travel(dict(trip, targetSector=4)) is None and L.clean_travel(dict(trip, world=4)) is None)
 
 
 # ============================================================================ 2. Simulated RF Air
@@ -378,6 +392,28 @@ def part2_rf_air():
         check("Spectator advances to the boss wave with the same Core health",
               wait(lambda: (drain_mons(), carol_mons[-1]["mission"]["sector5"] == final)[1], 8.0)
               and carol_mons[-1]["mons"][0]["type"] == 8)
+        trip = dict(state="TUNNEL_OPENING", world=4, targetSector=2, serial=9, age=675,
+                    started=True, origin=[0.0, 0.0, 0.0])
+
+        def send_trip(data, t):
+            alice.hub.lyoko_post(coop_rid, {"t": t, "x": 0, "y": 6, "z": 0}, mon_sync=dict(
+                mission=dict(mission, sector5=final, travel=data), wave=3 if data["world"] == 4 else 1, t=t, mons=[]))
+
+        def received_trip(data):
+            drain_mons()
+            return carol_mons[-1]["mission"].get("travel") == data
+
+        send_trip(trip, 3000)
+        check("Spectator receives the host's tunnel choice and animation age", wait(lambda: received_trip(trip), 8.0))
+        landed = dict(trip, state="SURFACE_ARRIVAL", world=2, serial=11, started=False)
+        send_trip(landed, 9000)
+        send_trip(trip, 3100)
+        check("Surface landing updates the existing room and ignores delayed Core packets",
+              wait(lambda: received_trip(landed), 8.0) and carol.hub.live[coop_rid]["sector"] == 2
+              and "sector5" not in carol_mons[-1]["mission"] and alice.hub.rooms[coop_rid]["biome"] == 2)
+        arena = dict(trip, state="TRANSPORTER_IN", targetSector=None, serial=14, started=False)
+        send_trip(arena, 12000)
+        check("Return to Carthage updates spectators", wait(lambda: received_trip(arena), 8.0))
         reason = "All three waves cleared. Core secured."
         final = dict(final, status="VICTORY")
         alice.hub.lyoko_post(coop_rid, {}, finish=dict(winner="Lyoko Warriors", wave=3,

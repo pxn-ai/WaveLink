@@ -14,6 +14,8 @@ function buildVehicleModel(kind, grad, scale = 1) {
       const mount = new T.Group();
       board.position.sub(new T.Vector3(origin.x, bounds.min.y, origin.z).multiplyScalar(factor));
       mount.add(board);
+      st.vehicleParts??=new WeakSet();
+      board.traverse(o=>{if(o.isMesh) st.vehicleParts.add(o.geometry);});
       mount.position.y = .13;
       return mount;
     });

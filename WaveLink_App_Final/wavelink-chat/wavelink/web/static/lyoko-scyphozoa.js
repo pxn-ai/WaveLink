@@ -135,8 +135,9 @@ function retreatScyphozoa(st, dt) {
 
 // ------------------------------------------------------------------ asset loading and rig discovery
 function loadScyphozoa(st) {
+  const world=st.exterior;
   return loadWorldObject("scyphozoa").then(scene => {
-    if (LYOKO.state !== st) { disposeLyokoObject(scene); return; }
+    if (LYOKO.state !== st || st.exterior!==world) { disposeLyokoObject(scene); return; }
     st.scyArt = buildScyphozoaArt(scene);
     st.scyArt.root.visible = false;
     st.exterior.add(st.scyArt.root);

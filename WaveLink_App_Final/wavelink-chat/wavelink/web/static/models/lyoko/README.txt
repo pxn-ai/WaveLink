@@ -152,6 +152,40 @@ Twelve seconds of cumulative drain, a timeout or a team wipe ends the run.
 An AI escort fills in when no player controls Aelita. The terrace ring
 calls the elevator back for the descent.
 
+Sector 5 Co-op travel
+---------------------
+
+Start in Sector 5 or walk to a ledge in a surface sector. Press F or the
+touch action when SCIPIO appears. Step away from transfer rings to see
+the ledge prompt. The host moves the team together in the current room.
+The Transport Orb drops the team in the Arena. The gateway starts opening
+1.5 seconds after touchdown. Crossing the gateway or using the Core
+transfer starts the objective.
+
+In The Key, press the pupil first. In Final Round, secure the Core and
+return to the Arena. Climb to the upper walkway and stand on the elevator.
+Press F to bring the team up or wait half a second with everyone aboard.
+On the terrace, hold F at the hologram to download. Move away from it
+and press F to extract early, leaving any unfinished objective behind.
+After victory the host can also choose End mission in the exit menu.
+
+Choose a tunnel by tapping it or pressing 1 (Forest, +X), 2 (Desert, -X),
+3 (Ice, +Y) or 4 (Mountain, -Y). The first valid choice accepted by the
+host moves the team to the selected sector's aerial spawn. The roster
+and scores carry over. The new sector starts a fresh objective.
+
+In a running match, the host can preview individual stages in the console.
+The tunnel shortcut changes maps and uses zero-based destination IDs.
+
+  window.playSector5Stage("TRANSPORTER")
+  window.playSector5Stage("ELEVATOR")
+  window.playSector5Stage("TUNNEL", 0)
+
+Run node tests/lyoko-carthage.cjs from the repository root. For a rendered
+test with Playwright and Chromium use the project's Python environment.
+
+  PYTHONPATH=. CARTHAGE_SCENARIO=TRAVEL python3 tests/lyoko-carthage-browser.py
+
 In both missions the host sends objective state through the existing
 monster snapshots. The tower remains a landmark. The exported GLBs have
 no animation clips. The Trap 01 through Trap 14 parts in zone.glb use

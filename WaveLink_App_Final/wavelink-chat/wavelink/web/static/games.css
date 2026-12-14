@@ -1256,3 +1256,26 @@
 @media (max-width: 700px), (max-height: 520px) {
   .ly-s5 { font-size: 11px; padding: 4px 7px; width: min(300px, 94vw); }
 }
+
+/* The warp masks the asset hand-off while the same WebGL canvas stays mounted. */
+.ly-transit { position:absolute; inset:0; z-index:5; pointer-events:none; }
+.ly-warp { position:absolute; inset:0; opacity:0; background:
+  repeating-radial-gradient(ellipse at center,#48eaff18 0 2px,transparent 3px 10px),
+  radial-gradient(ellipse at center,#fff 20%,#ccfbff 68%,#55daff); }
+.ly-flight { position:absolute; bottom:9%; left:50%; transform:translateX(-50%); width:max-content;
+  color:#e8ffff; background:#031d37cf; border-block:1px solid #62efffb5; padding:.64em 2.2em;
+  font-size:clamp(11px,1.4vw,17px); letter-spacing:.18em; text-transform:uppercase; }
+.is-travelling .ly-hud,.is-travelling .ly-touch,.is-travelling .ly-help { visibility:hidden; }
+.ly-exits { position:absolute; top:50%; left:50%; transform:translate(-50%,-50%); pointer-events:auto;
+  padding:18px; width:min(400px,82vw); background:linear-gradient(145deg,#082d4af7,#020d22fa);
+  border:1px solid #43e9ff9c; border-radius:14px; box-shadow:0 14px 44px #0107129e; color:white;
+  display:grid; grid-template-columns:1fr 1fr; gap:9px; max-height:78vh; overflow:auto; }
+.ly-exits[hidden],.ly-flight[hidden] { display:none; }
+.ly-exits h3 { margin:0 0 6px; grid-column:1/-1; font-size:18px; }
+.ly-exits p { margin:0 0 5px; grid-column:1/-1; line-height:1.4; color:#bae7fa; font-size:13px; }
+.ly-exits button { background:#14537577; color:#efffff; border:1px solid #4ae8ff72; border-radius:8px;
+  text-align:left; font:inherit; cursor:pointer; padding:11px 8px; font-size:13px; }
+.ly-exits button:hover,.ly-exits button:focus-visible { background:#127ea2; outline:1px solid #6dfaff; }
+.ly-exits b { color:#65ebff; margin-right:8px; }
+.ly-exits small { color:#94dce7; float:right; }
+.ly-exits button[data-close],.ly-exits button[data-finish] { grid-column:1/-1; text-align:center; }

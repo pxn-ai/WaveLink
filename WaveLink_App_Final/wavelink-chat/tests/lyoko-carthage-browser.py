@@ -11,13 +11,16 @@ from playwright.sync_api import sync_playwright
 def check_mission(page, scenario, out):
     page.click(".poster.p-lyoko .go")
     page.click(".lobby.lyoko .primary")
-    page.wait_for_function("() => LYOKO.state?.worldReady && !LYOKO.state.warriors[0]?.virtT", timeout=70000)
+    page.wait_for_function("() => LYOKO.state?.worldReady && LYOKO.state.travel?.gate===1", timeout=90000)
     actual = page.evaluate("() => LYOKO.state.sector5?.scenario")
     assert actual == scenario, actual
     page.screenshot(path=str(out / f"{scenario}_start.png"))
     if scenario == "CORE_DEFENSE":
         frames = page.evaluate("""() => {
           const s=LYOKO.state, o=s.sector5, c=s.carthage;
+          if(s.monsters.length || s.travel.started) throw Error("Wave began before arrival");
+          Object.assign(s.warriors[0],{x:0,y:-32,z:19});s.travel.tick();
+          if(!s.travel.started || s.monsters.length!==3) throw Error("Core transfer failed to start mission");
           if(Object.values(c.traps).some(t=>t.d!==0 || !Number.isFinite(t.box.minY)))
             throw Error("Invalid parked traps");
           if(!o.meshes.every(Boolean) || !c.unlocked.value || !s.monsters.every(m=>m.type===6))
@@ -60,11 +63,13 @@ def check_mission(page, scenario, out):
           for(const m of s.monsters) damageMonster(s,m,255,false,0);
           s.sector5.step(.01);
         }""")
-        page.get_by_text("VICTORY", exact=True).first.wait_for(timeout=12000)
+        page.wait_for_function("() => document.querySelector('#lyTopPill').textContent.includes('VICTORY')")
+        assert page.evaluate("!LYOKO.state.matchOver && LYOKO.state.travel.canAscend")
     else:
         page.evaluate("""() => {
           const s=LYOKO.state,w=s.warriors[0],o=s.sector5;
           Object.assign(w,{x:26,y:26,z:-46});
+          s.travel.tick();
           o.step(.05);
           if(!o.timerRunning || o.timerSeconds>=150) throw Error("Clock did not start");
           LYOKO.keys.add("f");handleTowerInteraction(s,w);
@@ -100,6 +105,124 @@ def check_mission(page, scenario, out):
     print("Verified", scenario, flush=True)
 
 
+def check_travel(page, out):
+    page.click(".poster.p-lyoko .go")
+    page.click(".lobby.lyoko .primary")
+    page.wait_for_function("() => LYOKO.state?.worldReady", timeout=75000)
+    page.evaluate("""() => {
+      const s=LYOKO.state, tr=s.travel, w=s.warriors[0];
+      cancelAnimationFrame(s.animId);
+      if(!tr || tr.state!=="TRANSPORTER_IN") throw Error("Missing arrival");
+      window.trial={s,tr,w,art:tr.art,car:s.carthage,frame:async age=>{
+        tr.start=s.elapsed-age;
+        await tr.tick();
+        updateCarthageIfNeeded();
+        stepVisuals(s,.016);
+        updateCamera(s,.016);
+        updateHud(s);
+        tr.display();
+        if(s.carthage) drawCarthage(s);else s.renderer.render(s.scene,s.cam);
+        if(s.renderer.getContext().getError()) throw Error('WebGL error');
+      }};
+      function updateCarthageIfNeeded(){if(s.carthage) updateCarthage(s,s.elapsed);}
+    }""")
+    def capture(name, age):
+        page.evaluate("age=>trial.frame(age)", age)
+        page.screenshot(path=str(out / ("Travel_" + name + ".png")))
+        print("Verified", name, flush=True)
+    capture("Transporter", 1.83)
+    capture("Touchdown", 3.71)
+    capture("Gate", 5.46)
+    page.evaluate("""async () => {
+      const {s,tr,w,frame,car}=trial;
+      if(!(tr.gate>0 && tr.gate<1)) throw Error("Gate timing");
+      await frame(1.3);
+      Object.assign(w,{x:0,y:7,z:-23});
+      tr.tick();
+      if(!s.sector5.timerRunning) throw Error("No objective");
+      Object.assign(w,{x:0,y:38,z:-48});
+      if(tr.action(w)!=="liftLocked") throw Error("Early ascent");
+      Object.assign(w,{x:26,y:26,z:-46});s.sector5.activateKey(w);
+      Object.assign(w,{x:0,y:38,z:-48});tr.request(1);
+      if(tr.state!=="ELEVATOR_ASCENT") throw Error("No lift");
+    }""")
+    capture("Ascent", 2.14)
+    page.evaluate("""() => {
+      const {s,tr,w,car}=trial;
+      if(w.y!==car.lift.maxY || w.y<55 || !missionEntities(s).every(a=>a.y===w.y)) throw Error("Split party");
+    }""")
+    capture("Hatch", 3.41)
+    await_terrace = """async () => {
+      const {s,tr,w,frame}=trial;
+      await frame(4.45);await frame(4.7);
+      if(tr.state!=="TERRACE" || w.y!==81.982) throw Error("Hatch");
+      Object.assign(w,{x:0,y:81.982,z:-70});
+      LYOKO.keys.add("f");handleTowerInteraction(s,w);LYOKO.keys.delete("f");
+      if(tr.panel.hidden) throw Error("No destination picker");
+    }"""
+    page.evaluate(await_terrace)
+    page.screenshot(path=str(out / "Travel_Destinations.png"))
+    page.click("[data-way='0']")
+    capture("Iris", .92)
+    capture("Flight", 2.41)
+    capture("Tunnel", 2.46)
+    page.evaluate("""async () => {
+      const {s,tr,w,frame}=trial;
+      if(tr.state!=="TUNNEL_EXIT" || Math.abs(s.cam.fov-85)>.1 || !(w.x>160)) throw Error("Invalid flight");
+      await frame(3.5);
+      if(s.sector!==0 || !s.terrain || s.carthage || tr.state!=="SURFACE_ARRIVAL") throw Error("World handoff");
+    }""")
+    capture("Forest", 1.14)
+    page.evaluate("""async () => {
+      const {s,tr,w,frame}=trial;
+      await frame(2.3);
+      // Use a real ledge beside a ring. The ring itself has a different F action.
+      let edge=false;
+      for(const [x,y,z] of s.transfers) {
+        for(let i=0;i<24 && !edge;i++) {
+          const u=x+2.6*Math.cos(i*Math.PI/12),v=z+2.6*Math.sin(i*Math.PI/12);
+          const h=surfaceHeight(s.terrain,u,y+1,v);
+          if(h==null || Math.abs(y-h)>2) continue;
+          Object.assign(w,{x:u,y:h,z:v});
+          edge=towerInteraction(s,w)==="scipio";
+        }
+        if(edge) break;
+      }
+      if(!edge) throw Error("No edge on Forest map");
+      LYOKO.keys.add("f");handleTowerInteraction(s,w);LYOKO.keys.delete("f");
+      if(tr.state!=="SCIPIO") throw Error("Pickup");
+    }""")
+    capture("Scipio", .86)
+    page.evaluate("""async () => {
+      const {s,tr,frame}=trial;
+      await frame(1.5);
+      if(s.sector!==4 || !s.carthage || s.terrain || tr.state!=="TRANSPORTER_IN") throw Error("Return to Sector 5");
+      if(!window.playSector5Stage("ELEVATOR") || !window.playSector5Stage("TUNNEL",3)) throw Error("Debug controls");
+    }""")
+    capture("MountainTunnel", 1.54)
+    for target, name in ((3, "Mountain"), (1, "Desert"), (2, "Ice")):
+        page.evaluate("""async index=>{
+          const {s,tr,frame}=trial;
+          if(index!==3) {
+            if(!window.playSector5Stage('TUNNEL',index)) throw Error('Cannot open tunnel');
+          }
+          await frame(2.01);await frame(3.4);
+          if(s.sector!==index || !s.terrain || s.carthage || tr.state!=='SURFACE_ARRIVAL') throw Error('Surface '+index);
+        }""", target)
+        capture(name, .95)
+        page.evaluate("""async index=>{
+          const {s,tr,w,frame}=trial;
+          await frame(1.85);await frame(2.27);
+          if(tr.locked || !s.worldReady || !Number.isFinite(w.y)) throw Error('Stuck on surface');
+          stepLyokoSimulation(s,.02);
+          if(index===2) return;
+          window.playSector5Stage('TRANSPORTER');
+          await frame(1.45);
+          if(s.sector!==4 || !s.carthage || s.terrain) throw Error('Re-entry');
+        }""", target)
+    print("Verified TRAVEL", flush=True)
+
+
 def check(browser, port):
     page = browser.new_page(viewport={"width": 1120, "height": 760})
     errors = []
@@ -109,12 +232,17 @@ def check(browser, port):
     page.on("console", lambda msg: print(msg.type, msg.text[:1600], flush=True)
             if msg.type in ("error", "warning") else None)
     scenario = os.environ.get("CARTHAGE_SCENARIO")
-    page.goto(f"http://127.0.0.1:{port}/?sector5Scenario={scenario or 'KEY_RUN'}")
+    override = scenario if scenario in ("KEY_RUN", "CORE_DEFENSE") else "KEY_RUN"
+    page.goto(f"http://127.0.0.1:{port}/?sector5Scenario={override}")
     for selector in ("#gcBtn", ".poster.p-lyoko [data-lymode='1']", ".poster.p-lyoko [data-lychar='0']",
                      ".poster.p-lyoko [data-lysec='4']"):
         page.click(selector)
     if scenario:
-        check_mission(page, scenario, Path(os.environ.get("CARTHAGE_PREVIEWS", "/tmp")))
+        out = Path(os.environ.get("CARTHAGE_PREVIEWS", "/tmp"))
+        if scenario == "TRAVEL":
+            check_travel(page, out)
+        else:
+            check_mission(page, scenario, out)
         assert not errors, errors
         return
     result = page.evaluate("""async () => {
@@ -195,13 +323,13 @@ def check(browser, port):
     }"""), flush=True)
     page.wait_for_function("() => LYOKO.state.elapsed>1", timeout=60000)
     page.screenshot(path=str(out/"WaveLink_match.png"))
-    page.wait_for_function("() => !LYOKO.state.warriors[LYOKO.state.meSeat].virtT", timeout=60000)
+    page.wait_for_function("() => LYOKO.state.travel?.gate===1", timeout=60000)
     # Run interactions on the live match in a single event turn to sample exact phases.
     shots = page.evaluate("""() => {
       const s=LYOKO.state,c=s.carthage,w=s.warriors[s.meSeat],shots={};
       if(s.towerArt.length!==1 || !c.liftParts.length || !c.buttonParts.length) throw Error("Missing animated parts");
       const advance=dt=>{
-        s.elapsed+=dt;updateCarthage(s,s.elapsed);
+        s.elapsed+=dt;s.travel.tick();updateCarthage(s,s.elapsed);
         stepVisuals(s,1/60);updateCamera(s,1/60);
       };
       const capture=name=>{
@@ -229,11 +357,12 @@ def check(browser, port):
       capture("Key");
       advance(1.2);
       activate(s.transfers[4]);
-      advance(1.76);
+      advance(2.105);
       if(Math.abs(w.y-59.991)>.01 || c.lift.maxY!==w.y || c.liftParts.some(p=>Math.abs(p.obj.position.y-p.base-w.y+38)>.001))
         throw Error("Elevator and passenger out of sync");
       capture("Elevator");
-      advance(2.4);
+      advance(2.32);
+      advance(.32);
       if(w.carthageTrip || w.y!==81.982) throw Error("Incomplete trip");
       capture("Terrace");
       Object.assign(w,{x:-14.5,y:14,z:-49,pitch:.38});

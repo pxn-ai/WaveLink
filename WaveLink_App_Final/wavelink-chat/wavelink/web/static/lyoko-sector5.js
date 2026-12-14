@@ -31,8 +31,21 @@ class Sector5CoopManager {
       this.phase=this.defense?"DEFEND":"FIND_KEY";
       st.wave=1;
       this.syncScene();
-      if(this.defense) this.spawnWave();
+      if(this.defense && !st.travel) this.spawnWave();
     }
+  }
+
+  startMatch() {
+    const st=this.st;
+    if(!st.isHost || !this.scenario || this.status!=="ACTIVE" || st.travel?.started) return;
+    if(st.travel) st.travel.started=true;
+    if(this.defense) {
+      if(!st.monsters.some(m=>m.alive)) this.spawnWave();
+    } else if(!this.downloading) this.timerRunning=true;
+  }
+
+  get reason() {
+    return this.defense?"All three waves cleared. Core secured.":"Celestial Interface download complete.";
   }
 
   get defense() { return this.scenario==="CORE_DEFENSE"; }
@@ -117,6 +130,12 @@ class Sector5CoopManager {
     if(!this.st.isHost || this.status!=="ACTIVE" || this.st.matchOver) return;
     this.status=won?"VICTORY":"DEFEAT";
     this.timerRunning=false;
+    if(won && this.st.travel) {
+      // Keep the team in the live room until they choose a tunnel or end it.
+      for(const m of this.st.monsters) if(m.alive) {m.alive=false;removeMonsterModel(this.st,m);}
+      Object.assign(this.st.mission,{phase:LY_PHASE.waiting,target:255,age:0});
+      return;
+    }
     finishMatch(this.st,won?"Lyoko Warriors":"X.A.N.A.",reason);
   }
 
@@ -175,6 +194,7 @@ class Sector5CoopManager {
 
   activateKey(w) {
     if(!this.st.isHost || this.phase!=="FIND_KEY" || this.status!=="ACTIVE" || this.timerSeconds<=0 || !this.atKey(w)) return;
+    this.startMatch();
     this.phase="INTERFACE_DOWNLOAD";
     this.timerRunning=false;
     this.syncScene();
@@ -261,6 +281,11 @@ class Sector5CoopManager {
 
   destination(w) {
     if(!this.scenario || !w) return null;
+    if(this.status==="VICTORY") {
+      if(w.y<0) return {x:0,z:21,label:"Arena"};
+      if(w.y>78) return {x:0,z:-70,label:"Data Tunnels"};
+      return w.z> -22?{x:0,z:-22,label:"Gateway"}:{x:0,z:-48,label:"Elevator"};
+    }
     const st=this.st;
     const pad=i=>{const [x,y,z]=st.transfers[i];return {x,y,z,label:this.st.carthage.labels[i]};};
     if(w.z>28 && w.y<50) return pad(3);
@@ -329,6 +354,10 @@ class Sector5CoopManager {
         if(this.values[0].textContent!==percent) this.values[0].textContent=percent;
       }
     }
+    if(this.status==="VICTORY") {
+      title="VICTORY · "+this.reason;
+      task=focus?.y>78?"Choose a Data Tunnel on the terrace":"Reach the Core Zone elevator for extraction";
+    }
     if(d.topPill.textContent!==title) d.topPill.textContent=title;
     if(d.sub.textContent!==task) d.sub.textContent=task;
     d.sub.hidden=false;
@@ -360,6 +389,7 @@ class Sector5CoopManager {
         this.reviveAt=null;
       }
     }
+    if(st.travel && !st.travel.started && !this.downloading) return;
     if(this.defense) {
       if(!st.monsters.some(m=>m.alive)) {
         if(this.wave===3) {this.finish(true,"All three waves cleared. Core secured.");return;}
