@@ -8,6 +8,14 @@ const WT_READY_SEC = 3.0;
 const WT_DROP_SEC = 1.5;
 const WT_STREAM_SEC = 2.5;
 const WT_ARRIVE_SEC = 1.8;
+const WT_RIM_STEP = .32;
+const WT_DESCENT = .43;
+const WT_ASCENT_END = .52;
+const WT_CONDUIT_Y = 480;
+
+function wtConduitProgress(age) {
+  return .25 + .42 * wtEase(age / WT_STREAM_SEC);
+}
 const WT_SECTOR_META = Object.freeze([
   { id: 0, key: "FOREST", tag: "Woodland", accent: "#39d98a" },
   { id: 1, key: "DESERT", tag: "Dunes", accent: "#f2b84b" },
@@ -22,8 +30,30 @@ const WT_FORMATION = Object.freeze([
   [1.65, 0.85],
 ]);
 
+// Frontier: arms open briefly at the lip, then relax into the descent.
+const WT_RIM_BALANCE = {
+  chest:[.10,0,0], head:[.13,0,0],
+  upperArmL:[-.08,0,-1.13], upperArmR:[-.08,0,1.13],
+  forearmL:[-.25,0,0], forearmR:[-.25,0,0],
+  thighL:[-.05,0,.06], thighR:[-.12,0,-.06],
+  shinL:[.13,0,0], shinR:[.20,0,0],
+};
+
+function applyWayTowerBalance(st, w) {
+  const seq = st.wayTravel;
+  if (!seq || w.vehicleT > 0 || w.corrupt || !w.inTower) return;
+  if (seq.state === "WAY_TOWER_DROP") {
+    const u = seq.age / WT_DROP_SEC;
+    const weight = wtEase((u - .17) / .19) * (1 - .84 * wtEase((u - .51) / .43));
+    applyPoseLayer(w.model, WT_RIM_BALANCE, weight);
+  } else if (seq.state === "WAY_TOWER_ARRIVE") {
+    const u = seq.age / WT_ARRIVE_SEC;
+    applyPoseLayer(w.model, WT_RIM_BALANCE, .38 * (1 - wtEase((u - .31) / .48)));
+  }
+}
+
 function wtApertureOpen(state, age) {
-  return (state === "WAY_TOWER_DROP" && age >= WT_DROP_SEC * 0.30) ||
+  return (state === "WAY_TOWER_DROP" && age >= WT_DROP_SEC * WT_RIM_STEP) ||
     (state === "WAY_TOWER_ARRIVE" && age < WT_ARRIVE_SEC * 0.59);
 }
 
@@ -141,18 +171,14 @@ class WayTowerTravelFX {
       this.shaftRings.push(m);
     }
 
-    // 2. Stage 2 Curved Glowing Data-Stream Tunnel (persists across async replaceWorld)
+    // 2. The downward Way Tower shaft cuts into its axial data conduit.
     this.streamRoot = new T.Group();
     this.streamRoot.visible = false;
     this.st.scene.add(this.streamRoot);
 
-    this.curve = new T.CatmullRomCurve3([
-      new T.Vector3(0, 1.5, 22),
-      new T.Vector3(10.5, -3.2, -24),
-      new T.Vector3(-12.5, 4.2, -76),
-      new T.Vector3(5.5, -2.4, -126),
-      new T.Vector3(0, 0.5, -172),
-    ]);
+    this.curve = new T.LineCurve3(
+      new T.Vector3(0, WT_CONDUIT_Y, 0), new T.Vector3(0, WT_CONDUIT_Y - 135, 0)
+    );
     this.frames = this.curve.computeFrenetFrames(120, false);
 
     this.tunnelMat = new T.ShaderMaterial({
@@ -177,15 +203,23 @@ class WayTowerTravelFX {
         uniform float uBoost;
         varying vec2 vUv;
         ${WT_FRAME_PATTERN}
+        float rod(vec2 p,vec2 centre, vec2 halfSize) {
+          vec2 d=abs(p-centre)-halfSize;
+          return 1.-smoothstep(0.,.04,max(d.x,d.y));
+        }
         void main() {
-          float speed=uTime*uSpeed*.72;
-          vec2 cell=vec2(vUv.x*76.-speed,vUv.y*28.);
-          float pane=wtPane(cell,.29);
-          float far=wtPane(cell*1.83+vec2(speed*.66,.31),.46);
-          float pulse=.68+.32*cos(vUv.x*26.-uTime*4.+vUv.y*12.566);
-          vec3 col=vec3(.013,.022,.115)
-             +vec3(.031,.10,.41)*far
-             +vec3(.061,.24,.76)*pane*pulse*(.86+.26*uBoost);
+          float speed=uTime*uSpeed*.56;
+          vec2 cell=vec2(vUv.x*62.-speed,vUv.y*26.);
+          vec2 point=fract(cell)-.5;
+          float seed=wtHash(floor(cell));
+          float mark=rod(point,vec2(0.,.22),vec2(.14,.035))
+            +rod(point,vec2(0.,-.22),vec2(.14,.035))
+            +rod(point,vec2(mix(-.15,.15,step(.72,seed)),0.),vec2(.035,.20));
+          mark*=step(.84,seed)*(.55+.45*cos(vUv.x*26.-uTime*4.+vUv.y*12.566));
+          float flow=pow(max(0.,cos(vUv.y*43.982+sin(vUv.x*13.+uTime*1.4)*.45)),15.);
+          vec3 col=vec3(.003,.009,.031)
+             +vec3(.012,.06,.17)*flow*(.68+.32*uBoost)
+             +vec3(.031,.22,.49)*mark;
           gl_FragColor=vec4(col,1.);
           #include <colorspace_fragment>
         }
@@ -194,17 +228,24 @@ class WayTowerTravelFX {
     const tubeGeo = new T.TubeGeometry(this.curve, 108, 6.2, 24, false);
     this.tunnelMesh = new T.Mesh(tubeGeo, this.tunnelMat);
     this.streamRoot.add(this.tunnelMesh);
+    // The source shot disappears into darkness: close the art-only tube so
+    // the destination sky (and its sun) cannot show through the far end.
+    const cap = new T.Mesh(new T.CircleGeometry(6.23, 48),
+      new T.MeshBasicMaterial({ color: 0x020614, fog: false }));
+    cap.position.copy(this.curve.getPointAt(1));
+    cap.rotation.x = -Math.PI / 2;
+    this.streamRoot.add(cap);
 
     // High-speed cyan/white energy streaks rushing along curve tangents
     const streakGeo = new T.BoxGeometry(0.045, 0.045, 2.6);
     this.streakMat = new T.MeshBasicMaterial({
-      color: 0x88aafd,
+      color: 0x78bfff,
       transparent: true,
       opacity: 0.54,
       blending: T.AdditiveBlending,
       depthWrite: false,
     });
-    this.streaks = new T.InstancedMesh(streakGeo, this.streakMat, 64);
+    this.streaks = new T.InstancedMesh(streakGeo, this.streakMat, 36);
     this.streaks.frustumCulled = false;
     this.streamRoot.add(this.streaks);
 
@@ -224,14 +265,13 @@ class WayTowerTravelFX {
     this.streamLight = new T.PointLight(0x80b3ff, 2.6, 28, 1.4);
     this.streamRoot.add(this.streamLight);
 
-    this._geos = [shaftWall.geometry, core.geometry, ringGeo, tubeGeo, streakGeo,this.streamExit.geometry];
-    this._mats = [this.shaftMat, this.coreMat, this.ringMat, this.tunnelMat, this.streakMat,lightMat];
+    this._geos = [shaftWall.geometry, core.geometry, ringGeo, tubeGeo, streakGeo,this.streamExit.geometry,cap.geometry];
+    this._mats = [this.shaftMat, this.coreMat, this.ringMat, this.tunnelMat, this.streakMat,lightMat,cap.material];
     this._dummy = new T.Object3D();
     this._p = new T.Vector3();
     this._t = new T.Vector3();
     this._n = new T.Vector3();
     this._b = new T.Vector3();
-    this._up = new T.Vector3();
   }
 
   sampleCurve(u) {
@@ -290,13 +330,13 @@ class WayTowerTravelFX {
       }
       this.streaks.instanceMatrix.needsUpdate = true;
 
-      const uLead = 0.22 + 0.46 * wtEase(t / WT_STREAM_SEC);
+      const uLead = wtConduitProgress(t);
       const { pos } = this.sampleCurve(uLead);
-      this.streamLight.position.copy(pos).add(new THREE.Vector3(0, 1.8, 0));
+      this.streamLight.position.copy(pos).add(new THREE.Vector3(0, 1.8, 2.2));
       const dest=this.sampleCurve(Math.min(.92,uLead+.20));
       this.streamExit.position.copy(dest.pos);
-      this.streamExit.quaternion.copy(this.st.cam.quaternion);
-      this.streamExit.material.uniforms.uGlow.value=.23+.69*wtEase((t/WT_STREAM_SEC-.54)/.46);
+      this.streamExit.rotation.x = -Math.PI / 2;
+      this.streamExit.material.uniforms.uGlow.value=.08+.48*wtEase((t/WT_STREAM_SEC-.63)/.37);
     }
   }
 
@@ -308,18 +348,15 @@ class WayTowerTravelFX {
 
     if (s.state === "WAY_TOWER_DROP") {
       const u = clamp(t / WT_DROP_SEC, 0, 1);
-      const easeIn = wtEase(u / 0.28);
-      const dive = wtEase((u - 0.22) / 0.78);
+      const easeIn = wtEase(u / .25);
+      const dive = wtEase((u - WT_RIM_STEP) / (1 - WT_RIM_STEP));
+      // Begin with a side view of the rim. Follow the warriors down without rolling.
       const desired = new THREE.Vector3(
-        viewer.x * 0.38,
-        viewer.y + lerp(2.6, 7.2, dive),
-        lerp(viewer.z + 3.6, viewer.z * 0.45 + 2.4, dive)
+        lerp(3.8, viewer.x * .55 + 1.25, dive),
+        viewer.y + lerp(2.55, 7.8, dive),
+        viewer.z + lerp(4.5, .85, dive)
       );
-      const look = new THREE.Vector3(
-        viewer.x * 0.75,
-        viewer.y + 1.1 - 3.6 * dive,
-        viewer.z - lerp(0.4, 1.25, dive)
-      );
+      const look = new THREE.Vector3(viewer.x, viewer.y + lerp(1.1, .1, dive), viewer.z);
       cam.up.set(0, 1, 0);
       cam.position.copy(desired);
       cam.lookAt(look);
@@ -334,28 +371,15 @@ class WayTowerTravelFX {
     }
 
     if (s.state === "WAY_TOWER_STREAM") {
-      const u = wtEase(clamp(t / WT_STREAM_SEC, 0, 1));
-      const uLead = 0.22 + 0.46 * u;
-      const uCam = Math.max(0.06, uLead - 0.065);
-      const uLook = Math.min(0.96, uLead + 0.14);
-      const cAt = this.sampleCurve(uCam);
-      const camPos = cAt.pos.clone();
-      const camTan = cAt.tan.clone();
-      const lAt = this.sampleCurve(uLook);
-      const lookPos = lAt.pos.clone();
-
-      // Bank camera gently around forward tangent into each S-curve turn
-      const tanNow = camTan.clone();
-      const tanAhead = this.curve.getTangentAt(Math.min(0.98, uCam + 0.08)).normalize();
-      const turnX = tanAhead.x - tanNow.x;
-      const bankAngle = clamp(-turnX * .72, -.14, .14);
-      this._up.set(0, 1, 0).applyAxisAngle(tanNow, bankAngle).normalize();
-      this.seq.lastBankUp = this._up.clone();
-
-      cam.up.copy(this._up);
-      cam.position.copy(camPos).add(new THREE.Vector3(0, 1.45, 0));
-      cam.lookAt(lookPos);
-      cam.fov = lerp(59, 75, wtEase(clamp(t / (WT_STREAM_SEC * 0.85), 0, 1)));
+      const u = clamp(t / WT_STREAM_SEC, 0, 1);
+      const uLead = wtConduitProgress(t);
+      const look = this.curve.getPointAt(Math.min(.97, uLead + .033));
+      cam.position.copy(this.curve.getPointAt(uLead - lerp(.062, .091, wtEase(u))));
+      cam.position.x = lerp(2.45, .45, wtEase(u));
+      cam.position.z = lerp(2.55, .83, wtEase(u));
+      cam.up.set(0, 0, -1);
+      cam.lookAt(look);
+      cam.fov = lerp(60, 68, wtEase(u));
       cam.updateProjectionMatrix();
       return true;
     }
@@ -363,23 +387,18 @@ class WayTowerTravelFX {
     if (s.state === "WAY_TOWER_ARRIVE") {
       const u = clamp(t / WT_ARRIVE_SEC, 0, 1);
       const settleBlend = wtEase((u - 0.56) / 0.44);
-      const upBlend = wtEase(u / 0.25);
-      if (upBlend < 1 && this.seq.lastBankUp) {
-        this._up.copy(this.seq.lastBankUp).lerp(new THREE.Vector3(0, 1, 0), upBlend).normalize();
-        cam.up.copy(this._up);
-      } else {
-        cam.up.set(0, 1, 0);
-      }
+      cam.up.set(0, 1, 0);
+      const lift = wtEase(u / WT_ASCENT_END);
       const p = new THREE.Vector3(
-        lerp(2.4, 0.72 * (st.shoulder || 1), wtEase(u)),
-        lerp(LY_INTERIOR_Y - 1.2, LY_INTERIOR_Y + 2.25, wtEase(u / 0.68)),
-        lerp(-3.8, -3.55, wtEase(u))
+        lerp(3.6, 1.15 * (st.shoulder || 1), lift),
+        lerp(LY_INTERIOR_Y - 9.0, LY_INTERIOR_Y + 2.3, lift),
+        lerp(4.2, 5.5, lift)
       );
-      const look = new THREE.Vector3(0, viewer.y + 1.25, viewer.z + 5.5);
+      const look = new THREE.Vector3(viewer.x * .55, viewer.y + 1.15, viewer.z);
       cam.position.copy(p);
       cam.lookAt(look);
       const q = cam.quaternion.clone();
-      let fov = lerp(82, viewer.vehicleT > 0 ? 62 : 56, wtEase((u - 0.35) / 0.65));
+      let fov = lerp(67, viewer.vehicleT > 0 ? 62 : 56, wtEase((u - 0.35) / 0.65));
       if (settleBlend > 0) {
         updateCamera(st, 0, true);
         cam.position.lerp(p, 1 - settleBlend);
@@ -420,7 +439,6 @@ class WayTowerTravelSequence {
     this.autoPromptArmed = false;
     this.loading = false;
     this.changingWorld = false;
-    this.lastBankUp = null;
     this.makeOverlay();
   }
 
@@ -634,7 +652,6 @@ class WayTowerTravelSequence {
       this.originWorld = null;
       this.targetSector = null;
       this.initiatorSeat = null;
-      this.lastBankUp = null;
       this.autoPromptArmed = false;
       if (st.cam) {
         st.cam.up.set(0, 1, 0);
@@ -815,71 +832,52 @@ class WayTowerTravelSequence {
           w.vehicleKind = veh.vehicleKind ?? OWN_VEHICLE[w.charId];
           w.vehicleHp = veh.vehicleHp > 0 ? veh.vehicleHp : VEHICLE_MAX_HP;
         }
-        const theta = idx === 0 ? 0 : (idx - 1) * 0.72 - 1.08;
-        const rimR = 4.9 + (idx > 0 ? 0.45 : 0);
-        const dropR = 6.8;
-        const startX = from.x ?? fx;
-        const startZ = from.z ?? 1.8 + fz;
-        const edgeX = Math.sin(theta) * rimR;
-        const edgeZ = -Math.cos(theta) * rimR;
-        const shaftX = Math.sin(theta) * lerp(dropR, 1.35 + fx * 0.4, wtEase((u - 0.34) / 0.66));
-        const shaftZ = -Math.cos(theta) * lerp(dropR, 1.35 + fz * 0.4, wtEase((u - 0.34) / 0.66));
-        if (u < 0.34) {
-          const hop = u / 0.34;
-          const k = wtEase(hop);
-          w.x = lerp(startX, edgeX, k);
-          w.z = lerp(startZ, edgeZ, k);
-          w.y = LY_INTERIOR_Y + Math.sin(hop * Math.PI) * 1.15;
-          w.wayDivePitch = lerp(0, 0.35, k);
-        } else {
-          const fall = clamp((u - 0.34) / 0.66, 0, 1);
-          const f2 = fall * fall;
-          w.x = lerp(edgeX, shaftX, wtEase(fall));
-          w.z = lerp(edgeZ, shaftZ, wtEase(fall));
-          w.y = LY_INTERIOR_Y - 28.0 * f2;
-          w.vy = -42 * fall;
-          w.wayDivePitch = lerp(0.35, 0.78, wtEase(fall));
-        }
-        w.yaw = 0;
-        w.facing = Math.PI;
-        w.pitch = -0.75 * u;
-        w.grounded = false;
+        const theta = idx === 0 ? 0 : (idx - 1) * .53 - .80;
+        const edgeX = Math.sin(theta) * 6.28;
+        const edgeZ = -Math.cos(theta) * 6.28;
+        const rim = wtEase(u / WT_RIM_STEP);
+        const step = wtEase((u - WT_RIM_STEP) / (WT_DESCENT - WT_RIM_STEP));
+        const fall = clamp((u - WT_DESCENT) / (1 - WT_DESCENT), 0, 1);
+        const draw = wtEase(fall);
+        w.x = lerp(from.x ?? fx, edgeX, rim) + Math.sin(theta) * .58 * step;
+        w.z = lerp(from.z ?? 1.8 + fz, edgeZ, rim) - Math.cos(theta) * .58 * step;
+        w.x = lerp(w.x, fx * .84, draw);
+        w.z = lerp(w.z, fz - .25, draw);
+        w.y = LY_INTERIOR_Y - 30.0 * fall * fall;
+        w.grounded = u < WT_RIM_STEP;
+        w.vx = w.grounded && u > .015 ? (edgeX - (from.x ?? fx)) / (WT_DROP_SEC * WT_RIM_STEP) : 0;
+        w.vz = w.grounded && u > .015 ? (edgeZ - (from.z ?? 1.8 + fz)) / (WT_DROP_SEC * WT_RIM_STEP) : 0;
+        w.vy = -38 * fall;
+        const heading = Math.atan2((from.x ?? fx) - edgeX, (from.z ?? 1.8 + fz) - edgeZ);
+        w.yaw = heading;
+        w.facing = heading + Math.PI;
+        w.pitch = 0;
+        // Feet descend first; this is not the vehicle-like Data Tunnel dive.
+        w.wayDivePitch = (mounted ? .045 : .09) * Math.sin(Math.PI * fall);
         w.flags = FLAG_ALIVE | FLAG_INTERIOR | FLAG_CLEAN_TOWER | (mounted ? FLAG_VEHICLE : 0);
       });
       return;
     }
 
     if (this.state === "WAY_TOWER_STREAM") {
-      const u = wtEase(clamp(t / WT_STREAM_SEC, 0, 1));
-      const sLead = 0.22 + 0.46 * u;
-      let basePos, baseTan, baseRight;
-      if (this.art) {
-        const s = this.art.sampleCurve(sLead);
-        basePos = s.pos.clone();
-        baseTan = s.tan.clone();
-        baseRight = new THREE.Vector3().crossVectors(baseTan, new THREE.Vector3(0, 1, 0)).normalize();
-      } else {
-        basePos = { x: 0, y: 0, z: -40 - u * 80 };
-        baseTan = { x: 0, y: 0, z: -1 };
-        baseRight = { x: 1, y: 0, z: 0 };
-      }
-      const streamYaw = Math.atan2(-baseTan.x, -baseTan.z);
+      const sLead = wtConduitProgress(t);
+      const y = WT_CONDUIT_Y - 135 * sLead;
       team.forEach((w, idx) => {
         const [fx, fz] = WT_FORMATION[idx] || [0, 0];
         const veh = w.wayVehicle;
         const mounted = !!(veh?.vehicleT > 0 && OWN_VEHICLE[w.charId] != null);
-        const bob = Math.sin(t * 4.5 + idx * 1.1) * 0.16;
+        const sway = Math.sin(t * 2.6 + idx) * .09;
         w.remote = null;
-        w.x = basePos.x + baseRight.x * fx * 1.4 - baseTan.x * fz * 1.9;
-        w.y = basePos.y - 0.55 + bob + (idx > 2 ? 0.5 : 0);
-        w.z = basePos.z + baseRight.z * fx * 1.4 - baseTan.z * fz * 1.9;
-        w.vx = baseTan.x * 28;
-        w.vy = baseTan.y * 28;
-        w.vz = baseTan.z * 28;
-        w.yaw = streamYaw;
-        w.facing = streamYaw + Math.PI;
+        w.x = fx * .84 + sway;
+        w.y = y - fz * 1.6;
+        w.z = fz * .68;
+        w.vx = 0;
+        w.vy = -23;
+        w.vz = 0;
+        w.yaw = 0;
+        w.facing = Math.PI;
         w.pitch = 0;
-        w.wayDivePitch = mounted ? 0.14 : 0.48;
+        w.wayDivePitch = mounted ? .045 : .065 + sway * .28;
         w.grounded = false;
         w.vehicleT = mounted ? 1 : 0;
         if (mounted) {
@@ -910,23 +908,14 @@ class WayTowerTravelSequence {
           w.vehicleKind = veh.vehicleKind ?? OWN_VEHICLE[w.charId];
           w.vehicleHp = veh.vehicleHp > 0 ? veh.vehicleHp : VEHICLE_MAX_HP;
         }
-        if (u < 0.62) {
-          const launch = clamp(u / 0.62, 0, 1);
-          const k = wtEase(launch);
-          w.x = lerp(landX * 0.45, landX, k);
-          w.z = lerp(-0.6, landZ, k);
-          w.y = LY_INTERIOR_Y - 15.0 * (1 - k) + Math.sin(launch * Math.PI) * 1.15;
-          w.wayDivePitch = lerp(-0.22, 0.08, k);
-          w.grounded = false;
-        } else {
-          const touch = clamp((u - 0.62) / 0.38, 0, 1);
-          w.x = landX;
-          w.z = landZ;
-          w.y = LY_INTERIOR_Y + Math.sin((1 - touch) * Math.PI * 0.5) * 0.48 * (1 - touch);
-          if (touch >= 0.8) w.y = LY_INTERIOR_Y;
-          w.wayDivePitch = lerp(0.08, 0, wtEase(touch));
-          w.grounded = touch >= 0.65;
-        }
+        const lift = wtEase(u / WT_ASCENT_END);
+        const stepOut = wtEase((u - WT_ASCENT_END) / .38);
+        const hover = u < WT_ASCENT_END ? .42 * lift : .42 * (1 - stepOut);
+        w.x = lerp(landX * .72, landX, stepOut);
+        w.z = lerp(fz * .66 - .32, landZ, stepOut);
+        w.y = LY_INTERIOR_Y - 14.5 * (1 - lift) + hover;
+        w.wayDivePitch = mounted ? -.035 * (1 - stepOut) : -.075 * (1 - stepOut);
+        w.grounded = u >= .90;
         w.yaw = Math.PI;
         w.facing = 0;
         w.pitch = 0;
@@ -1192,12 +1181,12 @@ class WayTowerTravelSequence {
 
     let flash = 0;
     if (this.state === "WAY_TOWER_DROP") {
-      flash = 0.65 * wtEase((t - (WT_DROP_SEC - 0.28)) / 0.28);
+      flash = 0.29 * wtEase((t - (WT_DROP_SEC - 0.28)) / 0.28);
     } else if (this.state === "WAY_TOWER_STREAM") {
-      flash = 0.55 * (1 - wtEase(t / 0.26));
+      flash = 0.22 * (1 - wtEase(t / 0.26));
       if (this.loading && t >= WT_STREAM_SEC) flash = Math.max(flash, 0.35);
     } else if (this.state === "WAY_TOWER_ARRIVE") {
-      flash = 1.0 - wtEase(t / 0.52);
+      flash = .38 * (1.0 - wtEase(t / .42));
     }
     this.flash(flash);
 

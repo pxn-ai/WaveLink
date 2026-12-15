@@ -4,6 +4,28 @@ const S5_TRIP={enter:0,lift:1,exit:2};
 const S5_DROP=3.45, S5_GATE=S5_DROP+1.5, S5_FLIGHT=3.35;
 const S5_FORMATION=[[0,.87],[-1.38,-.55],[1.38,-.55],[-1.55,1.05],[1.55,1.05]];
 
+// Exit motion is derived from the existing host stage age (no new sync fields).
+// Coordinates are in tunnel-local space before applying the world route axis.
+function s5EscapeFlight(opening,t,lane=0,trail=0,upper=false) {
+  const u=opening?0:clamp(t/S5_FLIGHT,0,1);
+  const approach=opening?carthageEase((t-.22)/1.78):1;
+  const weave=.55*Math.sin(u*Math.PI)*Math.sin(u*Math.PI*2);
+  const lift=upper?2:0;
+  return {
+    distance:lerp(105.3,111.8,approach)+188.2*(.24*u+.76*u*u)+trail*1.7,
+    lateral:lane*(1.94+.32*Math.sin(u*Math.PI))+weave,
+    y:lerp(1.2,-1.1,approach)+lift+.63*Math.sin(u*Math.PI*2),
+    pitch:opening ? .32*Math.sin(Math.PI*approach) : -.14*Math.sin(u*Math.PI*2),
+    heading:Math.atan2(.55*(1-approach)-.14*Math.sin(u*Math.PI*2),1),
+  };
+}
+function s5SkyApproach(pad,t) {
+  const u=clamp(t/1.65,0,1), z=6*(1-carthageEase(u/.64));
+  const y=24*(1-u)**2;
+  return {x:pad.x+Math.sin(pad.yaw||0)*z,y:pad.y+y,z:pad.z+Math.cos(pad.yaw||0)*z,
+    pitch:.38*Math.sin(Math.PI*u),grounded:u>=1};
+}
+
 class Sector5TravelSequence {
   constructor(st) {
     this.st=st;
@@ -186,7 +208,7 @@ class Sector5TravelSequence {
       const [dx,dz]=S5_FORMATION[w.seat]||[0,0],from=w.travelFrom||w;
       const single=team.length===1, x=single?0:dx,z=single?0:dz;
       // Old movement packets must not pull passengers back off the platform.
-      Object.assign(w,{remote:null,vx:0,vy:0,vz:0,grounded:true,flags:FLAG_ALIVE|FLAG_GROUNDED,yaw:0,pitch:0,facing:Math.PI});
+      Object.assign(w,{remote:null,vx:0,vy:0,vz:0,grounded:true,flags:FLAG_ALIVE|FLAG_GROUNDED,yaw:0,pitch:0,wayDivePitch:0,facing:Math.PI});
       if(this.state==="SCIPIO") {
         const nearby=Math.hypot(from.x-this.origin[0],from.z-this.origin[2])<14;
         const k=nearby?carthageEase((t-.25)/.64):1;
@@ -202,22 +224,34 @@ class Sector5TravelSequence {
         w.z=lerp(local?from.z:-48+z,-48+z,k)-off*5.25;
       } else if(this.state==="TUNNEL_OPENING" || this.state==="TUNNEL_EXIT") {
         const [u,v]=S5_TUNNELS[this.targetSector];
-        const f=this.state==="TUNNEL_EXIT"?clamp(t/S5_FLIGHT,0,1):0;
-        const distance=111.8+188.2*(.24*f+.76*f*f)+z*1.7-
-          (this.state==="TUNNEL_OPENING"?3.4*(1-carthageEase((t-1.42)/.58)):0);
-        w.x=u*distance-v*x*1.94;w.z=v*distance+u*x*1.94;w.y=-1.1+(w.seat>2?2:0);
-        w.yaw=Math.atan2(-u,-v);w.facing=Math.atan2(u,v);w.grounded=false;
-        w.flags=FLAG_ALIVE;
-        if(OWN_VEHICLE[w.charId]!=null) {
-          w.vehicleKind=OWN_VEHICLE[w.charId];w.vehicleT=1;w.vehicleHp=VEHICLE_MAX_HP;w.flags|=FLAG_VEHICLE;
-        } else {w.abilityT=1;w.flags|=FLAG_ABILITY;}
+        const p=s5EscapeFlight(this.state==="TUNNEL_OPENING",t,x,z,w.seat>2);
+        w.x=u*p.distance-v*p.lateral;w.z=v*p.distance+u*p.lateral;w.y=p.y;
+        w.yaw=Math.atan2(-u,-v)+p.heading;w.facing=w.yaw+Math.PI;
+        w.wayDivePitch=p.pitch;w.grounded=false;w.flags=FLAG_ALIVE;
+        this.escapeRide(w,true);
       } else if(this.state==="SURFACE_ARRIVAL") {
         const pad=st.spawnPads[w.seat]||w.travelFrom||st.spawnPads[0];
-        Object.assign(w,pad);w.y+=12*(1-clamp(t/1.65,0,1))**2;w.facing=w.yaw+Math.PI;
+        const p=s5SkyApproach(pad,t);
+        Object.assign(w,pad,{x:p.x,y:p.y,z:p.z,grounded:p.grounded,wayDivePitch:p.pitch});
+        w.facing=w.yaw+Math.PI;
+        w.flags=FLAG_ALIVE|(p.grounded?FLAG_GROUNDED:0);
+        this.escapeRide(w,!p.grounded);
       }
     }
   }
 
+
+  escapeRide(w,on) {
+    // These are cinematic-only mounts: no pickup slot is consumed and no
+    // parked hull is left when the party lands on the mission's spawn pads.
+    w.vehicleT=0;w.abilityT=0;
+    if(!on) return;
+    if(OWN_VEHICLE[w.charId]!=null) {
+      w.vehicleKind=OWN_VEHICLE[w.charId];w.vehicleT=1;
+      if(!(w.vehicleHp>0)) w.vehicleHp=VEHICLE_MAX_HP;
+      w.flags|=FLAG_VEHICLE;
+    } else {w.abilityT=1;w.flags|=FLAG_ABILITY;}
+  }
 
   async changeWorld(sector,packet) {
     const st=this.st;
@@ -352,7 +386,7 @@ class Sector5TravelSequence {
       .15*Math.exp(-(((t-1.05)/.18)**2))+.19*Math.exp(-(((t-S5_DROP)/.13)**2));
     if(this.state==="TUNNEL_OPENING") flash=.20*(1-carthageEase(t/.34));
     if(this.state==="TUNNEL_EXIT") flash=carthageEase((t-S5_FLIGHT+.33)/.3);
-    if(this.state==="SURFACE_ARRIVAL") flash=1-carthageEase(t/.65);
+    if(this.state==="SURFACE_ARRIVAL") flash=.48*(1-carthageEase(t/.47));
     this.flash(this.loading?1:flash);
     if(st.dom.touch && this.wasLocked!==this.locked) LYOKO.syncTouchOverlay();
     this.wasLocked=this.locked;

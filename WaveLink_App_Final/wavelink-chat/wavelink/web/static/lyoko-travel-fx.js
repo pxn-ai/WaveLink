@@ -13,6 +13,7 @@ class Sector5TravelFX {
     this.st.exterior.add(this.root);
     this.makeOrb();
     if(this.st.carthage) this.makeArchitecture();
+    else this.makeSkyExit();
   }
   group(parent) {
     const g=new THREE.Group();parent.add(g);return g;
@@ -73,6 +74,27 @@ class Sector5TravelFX {
     this.ripple=this.ring(this.burst,1,.014);
     this.ripple.rotation.x=Math.PI/2;
     this.ripple.position.y=-1.85;
+  }
+
+  makeSkyExit() {
+    const T=THREE;
+    const mat=new T.ShaderMaterial({
+      side:T.DoubleSide,transparent:true,depthWrite:false,blending:T.AdditiveBlending,
+      uniforms:{age:{value:0},strength:{value:0}},
+      vertexShader:`varying vec2 vUv;void main(){vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
+      fragmentShader:`uniform float age,strength;varying vec2 vUv;void main(){
+        vec2 p=(vUv-.5)*vec2(1.,1.55);
+        float r=length(p),ang=atan(p.y,p.x);
+        float radius=mix(.29,.10,smoothstep(.1,.82,age));
+        float edge=exp(-44.*abs(r-radius));
+        float arcs=.60+.40*sin(ang*7.+age*12.);
+        float core=exp(-r*r*34.);
+        vec3 color=mix(vec3(.42,.58,1.),vec3(1.,.88,.96),core);
+        gl_FragColor=vec4(color,(.58*core+.52*edge*arcs)*strength);
+      }`
+    });
+    this.skyExit=this.mesh(this.root,new T.PlaneGeometry(15,10),mat);
+    this.skyExit.visible=false;
   }
 
   bind(room,name,part=false) {
@@ -219,7 +241,22 @@ class Sector5TravelFX {
       }
       this.shards.instanceMatrix.needsUpdate=true;
     }
-    if(!c) return;
+    if(!c) {
+      if(this.skyExit) {
+        this.skyExit.visible=state==="SURFACE_ARRIVAL" && t<.96;
+        if(this.skyExit.visible) {
+          const s0=this.st;
+          const lead=s0.spawnPads[0]||s0.warriors[0];
+          const h=lead.yaw||0;
+          this.skyExit.position.set(lead.x+Math.sin(h)*9,lead.y+25,lead.z+Math.cos(h)*9);
+          this.skyExit.rotation.y=h;
+          this.skyExit.material.uniforms.age.value=t;
+          this.skyExit.material.uniforms.strength.value=.95*(1-carthageEase(t/.96));
+          this.skyExit.scale.setScalar(1-.34*carthageEase(t/.96));
+        }
+      }
+      return;
+    }
     const up=state==="ELEVATOR_ASCENT",y=c.lift.maxY;
     const open=carthageEase((y-70)/7);
     for(let i=0;i<2;i++) {
@@ -300,19 +337,24 @@ class Sector5TravelFX {
       case "TUNNEL_EXIT": {
         const [x,z]=S5_TUNNELS[s.targetSector];
         const flying=s.state==="TUNNEL_EXIT",u=flying?clamp(t/S5_FLIGHT,0,1):0;
-        const d=111.8+188.2*(.24*u+.76*u*u);
-        const side=flying?-.7*Math.sin(u*Math.PI):1.3*(1-carthageEase(t/2));
-        p=v(x*(d-7.35)-z*side,1.55+.48*Math.sin(u*Math.PI),z*(d-7.35)+x*side);
-        look=v(x*(d+12),-.65,z*(d+12));
-        fov=60+16*carthageEase(u*1.75);
+        const flight=s5EscapeFlight(!flying,t);
+        const profile=flying?0:1-carthageEase((t-.28)/1.35);
+        const side=2.6*profile+.36*Math.sin(u*Math.PI*2);
+        const behind=flight.distance-7.35+3.15*profile;
+        p=v(x*behind-z*side,flight.y+2.65+.72*profile,z*behind+x*side);
+        const aim=flight.distance+lerp(8.4,3.8,profile), aimY=flight.y+.2;
+        look=v(x*aim,aimY,z*aim);
+        fov=60+16*carthageEase(u*1.75)+5*profile;
         break;
       }
       case "SURFACE_ARRIVAL": {
         const a=cameraWarrior(st)||st.warriors[0];
-        const h=a.yaw||0;
-        p=v(a.x+Math.sin(h)*9,a.y+3.75,a.z+Math.cos(h)*9);
-        look=v(a.x,a.y+1.2,a.z);fov=70;
-        exit=carthageEase((t-1.1)/1.09);
+        const h=a.yaw||0,wide=1-carthageEase(t/1.45);
+        const back=7.5+7*wide,side=6.4*wide;
+        p=v(a.x-Math.sin(h)*back+Math.cos(h)*side,a.y+3.9+3.8*wide,
+            a.z-Math.cos(h)*back-Math.sin(h)*side);
+        look=v(a.x,a.y+.65-1.8*wide,a.z);fov=62+13*wide;
+        exit=carthageEase((t-.82)/1.30);
         break;
       }
       default:return false;
