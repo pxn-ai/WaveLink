@@ -25,8 +25,16 @@ def play(page, root):
     print("Boarded", snapshot(page),"Way Tower",tower,flush=True)
     hold(page,["Space"],1.1)
     assert drive(page,tower["x"],tower["z"]+5,tolerance=1.2),snapshot(page)
-    hold(page,["Shift"],.90)
-    wait(page,"towerInteraction(s,w)==='enter'",timeout=3000)
+    # Land under the fixed-size Way Tower door. The longer approach on the
+    # enlarged map lets the sustained mount climb reach a different altitude.
+    for _ in range(7):
+        if observe(page,"towerInteraction(s,w)==='enter'"):
+            break
+        if observe(page,"w.y>s.towers[1].y+2"):
+            hold(page,["Shift"],.30)
+        else:
+            assert drive(page,tower["x"],tower["z"]+5.65,tolerance=.48,limit=4),snapshot(page)
+    assert observe(page,"towerInteraction(s,w)==='enter'"), snapshot(page)
     old_hp=observe(page,"w.hp")
     if touch: choose("#ltCode",3000)
     else: page.keyboard.press("f")

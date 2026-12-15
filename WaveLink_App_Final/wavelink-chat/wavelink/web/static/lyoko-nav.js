@@ -128,7 +128,10 @@ function navNeighbours(st, grid, k, visit) {
     if (ni < 0 || nj < 0 || ni >= grid.w || nj >= grid.h) continue;
     const n = nj * grid.w + ni;
     if (!Number.isFinite(grid.heights[n])) {
-      // A lip or skirt edge can leave one unstandable cell between two floors. Hop across it.
+      // Legacy Carthage uses a one-unit grid: one missing cell can be a
+      // short hop. Skipping a two-unit surface cell yields a four-unit edge,
+      // beyond the ground runner's gap jump; use the walkable detour instead.
+      if (st.terrain) continue;
       const fi = i + 2 * di, fj = j + 2 * dj;
       if ((di && dj) || fi < 0 || fj < 0 || fi >= grid.w || fj >= grid.h) continue;
       const far = fj * grid.w + fi;
@@ -298,6 +301,10 @@ function navPath(st, grid, from, to, opts = {}) {
     if(transfer?.entry && transfer?.exit) {
       out.push({...transfer.entry,transfer:transfer.exit});
       anchor++;
+      // A ring lands at the authored point, not its sampled grid cell. Join
+      // that cell on foot before following a path smoothed from its center.
+      const landing=navPoint(grid,cells[anchor]);
+      if(Math.hypot(landing.x-transfer.exit.x,landing.z-transfer.exit.z)>.55) out.push(landing);
       continue;
     }
     let far = anchor + 1, boundary=cells.length-1;
