@@ -34,15 +34,19 @@ async function runner(index,startAt=0,unlocked=false) {
   const [s,w]=await state();
   s.carthage.unlocked.value=unlocked;
   s.elapsed=startAt;
-  for(let i=0;i<60*62&&!w.inTower;i++) {
+  const isInterface=index==="interface";
+  const done=()=>isInterface ? atCelestialInterface(s,w) : (w.inTower&&w.towerIndex===index);
+  for(let i=0;i<60*62&&!done();i++) {
     s.elapsed+=1/60;
     updateCarthage(s,s.elapsed);
-    stepCodeRunner(s,w,index,1/60);
+    if(isInterface) walkCarthageRoute(s,w,s.carthage.celestialInterface,1/60,4.9,"interface");
+    else stepCodeRunner(s,w,index,1/60);
     if(process.env.TRACE && i%120===0)
       console.log(index,i/60,...[w.x,w.y,w.z].map(x=>x.toFixed(2)),w.navRoute?.[0],w.grounded);
     if(!w.alive) break;
   }
-  assert(w.inTower&&w.towerIndex===index,"route "+index+" stalled at "+[w.x,w.y,w.z]+" t="+s.elapsed);
+  assert(done(),"route "+index+" stalled at "+[w.x,w.y,w.z]+" t="+s.elapsed);
+  if(isInterface) assert(!w.inTower,"Celestial Interface must not enter a tower interior");
   console.log("AI completed site",index,"in",(s.elapsed-startAt).toFixed(2),"seconds");
 }
 function sweep(s,w,from,delta) {
@@ -175,7 +179,8 @@ async function checkSector5Missions() {
   assert.deepEqual(peer.sector5.snapshot(),synced);
   const [restored]=await state("KEY_RUN",true,1,snapshot);
   assert.deepEqual(restored.sector5.snapshot(),synced);
-  assert.equal(restored.monsters.length,3);
+  assert.equal(restored.monsters.length,4);
+  assert(restored.monsters.some(m=>m.s5Role==="CORE_ATTACKER") && restored.monsters.some(m=>m.s5Role==="PLAYER_HUNTER"));
   const clear=()=>{
     for(const m of restored.monsters) damageMonster(restored,m,255,false,0);
     restored.sector5.step(dt);
@@ -185,11 +190,39 @@ async function checkSector5Missions() {
   assert(restored.monsters.some(m=>m.type===7));
   clear();
   const boss=restored.monsters.find(m=>m.type===8);
-  assert(boss && boss.hp===250);
+  assert(boss && boss.hp===250 && boss.wmState==="ATTACK_CORE");
+  // Possessed William aggro state machine: ATTACK_CORE -> damage interrupt -> CHASE_PLAYER -> devirt/leash -> ATTACK_CORE
+  const [wmState,defender]=await state("CORE_DEFENSE");
+  for(let k=0;k<2;k++) { for(const m of wmState.monsters) damageMonster(wmState,m,255,false,0); wmState.sector5.step(dt); }
+  const wm=wmState.monsters.find(m=>m.type===8);
+  assert(wm && wm.wmState==="ATTACK_CORE");
+  Object.assign(defender,{x:0,y:-32,z:19,alive:true,gone:false});
+  damageMonster(wmState,wm,10,false,defender.seat);
+  tick(wmState,2);
+  assert.equal(wm.wmState,"CHASE_PLAYER");
+  assert.equal(wm.wmTargetSeat,defender.seat);
+  Object.assign(defender,{x:0,y:-32,z:50});
+  for(let f=0;f<105;f++) tick(wmState,1);
+  assert(wm.wmState==="RETURN_TO_CORE" || wm.wmState==="ATTACK_CORE");
+  for(let f=0;f<120;f++) tick(wmState,1);
+  assert.equal(wm.wmState,"ATTACK_CORE");
+  Object.assign(defender,{x:0,y:-32,z:19,alive:true,gone:false});
+  damageMonster(wmState,wm,10,false,defender.seat);
+  tick(wmState,2);
+  assert.equal(wm.wmState,"CHASE_PLAYER");
+  defender.alive=false;
+  tick(wmState,2);
+  assert(wm.wmState==="RETURN_TO_CORE" || wm.wmState==="ATTACK_CORE");
+
+  // KEY_RUN opens with active hunters inside Arena before crossing gateway or starting timer
+  const [kr,krPlayer]=await state("KEY_RUN");
+  assert(!kr.sector5.timerRunning && kr.monsters.some(m=>m.alive && m.s5Role==="PLAYER_HUNTER"));
+  assert(krPlayer.x!==undefined);
   tick(restored,90);
   assert(restored.sector5.coreLayers[1]<940);
   clear();
   assert.equal(sent.fin.sector5.status,"VICTORY");
+  assert.equal(sent.fin.ending,"ENDING_S5_CORE_WIN");
   assert.match(sent.fin.reason,/three waves/);
   o.hitCore(940);
   assert.equal(s.carthage.coreRadius,2.2);
@@ -417,9 +450,12 @@ async function test() {
   applyMissionSnapshot(client,snap,true);
   assert(client.carthage.unlocked.value);
   console.log("Layered collision, transfers, Key and trap sync passed");
+  assert.equal(s.towers.length,1);
+  assert.equal(s.towers[0].towerType,"TOWER");
+  assert.equal(towerInteraction(s,{...w,...s.carthage.celestialInterface,inTower:false}),"","Celestial Interface must never trigger Tower enter");
   await runner(0);
-  await runner(1,1,true);
-  for(const phase of [0,1,2,2.5,3,4]) await runner(1,phase);
+  await runner("interface",1,true);
+  for(const phase of [0,1,2,2.5,3,4]) await runner("interface",phase);
   const [danger,victim]=await state();
   Object.assign(victim,{x:2.6,y:14,z:-48,hp:25,protectT:0,virtT:0});
   for(let f=1;f<=150;f++) {

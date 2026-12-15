@@ -1913,6 +1913,7 @@ function damageMonster(st, m, baseDmg, isCrit, bySeat, stagger=false) {
   const dmg = isCrit ? Math.round(baseDmg * 2.0) : baseDmg;
   m.hp = Math.max(0, m.hp - dmg);
   m.lastHitAt = st.elapsed;
+  st.sector5?.onMonsterDamaged?.(m, bySeat, dmg);
   const w = st.warriors[bySeat];
   if (w) {
     w.score += isCrit ? 12 : 6;
@@ -1955,7 +1956,10 @@ function stepFrame(st, now) {
   if (!st.worldReady) return;
   if (st.ending?.active) {
     st.ending.tick();
-    if(st.renderer) st.renderer.render(st.scene,st.cam);
+    if(st.renderer) {
+      if(st.carthage && typeof drawCarthage==="function") drawCarthage(st);
+      else st.renderer.render(st.scene,st.cam);
+    }
     else draw2DFallback(st);
     return;
   }
@@ -2371,11 +2375,11 @@ function stepProjectiles(st, dt) {
 }
 
 function stepCoopMonsters(st, dt) {
-  if (st.mode !== 1 || st.matchOver || st.deactivated) return;
+  if (st.mode !== 1 || st.matchOver || st.deactivated || st.freeRoam) return;
   for (const m of st.monsters) {
     if (!m.alive) continue;
     const start=actorPosition(m);
-    if(st.sector5?.defense) st.sector5.stepAttacker(m,dt);
+    if(st.sector5) st.sector5.stepMonster(m,dt);
     else stepMonsterEncounter(st,m,dt);
     const transferred=Math.hypot(m.x-start.x,m.z-start.z)>8;
     resolveActorMotion(st,m,transferred ? actorPosition(m) : start);
@@ -2417,6 +2421,7 @@ function triggerCodeLyoko(st,who) {
   const w=typeof who==="object" ? who : who===4?st.allyAelita:st.warriors[who];
   if(st.sector5 || !st.isHost || st.matchOver || !canUseTowerTerminal(st,w) || towerInteraction(st,w)!=="terminal") return;
   st.deactivated=true;
+  if(typeof syncTowerSmokeColors==="function") syncTowerSmokeColors(st);
   finishMatch(st,"Lyoko Warriors","Code Lyoko accepted. Tower deactivated.","ENDING_CODE_LYOKO");
 }
 
@@ -2427,6 +2432,7 @@ function finishMatch(st, winner, reason, ending) {
     winner,
     reason,
     wave: st.wave,
+    ...(ending?{ending}:{}),
     ...(st.sector5?{sector5:st.sector5.snapshot()}:{}),
     res: [...st.warriors]
       .sort((a, b) => b.score - a.score)
@@ -2435,7 +2441,7 @@ function finishMatch(st, winner, reason, ending) {
         score: Math.round(w.score), kills: w.kills, deaths: w.deaths,
       })),
   };
-  if (ending && st.isHost && st.terrain && st.ending) {
+  if (ending && st.isHost && (st.terrain || st.carthage) && st.ending) {
     // The hub stamps the reliable finish. Even the host waits for that same timestamp.
     st.ending.request(ending,res);
     return;
@@ -2477,7 +2483,7 @@ LYOKO.showResults = function (res) {
   const st = LYOKO.state;
   if(st?.sector5 && res?.sector5) st.sector5.restore(res.sector5);
   if (!st || !st.dom.modal || st.freeRoam) return;
-  if (res.ending && st.ending && st.sector<4) return st.ending.receive(res);
+  if (res.ending && st.ending) return st.ending.receive(res);
   st.matchOver = true;
   closeChoicePanel(st);
   if (st.dom.specCtl) st.dom.specCtl.hidden = true;
@@ -2529,7 +2535,7 @@ function stepVisuals(st, dt) {
   if (st.carthageCore) st.carthageCore.rotation.y+=dt*.32;
   animateScyphozoa(st,dt);
   for (const tower of st.towerArt||[]) tower.auraMat.uniforms.uTime.value=st.elapsed;
-  if (st.freeRoam && st.towerMesh) st.towerMesh.auraMat.uniforms.uColor.value.setHex(0x38b6ff);
+  if (typeof syncTowerSmokeColors==="function") syncTowerSmokeColors(st);
   // Update pickup spinners
   for (const pk of st.pickups) {
     if (!pk.mesh) continue;
@@ -3373,12 +3379,15 @@ function drawRadar(st) {
       c.fillRect(cx+26*scale-2,cy-46*scale-2,4,4);
     }
   }
-  // Towers at their actual sites: the corrupted tower is a red square, the clean tower a cyan ring.
+  // Towers at their actual sites: red for activated, teal for Way Towers, blue for deactivated Towers.
   if(!st.sector5) (st.towers || []).forEach((site, i) => {
     const x = cx + site.x * scale, y = cy + site.z * scale;
-    if (st.mode === 1 && i === 0) { c.fillStyle = "#ff2a4b"; c.fillRect(x - 4, y - 4, 8, 8); }
-    else if (st.mode === 1) { c.strokeStyle = "#63edff"; c.lineWidth = 2; c.beginPath(); c.arc(x, y, 4.5, 0, Math.PI * 2); c.stroke(); c.lineWidth = 1; }
-    else { c.fillStyle = "#00e5ff"; c.beginPath(); c.arc(x, y, 4, 0, Math.PI * 2); c.fill(); }
+    const isWay = typeof getTowerType === "function" && getTowerType(site) === "WAY_TOWER";
+    const active = typeof isTowerActivated === "function" ? isTowerActivated(st, site, i) : (st.mode === 1 && i === 0 && !st.deactivated && !st.freeRoam);
+    if (active) { c.fillStyle = "#ff2a3c"; c.fillRect(x - 4, y - 4, 8, 8); }
+    else if (isWay) { c.strokeStyle = "#00d4b4"; c.lineWidth = 2; c.beginPath(); c.arc(x, y, 4.5, 0, Math.PI * 2); c.stroke(); c.lineWidth = 1; }
+    else if (st.mode === 1) { c.strokeStyle = "#2b8cff"; c.lineWidth = 2; c.beginPath(); c.arc(x, y, 4.5, 0, Math.PI * 2); c.stroke(); c.lineWidth = 1; }
+    else { c.fillStyle = "#2b8cff"; c.beginPath(); c.arc(x, y, 4, 0, Math.PI * 2); c.fill(); }
   });
   for (const m of st.monsters) {
     if (!m.alive) continue;
@@ -3431,7 +3440,9 @@ function draw2DFallback(st) {
   }
   for(const [i,site] of (st.towers||[]).entries()) {
     if(st.terrain?.deletion?.vanished(site)) continue;
-    c.fillStyle=st.mode===1 && !st.deactivated && !i?"#ff294a":"#64ecff";
+    const isWay = typeof getTowerType === "function" && getTowerType(site) === "WAY_TOWER";
+    const active = typeof isTowerActivated === "function" ? isTowerActivated(st, site, i) : (st.mode===1 && !st.deactivated && !st.freeRoam && !i);
+    c.fillStyle=active?"#ff2a3c":isWay?"#00d4b4":"#2b8cff";
     c.fillRect(cx+site.x*sc-4,cy+site.z*sc-4,8,8);
   }
   const m=st.mission;
@@ -3692,6 +3703,7 @@ LYOKO.applyMonSync = function (ms, restoring=false) {
   for (const src of byId.values()) {
     if (src.hp > 0 && LY_MON_DEFS[src.type]) addMonster(st, {id: src.id, type: src.type, x: src.x, y: src.y, z: src.z, hp: src.hp, fresh: !restoring});
   }
+  st.sector5?.rebindMonsters?.();
 };
 
 if (typeof GC !== "undefined") {

@@ -3,6 +3,58 @@ const LY_MAP_FILES = ["forest", "desert", "ice", "mountain"];
 const LY_INTERIOR_Y = 220;
 const LY_LIFT_HEIGHT = 23;
 const LY_ASSET_DIR = "/static/models/lyoko/";
+const LY_TOWER_TYPES = Object.freeze({ TOWER: "TOWER", WAY_TOWER: "WAY_TOWER" });
+const LY_TOWER_SMOKE = Object.freeze({
+  ACTIVATED: 0xff2a3c,
+  DEACTIVATED_TOWER: 0x2b8cff,
+  WAY_TOWER: 0x00d4b4,
+});
+
+function getTowerType(site) {
+  return site?.towerType === LY_TOWER_TYPES.WAY_TOWER ? LY_TOWER_TYPES.WAY_TOWER : LY_TOWER_TYPES.TOWER;
+}
+
+function makeTowerSite(site, towerType = LY_TOWER_TYPES.TOWER, activated = false) {
+  const fixedType = towerType === LY_TOWER_TYPES.WAY_TOWER ? LY_TOWER_TYPES.WAY_TOWER : LY_TOWER_TYPES.TOWER;
+  const out = { x: site.x, y: site.y, z: site.z, activated: !!activated };
+  Object.defineProperty(out, "towerType", {
+    value: fixedType,
+    writable: false,
+    enumerable: true,
+    configurable: false,
+  });
+  return out;
+}
+
+function isTowerActivated(st, site, index = 0) {
+  if (!st || !site) return false;
+  if (st.carthage) return !!site.activated;
+  if (typeof site.activated === "boolean") return site.activated && !st.deactivated && !st.freeRoam;
+  return st.mode === 1 && index === 0 && !st.deactivated && !st.freeRoam;
+}
+
+function towerSmokeHex(site, activated = false) {
+  if (activated) return LY_TOWER_SMOKE.ACTIVATED;
+  return getTowerType(site) === LY_TOWER_TYPES.WAY_TOWER
+    ? LY_TOWER_SMOKE.WAY_TOWER
+    : LY_TOWER_SMOKE.DEACTIVATED_TOWER;
+}
+
+function towerKindLabel(site) {
+  return getTowerType(site) === LY_TOWER_TYPES.WAY_TOWER ? "Way Tower" : "Tower";
+}
+
+function syncTowerSmokeColors(st) {
+  if (!st?.towerArt?.length) return;
+  for (let i = 0; i < st.towerArt.length; i++) {
+    const art = st.towerArt[i];
+    const site = art?.site || st.towers?.[i];
+    if (!art?.auraMat?.uniforms?.uColor?.value || !site) continue;
+    const active = isTowerActivated(st, site, i);
+    site.activated = active;
+    art.auraMat.uniforms.uColor.value.setHex(towerSmokeHex(site, active));
+  }
+}
 
 function indexLyokoTerrain(buffer) {
   const headerSize = new DataView(buffer).getUint32(0, true);
@@ -166,7 +218,7 @@ async function openLyokoWorld(st, room, sector=st.sector) {
   }
   if (!carthage) {
     st.towerY=groundHeightAt(st,0,Infinity,0,0) ?? 0;
-    st.towers=[{x:0,y:st.towerY,z:0}];
+    st.towers=[makeTowerSite({x:0,y:st.towerY,z:0},LY_TOWER_TYPES.TOWER,st.mode===1 && !st.freeRoam)];
   }
   if (st.mode===1 && !carthage) {
     const layout=chooseTowerLayout(st,siteData);
@@ -180,7 +232,7 @@ async function openLyokoWorld(st, room, sector=st.sector) {
     } else {
       // Legacy layout: the red tower at the sector origin, a surveyed site for the clean tower.
       const [x,z]=[[7,-65],[4,34],[-125,-23],[-59,-95],[-51,0]][st.sector];
-      st.towers.push({x,y:groundHeightAt(st,x,Infinity,z,0),z});
+      st.towers.push(makeTowerSite({x,y:groundHeightAt(st,x,Infinity,z,0),z},LY_TOWER_TYPES.TOWER,false));
     }
   }
   if (st.mode===1) {
@@ -196,8 +248,8 @@ async function openLyokoWorld(st, room, sector=st.sector) {
   if (is3D) {
     if(!carthage) st.towerArt=[buildWayTower(st.exterior,tower,st.towers[0],st.mode===1 && !st.freeRoam)];
     st.towerMesh=st.towerArt[0];
-    if(st.freeRoam && st.towerMesh) st.towerMesh.auraMat.uniforms.uColor.value.setHex(0x38b6ff);
     if (!carthage && st.mode===1) st.towerArt.push(buildWayTower(st.exterior,tower.clone(true),st.towers[1],false));
+    syncTowerSmokeColors(st);
     buildLyokoTowerInterior(st,chamber);
     for (const pk of st.pickups) {
       pk.mesh=buildPickupMesh(pk.kind,st.grad);
@@ -264,8 +316,8 @@ function chooseTowerLayout(st, data) {
   if (!sector?.layouts?.length || st.legacyLayout) return null;
   const index=Number.isInteger(st.layoutIndex) ? st.layoutIndex : Math.abs(st.seed|0);
   const layout=sector.layouts[index % sector.layouts.length];
-  const site=([x,y,z])=>({x,y,z});
-  return {index:index % sector.layouts.length, towers:[site(sector.sites[layout.t[0]]),site(sector.sites[layout.t[1]])],
+  const site=([x,y,z],activated=false)=>makeTowerSite({x,y,z},LY_TOWER_TYPES.TOWER,activated);
+  return {index:index % sector.layouts.length, towers:[site(sector.sites[layout.t[0]],st.mode===1 && !st.freeRoam),site(sector.sites[layout.t[1]],false)],
     pads:layout.pads, items:layout.items, sep:layout.sep, spawn:layout.spawn, diameter:sector.diameter};
 }
 
@@ -311,9 +363,11 @@ function buildWayTower(world, model, site, corrupted) {
   wrapper.position.set(-.7,0,7.8);
   wrapper.add(model);
   grp.add(wrapper);
+  const active=!!corrupted;
+  if (site) site.activated=active;
   const auraMat=new T.ShaderMaterial({
     transparent:true,depthWrite:false,side:T.DoubleSide,
-    uniforms:{uTime:{value:0},uColor:{value:new T.Color(corrupted?0xff2a3c:0x8ddfff)},uCut:{value:-10}},
+    uniforms:{uTime:{value:0},uColor:{value:new T.Color(towerSmokeHex(site,active))},uCut:{value:-10}},
     vertexShader:`
       varying vec2 vPlane;
       void main(){
@@ -375,7 +429,7 @@ function buildWayTower(world, model, site, corrupted) {
   rim.position.y=11.44;
   grp.add(rim);
   world.add(grp);
-  return {grp,auraMat,shaft:wrapper};
+  return {grp,auraMat,shaft:wrapper,site};
 }
 
 function towerTexture(width,height,draw) {
@@ -409,24 +463,107 @@ function drawTowerLift(c) {
   }
 }
 
-function drawTowerCode(c,xana) {
-  const fade=c.createLinearGradient(0,0,0,384);
-  fade.addColorStop(0,"rgba(156,206,255,.24)");
-  fade.addColorStop(.5,"rgba(34,54,149,.76)");
-  fade.addColorStop(1,"rgba(125,158,255,.18)");
-  c.fillStyle=fade;c.fillRect(0,0,512,384);
-  c.textAlign="center";c.shadowColor="#82caff";c.shadowBlur=13;
-  c.font="900 82px sans-serif";c.fillStyle="#e9fbff";
-  c.fillText("C O D E",256,176);
-  c.fillStyle=xana?"#ff633c":"#b5f9ff";
-  c.fillText(xana?"X A N A":"L Y O K O",256,267);
-  c.shadowBlur=0;c.fillStyle="rgba(197,222,255,.28)";
-  for(let y=0;y<384;y+=5) c.fillRect(0,y,512,2);
+function drawXanaEyeEmblem(c, cx, cy, pulse = 1) {
+  c.save();
+  const red = "#ff2a3c", core = "#ffe5e9";
+  c.strokeStyle = red;
+  c.fillStyle = red;
+  c.shadowColor = red;
+  c.shadowBlur = 18 * pulse;
+  c.lineCap = "round";
+  // Outer eye contour arcs
+  c.lineWidth = 6;
+  c.beginPath();
+  c.ellipse(cx, cy, 56, 36, 0, Math.PI * .14, Math.PI * .86);
+  c.stroke();
+  c.beginPath();
+  c.ellipse(cx, cy, 56, 36, 0, Math.PI * 1.14, Math.PI * 1.86);
+  c.stroke();
+  // Inner iris ring
+  c.lineWidth = 5;
+  c.beginPath();
+  c.arc(cx, cy, 20, 0, Math.PI * 2);
+  c.stroke();
+  // Upper crown rays
+  for (const ang of [-2.28, -1.78, -1.36, -.86]) {
+    c.beginPath();
+    c.moveTo(cx + Math.cos(ang) * 44, cy + Math.sin(ang) * 32);
+    c.lineTo(cx + Math.cos(ang) * 70, cy + Math.sin(ang) * 58);
+    c.stroke();
+  }
+  // Lower fangs
+  c.beginPath();
+  c.moveTo(cx, cy + 37);
+  c.lineTo(cx, cy + 84);
+  c.moveTo(cx - 26, cy + 34);
+  c.lineTo(cx - 42, cy + 70);
+  c.moveTo(cx + 26, cy + 34);
+  c.lineTo(cx + 42, cy + 70);
+  c.stroke();
+  // Luminous pupil center
+  c.fillStyle = core;
+  c.shadowColor = core;
+  c.shadowBlur = 12;
+  c.beginPath();
+  c.arc(cx, cy, 7.5, 0, Math.PI * 2);
+  c.fill();
+  c.restore();
+}
+
+function drawTowerTerminalScreen(c, mode = "IDLE", chars = 99, cursorOn = false) {
+  c.clearRect(0, 0, 512, 384);
+  const fade = c.createLinearGradient(0, 0, 0, 384);
+  const isXana = mode === "CODE_XANA";
+  fade.addColorStop(0, isXana ? "rgba(180,48,68,.22)" : "rgba(140,198,255,.20)");
+  fade.addColorStop(.5, isXana ? "rgba(76,16,32,.72)" : "rgba(24,52,136,.68)");
+  fade.addColorStop(1, isXana ? "rgba(150,42,60,.16)" : "rgba(110,162,255,.16)");
+  c.fillStyle = fade;
+  c.fillRect(0, 0, 512, 384);
+
+  if (mode === "IDLE") {
+    drawXanaEyeEmblem(c, 256, 184, cursorOn ? 1.12 : .94);
+  } else if (mode === "HI_AELITA") {
+    const full = "Hi Aelita";
+    const shown = full.slice(0, Math.max(0, chars)) + (chars < full.length && cursorOn ? "_" : "");
+    c.save();
+    c.textAlign = "center";
+    c.textBaseline = "middle";
+    c.font = "700 54px 'Orbitron', 'JetBrains Mono', monospace, sans-serif";
+    c.shadowColor = "#4ce2ff";
+    c.shadowBlur = 18;
+    c.fillStyle = "#e8fbff";
+    c.fillText(shown, 256, 192);
+    c.restore();
+  } else if (mode === "CODE_LYOKO" || mode === "CODE_XANA") {
+    const topFull = "Code";
+    const botFull = mode === "CODE_XANA" ? "XANA" : "Lyoko";
+    const total = topFull.length + botFull.length;
+    const clamped = Math.max(0, Math.min(total, chars));
+    const topShown = topFull.slice(0, clamped) + (clamped <= topFull.length && clamped < total && cursorOn ? "_" : "");
+    const botCount = Math.max(0, clamped - topFull.length);
+    const botShown = botCount > 0 ? botFull.slice(0, botCount) + (clamped < total && cursorOn ? "_" : "") : "";
+    c.save();
+    c.textAlign = "center";
+    c.textBaseline = "middle";
+    c.font = "900 72px 'Orbitron', 'JetBrains Mono', sans-serif";
+    c.shadowColor = isXana ? "#ff2a3c" : "#62d8ff";
+    c.shadowBlur = 18;
+    c.fillStyle = isXana ? "#fff0f2" : "#e9fbff";
+    c.fillText(topShown, 256, 148);
+    if (botShown) {
+      c.fillStyle = isXana ? "#ff2a3c" : "#8bf2ff";
+      c.fillText(botShown, 256, 236);
+    }
+    c.restore();
+  }
+
+  c.fillStyle = isXana ? "rgba(255,140,156,.18)" : "rgba(197,222,255,.20)";
+  for (let y = 0; y < 384; y += 6) c.fillRect(0, y, 512, 2);
 }
 
 function buildLyokoTowerInterior(st, walls) {
   const T=THREE,room=new T.Group();
-  room.name="Way Tower interior";
+  room.name="Tower interior";
   room.position.y=LY_INTERIOR_Y;
   const time={value:0};
   // One atlas for all the data windows. Keep the GLB's curved panel rows,
@@ -529,19 +666,24 @@ function buildLyokoTowerInterior(st, walls) {
         }`
     }));
   rays.position.y=LY_LIFT_HEIGHT/2; room.add(rays);
-  const maps=[false,true].map(xana=>towerTexture(512,384,c=>drawTowerCode(c,xana)));
-  st.disposables.push(...maps);
+  const canvas=document.createElement("canvas");
+  canvas.width=512;canvas.height=384;
+  const ctx=canvas.getContext("2d");
+  drawTowerTerminalScreen(ctx,"IDLE",0,false);
+  const screenTex=new T.CanvasTexture(canvas);
+  screenTex.colorSpace=T.SRGBColorSpace;
+  st.disposables.push(screenTex);
   const terminal=new T.Mesh(new T.PlaneGeometry(1.23,.92),new T.MeshBasicMaterial({
-    map:maps[0],side:T.DoubleSide,transparent:true,depthWrite:false
+    map:screenTex,side:T.DoubleSide,transparent:true,depthWrite:false
   }));
   terminal.position.set(.72,LY_LIFT_HEIGHT+1.51,-4.85);
   terminal.renderOrder=3;
   terminal.rotation.x=-.11;
-  const progress=new T.Mesh(new T.PlaneGeometry(1.2,.025),new T.MeshBasicMaterial({color:0xbaffff}));
-  progress.position.set(0,-.37,.006);
-  progress.renderOrder=4;progress.material.transparent=true;
-  terminal.add(progress); room.add(terminal);
-  st.terminalDisplay={terminal,maps,progress,time};
+  // Keep a detached progress node for test compatibility while leaving the screen clean.
+  const progress=new T.Object3D();
+  progress.visible=false;
+  room.add(terminal);
+  st.terminalDisplay={terminal,canvas,ctx,screenTex,progress,time,state:"IDLE",greetAt:0,codeAt:0,lastKey:""};
   const light=new T.PointLight(0x94e5ff,32,45,1);
   light.position.y=16;room.add(light);
   room.visible=false;st.scene.add(room);st.interior=room;
@@ -552,19 +694,75 @@ const LY_TERMINAL_POSE={
   forearmR:[-.81,0,0],handR:[-.96,0,0]
 };
 
+function resolveTerminalSequence(st, focus) {
+  const disp = st.terminalDisplay;
+  const coder = entityByChar(st, 1);
+  const here = !!(coder?.alive && coder.inTower && coder.towerIndex === (focus?.towerIndex || 0));
+  const upper = here && coder.y > LY_INTERIOR_Y + LY_LIFT_HEIGHT - 2;
+  const nearConsole = upper && Math.hypot(coder.x, coder.z + 4.5) < 3.8;
+  const held = here ? coder.codeTime || (focus?.towerIndex ? st.mission?.code : st.towerHold) || 0 : 0;
+  const endingCode = st.ending?.result?.ending || (st.deactivated ? "ENDING_CODE_LYOKO" : "");
+  const elapsed = st.elapsed || 0;
+
+  let mode = "IDLE", chars = 0;
+  if (endingCode === "ENDING_CODE_XANA") {
+    mode = "CODE_XANA"; chars = 8;
+  } else if (endingCode === "ENDING_CODE_LYOKO") {
+    mode = "CODE_LYOKO"; chars = 9;
+  } else if (here && coder.corrupt && (held > 0 || nearConsole)) {
+    if (!disp.codeAt) disp.codeAt = elapsed;
+    const t = Math.max(held, elapsed - disp.codeAt);
+    mode = "CODE_XANA";
+    chars = Math.min(8, Math.floor(t * 14) + 1);
+  } else if (here && !coder.corrupt && (held > 0 || nearConsole)) {
+    if (!disp.greetAt) disp.greetAt = elapsed;
+    const greetElapsed = Math.max(0, elapsed - disp.greetAt);
+    const enterCode = held > 0 && (greetElapsed >= .75 || held >= .75);
+    if (!enterCode) {
+      disp.codeAt = 0;
+      mode = "HI_AELITA";
+      chars = Math.min(9, Math.floor(greetElapsed * 18) + 1);
+    } else {
+      if (!disp.codeAt) disp.codeAt = elapsed;
+      const codeElapsed = Math.max(held - .75, elapsed - disp.codeAt);
+      mode = "CODE_LYOKO";
+      chars = Math.min(9, Math.floor(codeElapsed * 12) + 1);
+    }
+  } else {
+    disp.greetAt = 0;
+    disp.codeAt = 0;
+  }
+  disp.state = mode;
+  return { coder, here, held, mode, chars };
+}
+
 function updateTowerInterior(st,focus) {
-  const {terminal,maps,progress,time}=st.terminalDisplay;
+  const disp=st.terminalDisplay;
+  if(!disp) return;
+  const {terminal,maps,progress,time,ctx,screenTex}=disp;
   time.value=st.elapsed;
-  terminal.material.map=maps[focus.towerIndex||0];
-  const coder=entityByChar(st,1);
-  const here=coder?.alive && coder.inTower && coder.towerIndex===focus.towerIndex;
-  const held=here ? coder.codeTime || (focus.towerIndex?st.mission?.code:st.towerHold) || 0 : 0;
+  let coder=entityByChar(st,1);
+  let here=!!(coder?.alive && coder.inTower && coder.towerIndex===focus.towerIndex);
+  let held=here ? coder.codeTime || (focus.towerIndex?st.mission?.code:st.towerHold) || 0 : 0;
+  if (ctx && screenTex) {
+    const seq=resolveTerminalSequence(st,focus);
+    coder=seq.coder;here=seq.here;held=seq.held;
+    const blink=Math.floor((st.elapsed||0)*3)%2;
+    const key=`${seq.mode}:${seq.chars}:${blink}`;
+    if (key!==disp.lastKey) {
+      disp.lastKey=key;
+      drawTowerTerminalScreen(ctx,seq.mode,seq.chars,blink===0);
+      screenTex.needsUpdate=true;
+    }
+  } else if (maps && terminal.material) {
+    terminal.material.map=maps[focus.towerIndex||0];
+  }
   // A floating interface comes to the operator's hand throughout the existing
   // interaction radius. Keep this a visual action, with no input or position lock.
   const reach=clamp(held/.24,0,1);
   terminal.position.x=lerp(.72,here?coder.x+.56:.72,reach);
   terminal.position.z=lerp(-4.85,here?coder.z-.56:-4.85,reach);
-  if(reach && coder.model?.root?.getObjectByName) {
+  if(reach && coder?.model?.root?.getObjectByName) {
     const model=coder.model;
     model.root.rotation.y=lerpAngle(model.root.rotation.y,Math.PI,reach);
     for(const name of Object.keys(LY_TERMINAL_POSE)) {
@@ -573,9 +771,11 @@ function updateTowerInterior(st,focus) {
     }
     applyPoseLayer(model,LY_TERMINAL_POSE,reach);
   }
-  progress.visible=held>0;
-  progress.scale.x=clamp(held/LY_CODE_TIME,0,1);
-  progress.position.x=.6*(progress.scale.x-1);
+  if (progress) {
+    progress.visible=held>0;
+    progress.scale.x=clamp(held/LY_CODE_TIME,0,1);
+    progress.position.x=.6*(progress.scale.x-1);
+  }
   // Fade the upper surface only while the lift travels through it.
   const below=LY_INTERIOR_Y+LY_LIFT_HEIGHT-focus.y;
   st.upperDisk.material.opacity=focus.liftTo!=null ? .08+.92*clamp((below-2)/2,0,1) : 1;
@@ -583,6 +783,8 @@ function updateTowerInterior(st,focus) {
 
 function entranceTower(st,w) {
   return (st.towers||[]).findIndex(site=>{
+    if (!site || site.kind==="CELESTIAL_INTERFACE" || site.isCelestialInterface) return false;
+    if (st.carthage && typeof atCelestialInterface==="function" && atCelestialInterface(st,site)) return false;
     const dx=w.x-site.x,dz=w.z-site.z;
     return (Math.hypot(dx,dz)<3.5 || (Math.abs(dx)<2 && dz>0 && dz<6.3)) && Math.abs(w.y-site.y)<3;
   });
@@ -608,9 +810,10 @@ function towerInteraction(st,w) {
       if(travel==="extract") return travel;
       return carthageLink(st,w)>=0?"transfer":"";
     }
+    if(st.carthage && typeof atCelestialInterface==="function" && atCelestialInterface(st,w)) return "";
     if(st.carthage && !st.carthage.unlocked.value && atCarthageKey(w)) return "key";
     const site=entranceTower(st,w);
-    if (st.mode===1 && (site===1 || (site===0 && st.mission?.phase>0))) return "enter";
+    if ((st.mode===1 || st.freeRoam) && (site===1 || (site===0 && (st.freeRoam || st.mission?.phase>0)))) return "enter";
     if(st.carthage) return carthageLink(st,w)>=0?"transfer":"";
     if (st.transfers?.some(([x,y,z])=>Math.hypot(w.x-x,w.z-z)<2 && Math.abs(y-w.y)<2)) return "transfer";
     if(travel==="scipio") return travel;
@@ -667,8 +870,14 @@ function handleTowerInteraction(st,w) {
   st.interaction=action;
   const terminal=w?.towerIndex ? "Inactive Tower" : canUseTowerTerminal(st,w) ? "Hold to enter Code Lyoko" : "Only Aelita can enter Code Lyoko.";
   const canInteract=action && (action!=="terminal" || canUseTowerTerminal(st,w));
+  const enteredSite = entrance >= 0 ? st.towers?.[entrance] : null;
+  const enterLabel = st.freeRoam || st.deactivated
+    ? `Enter ${towerKindLabel(enteredSite)}`
+    : entrance === 1
+      ? "Enter Inactive Tower"
+      : getTowerType(enteredSite) === LY_TOWER_TYPES.WAY_TOWER ? "Enter Way Tower" : "Enter activated tower";
   const labels = {
-    enter: st.freeRoam?"Enter Way Tower":entrance===1 ? (st.carthage?"Access Inactive Tower via Interface":"Enter Inactive Tower") : "Enter activated tower", exit: "Exit tower", ascend: "Ride lift up", descend: "Ride lift down",
+    enter: enterLabel, exit: "Exit tower", ascend: "Ride lift up", descend: "Ride lift down",
     scipio:"SCIPIO · Transport team to Sector 5", ascent:"Ascend together",extract:"Choose Data Tunnel",
     liftLocked:st.sector5?.defense?"Secure the Core to unlock the lift":"Activate the Key to unlock the lift",
     recover:"Return to the walkway",

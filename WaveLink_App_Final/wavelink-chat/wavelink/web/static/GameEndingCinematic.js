@@ -3,6 +3,15 @@
 // One instance per co-op round. All cues are sampled from the reliable result's
 // host-clock timestamp, including after an asynchronous load or a suspended tab.
 const LY_END_WIN="ENDING_CODE_LYOKO", LY_END_LOSS="ENDING_CODE_XANA";
+const LY_S5_ENDINGS=Object.freeze({
+  CORE_WIN:"ENDING_S5_CORE_WIN",
+  KEY_WIN:"ENDING_S5_KEY_WIN",
+  CORE_LOSS:"ENDING_S5_CORE_LOSS",
+  MAZE_LOSS:"ENDING_S5_MAZE_LOSS",
+  DRAIN_LOSS:"ENDING_S5_DRAIN_LOSS",
+});
+const LY_WIN_ENDINGS=new Set([LY_END_WIN,LY_S5_ENDINGS.CORE_WIN,LY_S5_ENDINGS.KEY_WIN]);
+const LY_LOSS_ENDINGS=new Set([LY_END_LOSS,LY_S5_ENDINGS.CORE_LOSS,LY_S5_ENDINGS.MAZE_LOSS,LY_S5_ENDINGS.DRAIN_LOSS]);
 const endUnit=x=>clamp(x,0,1);
 function endEase(x) { const t=endUnit(x);return t*t*(3-2*t); }
 
@@ -17,19 +26,29 @@ class GameEndingCinematic {
     const st=this.st;
     this.lock();
     res.ending=ending;
+    const isWin=LY_WIN_ENDINGS.has(ending);
     // Centimetres, in explicit detonation / camera order. Convert the separate
     // interior coordinate space back to the tower's exterior before the fall.
-    const actors=ending===LY_END_WIN ? st.monsters.filter(m=>m.alive).sort((a,b)=>a.id-b.id)
-      : st.warriors.filter(w=>w.alive && !w.gone).sort((a,b)=>Number(!!a.corrupt)-Number(!!b.corrupt));
+    let actors;
+    if(isWin) {
+      actors=st.monsters.filter(m=>m.alive).sort((a,b)=>a.id-b.id);
+    } else if(ending===LY_S5_ENDINGS.DRAIN_LOSS) {
+      const aelita=entityByChar(st,1);
+      const others=st.warriors.filter(w=>w && w.alive && !w.gone && w!==aelita);
+      actors=aelita?[aelita,...others]:others;
+    } else {
+      actors=st.warriors.filter(w=>w && w.alive && !w.gone).sort((a,b)=>Number(!!a.corrupt)-Number(!!b.corrupt));
+      if(!actors.length && ending===LY_S5_ENDINGS.MAZE_LOSS) actors=st.warriors.filter(w=>w && !w.gone);
+    }
     res.actors=actors.map(w=>{
-      const site=w.inTower && st.towers[w.towerIndex||0];
+      const site=w.inTower && st.towers?.[w.towerIndex||0];
       const {x,y,z}=site?{x:site.x,y:site.y+2,z:site.z+4}:w;
       return [w.id??w.seat,w.type??w.charId,...[x,y,z].map(v=>Math.round(v*100))];
     });
     try {
       const reply=await postLocalState(st,res);
-      if(!reply.ok) throw Error("Round changed");
-      if(!this.result && LYOKO.state===st) await GC.load();
+      if(reply && reply.ok===false) throw Error("Round changed");
+      if(!this.result && LYOKO.state===st && reply?.ok) await GC.load();
     } catch(error) {
       if(LYOKO.state!==st || this.result) return;
       this.active=st.matchOver=st.deactivated=false;
@@ -55,7 +74,9 @@ class GameEndingCinematic {
     if(this.result || this.st.freeRoam) return;
     this.lock();
     this.result=res;
-    this.win=res.ending===LY_END_WIN;
+    this.kind=res.ending;
+    this.isS5=Object.values(LY_S5_ENDINGS).includes(res.ending);
+    this.win=LY_WIN_ENDINGS.has(res.ending);
     this.received=performance.now()/1000;
     GC.syncClock(this.st.rid);
   }
@@ -70,8 +91,9 @@ class GameEndingCinematic {
     const t=this.age=Math.max(this.age||0,age);
     if(st.webgl) {
       const time=(this.result.at??0)+t;
-      st.seaMat.uniforms.uTime.value=time;
-      for(const tower of st.towerArt) tower.auraMat.uniforms.uTime.value=time;
+      if(st.seaMat?.uniforms?.uTime) st.seaMat.uniforms.uTime.value=time;
+      if(st.carthage?.clock) st.carthage.clock.value=time;
+      for(const tower of st.towerArt||[]) tower.auraMat.uniforms.uTime.value=time;
     }
     if(this.win) this.victory(t);
     else this.defeat(t);
@@ -80,10 +102,80 @@ class GameEndingCinematic {
 
   prepare() {
     const st=this.st;
-    this.site=st.towers[this.win?0:1];
     this.radius=-1;
     this.cast=[];
     this.duration=9;
+    if(this.isS5) {
+      this.site=this.kind===LY_S5_ENDINGS.KEY_WIN
+        ? (st.carthage?.celestialInterface || {x:0,y:81.982,z:-79})
+        : this.kind===LY_S5_ENDINGS.MAZE_LOSS
+          ? {x:14,y:18,z:-44}
+          : {x:0,y:-28,z:0};
+      if(this.win) {
+        const live=new Map(st.monsters.filter(m=>m.alive).map(m=>[m.id,m]));
+        for(const [id,type,x,y,z] of this.result.actors||[]) {
+          const pos={x:x/100,y:y/100,z:z/100};
+          let m=live.get(id);
+          if(m?.type===type) {Object.assign(m,pos);live.delete(id);}
+          else m=addMonster(st,{id,type,...pos});
+          this.cast.push({m,x:m.x,y:monsterFeetY(m)+(LY_MON_DEFS[type]?.h||1.4)*.5,z:m.z,at:2.35+.20*this.cast.length});
+        }
+        for(const m of live.values()) {m.alive=false;removeMonsterModel(st,m);}
+        st.monsters=this.cast.map(c=>c.m);
+        this.duration=Math.max(4.8,3.25+.20*this.cast.length);
+        st.deactivated=true;
+        if(st.sector5) {
+          st.sector5.status="VICTORY";
+          st.sector5.timerRunning=false;
+          st.sector5.syncScene?.();
+        }
+        lyPlaySfx("win");
+      } else {
+        for(const [seat,,x,y,z] of this.result.actors||[]) {
+          const w=missionActor(st,seat);
+          if(w) this.cast.push({w,x:x/100,y:y/100,z:z/100,at:2.3});
+        }
+        if(this.kind===LY_S5_ENDINGS.DRAIN_LOSS) {
+          const aelita=this.cast[0]?.w || entityByChar(st,1);
+          if(aelita) this.site={x:aelita.x,y:aelita.y,z:aelita.z};
+          if(!this.cast.length && aelita) this.cast.push({w:aelita,x:aelita.x,y:aelita.y,z:aelita.z,at:2.3});
+          this.duration=5.8;
+        } else if(this.kind===LY_S5_ENDINGS.MAZE_LOSS) {
+          const focusW=this.cast[0]?.w;
+          if(focusW) this.site={x:focusW.x,y:focusW.y,z:focusW.z};
+          this.duration=5.6;
+        } else {
+          this.duration=6.4;
+        }
+        if(st.sector5) {
+          st.sector5.status="DEFEAT";
+          st.sector5.timerRunning=false;
+          if(this.kind===LY_S5_ENDINGS.CORE_LOSS) st.sector5.coreLayers=[0,0,0];
+          st.sector5.syncScene?.();
+        }
+      }
+      for(const list of [st.projectiles,st.fxPulses,st.voxels]) {
+        for(const item of list||[]) item.mesh?.removeFromParent();
+        if(list) list.length=0;
+      }
+      if(!st.webgl) return;
+      this.fx=new CarthageEndingFX(st,this);
+      for(const w of missionEntities(st)) {
+        clearAvatarEffects(st,w);
+        if(w.model?.fx) {
+          const u=w.model.fx.uniforms;
+          u.uLyReveal.value=1;
+          u.uLyFlash.value=u.uLyFrame.value=u.uLyLine.value=0;
+        }
+        if(w.model) w.model.root.visible=!w.inTower && w.alive && !w.gone;
+      }
+      st.exterior.visible=true;
+      if(st.interior) st.interior.visible=false;
+      if(st.scene.fog && st.sectorInfo?.fogDensity) st.scene.fog.density=st.sectorInfo.fogDensity*.18;
+      return;
+    }
+
+    this.site=st.towers[this.win?0:1];
     if(this.win) {
       // The last monster sync may be up to a second old. Keep matching models.
       const live=new Map(st.monsters.filter(m=>m.alive).map(m=>[m.id,m]));
@@ -98,6 +190,7 @@ class GameEndingCinematic {
       st.monsters=this.cast.map(c=>c.m);
       this.duration=3.55+.22*this.cast.length;
       st.deactivated=true;
+      if(typeof syncTowerSmokeColors==="function") syncTowerSmokeColors(st);
       lyPlaySfx("win");
     } else {
       // Use surveyed floor vertices, not object centroids or the map origin.
@@ -168,6 +261,11 @@ class GameEndingCinematic {
 
   defeat(t) {
     const st=this.st;
+    if(this.isS5) {
+      for(const m of st.monsters) if(m.mesh) m.mesh.visible=false;
+      this.fx?.defeat(t);
+      return;
+    }
     this.radius=t<2.5?-1:this.range*endUnit((t-2.5)/4);
     for(const c of this.cast) {
       const w=c.w;
@@ -198,11 +296,21 @@ class GameEndingCinematic {
     const st=this.st, modal=st.dom.modal;
     const buttons=this.win?[["FREE_ROAM","Keep Exploring"],["REMATCH","Rematch"]]:
       [["REMATCH","Rematch"],["LOBBY","Return to Lobby"]];
+    const copy={
+      [LY_END_WIN]:["CODE: LYOKO","Victory","Tower deactivated","Explore together without enemies or mission timers."],
+      [LY_END_LOSS]:["CODE: X.A.N.A.","Game Over","Sector Destroyed","The Way Tower has been deleted."],
+      [LY_S5_ENDINGS.CORE_WIN]:["SECTOR 5 · VICTORY","Victory","Core of Lyoko Secured","Explore Sector 5 freely without enemies or mission timers."],
+      [LY_S5_ENDINGS.KEY_WIN]:["SECTOR 5 · VICTORY","Victory","Celestial Interface Extracted","Explore Sector 5 freely without enemies or mission timers."],
+      [LY_S5_ENDINGS.CORE_LOSS]:["FINAL ROUND · DEFEAT","Game Over","Core Destroyed","The Core shields shattered and Carthage fell into the Digital Sea."],
+      [LY_S5_ENDINGS.MAZE_LOSS]:["CARTHAGE · DEFEAT","Game Over","Labyrinth Collapsed","The Sector 5 clock expired and the walls closed in."],
+      [LY_S5_ENDINGS.DRAIN_LOSS]:["THE KEY · DEFEAT","Game Over","Carthage Powered Down","The Scyphozoa drained Aelita and Sector 5 went dark."],
+    }[this.kind] || ["CODE: LYOKO",this.win?"Victory":"Game Over",this.win?"Mission Complete":"Defeat",this.result?.reason||""];
+    const [verdict,title,headline,hostSub]=copy;
     modal.innerHTML=`<div class="box ${this.win?"won":"lost"}">
-      <div class="ly-verdict">CODE: ${this.win?"LYOKO":"X.A.N.A."}</div>
-      <h3 id="lyResultTitle">${this.win?"Victory":"Game Over"}</h3>
-      <strong>${this.win?"Tower deactivated":"Sector Destroyed"}</strong>
-      <p class="sub">${st.isHost?(this.win?"Explore together without enemies or mission timers.":"The Way Tower has been deleted."):"Waiting for the host to choose."}</p>
+      <div class="ly-verdict">${verdict}</div>
+      <h3 id="lyResultTitle">${title}</h3>
+      <strong>${headline}</strong>
+      <p class="sub">${st.isHost?hostSub:"Waiting for the host to choose."}</p>
       <div class="acts">${buttons.map(([action,label],i)=>`<button type="button" class="${i?"gc-ghost":"primary"}" data-ending="${action}" ${st.isHost?"":"disabled"}>${label}</button>`).join("")}
       ${st.spec?'<button type="button" class="gc-ghost" data-act="unwatch">Stop watching</button>':""}</div></div>`;
     if(st.spec) modal.querySelector("[data-act=unwatch]").dataset.r=st.rid;
@@ -228,12 +336,19 @@ class GameEndingCinematic {
     this.dispose();
     Object.assign(st,{freeRoam:true,deactivated:true,matchOver:false,viewSpectate:false,ride:null,
       towerHold:0,terminalCam:0,heldCam:0,interactionHeld:false,noticeState:null,outEvents:[],lastPost:-Infinity});
+    if(typeof syncTowerSmokeColors==="function") syncTowerSmokeColors(st);
     if(st.worldReady) {
       for(const m of st.monsters) {m.alive=false;removeMonsterModel(st,m);}
       st.monsters=[];
       for(const w of st.orphans) disposeEntityModel(st,w);
       st.orphans=[];st.orphanRemoval=[];
       Object.assign(st.mission,{phase:LY_PHASE.clear,target:255,converted:[],code:0,arrived:false});
+      if(st.carthage) st.carthage.unlocked.value=true;
+      if(st.sector5) {
+        st.sector5.status="VICTORY";
+        st.sector5.timerRunning=false;
+        st.sector5.syncScene?.();
+      }
       for(const w of missionEntities(st)) {
         if(!w.alive || w.gone || w.corrupt || w.capture || w.recoverHold) {
           Object.assign(w,st.spawnPads[w.seat%st.spawnPads.length],{hp:100,alive:true,gone:false,
@@ -264,10 +379,35 @@ class GameEndingCinematic {
   }
 }
 
+window.playSector5Ending=(kind="CORE_WIN")=>{
+  const st=LYOKO.state;
+  const map={
+    CORE_WIN:[true,"All three waves cleared. Core secured.",LY_S5_ENDINGS.CORE_WIN],
+    KEY_WIN:[true,"Celestial Interface data downloaded.",LY_S5_ENDINGS.KEY_WIN],
+    CORE_LOSS:[false,"The Core of Lyoko was destroyed.",LY_S5_ENDINGS.CORE_LOSS],
+    MAZE_LOSS:[false,"Time expired. The maze collapsed.",LY_S5_ENDINGS.MAZE_LOSS],
+    DRAIN_LOSS:[false,"The Scyphozoa drained Aelita.",LY_S5_ENDINGS.DRAIN_LOSS],
+  };
+  const entry=map[kind] || Object.entries(LY_S5_ENDINGS).map(([k,v])=>v===kind?map[k]:null).find(Boolean);
+  if(!entry || !st?.ending || !st.isHost || st.spec || !st.worldReady || !st.carthage || !st.sector5 ||
+     st.matchOver || st.freeRoam) return false;
+  const [won,reason,ending]=entry;
+  if(st.travel) st.travel.started=true;
+  st.sector5.status=won?"VICTORY":"DEFEAT";
+  st.sector5.timerRunning=false;
+  if(ending===LY_S5_ENDINGS.CORE_LOSS) st.sector5.coreLayers=[0,0,0];
+  if(ending===LY_S5_ENDINGS.MAZE_LOSS) st.sector5.timerSeconds=0;
+  if(ending===LY_S5_ENDINGS.DRAIN_LOSS) st.sector5.aelitaDrain=100;
+  st.sector5.syncScene?.();
+  finishMatch(st,won?"Lyoko Warriors":"X.A.N.A.",reason,ending);
+  return true;
+};
+
 // These exercise the same authoritative finish, radio delivery and reset as a
 // terminal. A guest, spectator, travel transition or non-surface room cannot end it.
 window.playEnding=code=>{
   const st=LYOKO.state;
+  if(code && !["CODE_LYOKO","CODE_XANA"].includes(code)) return window.playSector5Ending(code);
   if(!st?.ending || !st.isHost || st.spec || !st.worldReady || !st.terrain || st.matchOver ||
      st.freeRoam || st.travel?.locked || !["CODE_LYOKO","CODE_XANA"].includes(code)) return false;
   if(code==="CODE_LYOKO") finishMatch(st,"Lyoko Warriors","Code Lyoko accepted. Tower deactivated.",LY_END_WIN);
@@ -289,12 +429,12 @@ class LyokoEndingFX {
     this.fog=st.scene.fog.density;
     this.cam=st.cam.clone();
     this.red=new T.Color(ending.win?0xff2a3c:0xff1e2d);
-    this.blue=new T.Color(0x38b6ff);
+    this.tower=st.towerArt[ending.win?0:1];
+    this.blue=new T.Color(typeof towerSmokeHex==="function"?towerSmokeHex(this.tower?.site||ending.site,false):0x2b8cff);
     this.saved=[];
     this.variants=new Map();
     this.random=mulberry32(st.seed^0x14a7);
     this.dummy=new T.Object3D();
-    this.tower=st.towerArt[ending.win?0:1];
     this.uniforms=this.tower.auraMat.uniforms;
     this.initial=this.uniforms.uColor.value.clone();
     this.glow=makeGlowSprite(ending.win?0xbaffff:0xff1e2d,16);
@@ -535,6 +675,306 @@ class LyokoEndingFX {
     st.seaMat.uniforms.uBloom.value=0;
     st.scene.background.copy(this.sky);
     st.scene.fog.density=this.fog;
+    st.cam.position.copy(this.cam.position);
+    st.cam.quaternion.copy(this.cam.quaternion);
+    st.dom.flash.style.opacity="";
+  }
+}
+
+class CarthageEndingFX {
+  constructor(st,ending) {
+    const T=THREE;
+    this.st=st;
+    this.end=ending;
+    this.kind=ending.kind;
+    this.origin=new T.Vector3().copy(ending.site);
+    this.root=new T.Group();
+    st.scene.add(this.root);
+    this.cam=st.cam.clone();
+    this.sky=st.scene.background?.clone() || new T.Color(0x000818);
+    this.fog=st.scene.fog?.density ?? 0;
+    this.random=mulberry32(st.seed^0x53c5);
+    this.dummy=new T.Object3D();
+    this.savedVis=[];
+    this.c=st.carthage;
+    this.savedMood=this.c?.mood?.value ? {x:this.c.mood.value.x,y:this.c.mood.value.y,z:this.c.mood.value.z,w:this.c.mood.value.w} : null;
+    this.savedRooms=this.c?.cinematicRooms ?? null;
+    this.scyWasVisible=st.scyArt?.root?.visible ?? false;
+
+    const proto=LyokoEndingFX.prototype;
+    this.wave=proto.shockwave.call(this,ending.win);
+    this.glow=makeGlowSprite(
+      ending.win?0x9ff8ff:this.kind===LY_S5_ENDINGS.DRAIN_LOSS?0xff2e84:0xff2a3c,
+      this.kind===LY_S5_ENDINGS.DRAIN_LOSS?10:18
+    );
+    this.glow.position.copy(this.origin);
+    this.wave.position.copy(this.origin);
+    this.root.add(this.glow,this.wave);
+
+    this.stream=proto.particles.call(this,120,
+      ending.win?0x66f0ff:this.kind===LY_S5_ENDINGS.DRAIN_LOSS?0xff2e84:0xff2a3c
+    );
+    this.stream.mesh.position.copy(this.origin);
+
+    if(ending.win) {
+      for(const c of ending.cast) {
+        c.burst=new T.Group();
+        c.burst.position.copy(c);
+        this.root.add(c.burst);
+        c.ring=proto.ring.call(this,0x62faff);
+        c.flash=makeGlowSprite(0xffeac0,8);
+        c.shards=proto.particles.call(this,32,0xffae57);
+        c.burst.add(c.flash,c.ring,c.shards.mesh);
+      }
+      if(this.c) {
+        this.c.cinematicRooms=this.kind===LY_S5_ENDINGS.CORE_WIN
+          ? ["core"]
+          : ["interface","dome","lift"];
+      }
+      if(st.scyArt) st.scyArt.root.visible=false;
+    } else if(this.kind===LY_S5_ENDINGS.CORE_LOSS) {
+      if(this.c) this.c.cinematicRooms=["core"];
+      if(st.scyArt) st.scyArt.root.visible=false;
+      this.coreMeshes=[];
+      this.c?.rooms?.core?.traverse?.(o=>{
+        if(!o.isMesh) return;
+        this.savedVis.push([o,o.visible,o.scale.clone()]);
+        const part=(o.userData?.part || o.name || "").toLowerCase();
+        if(part.includes("shield") || part.includes("heart") || part.includes("core")) {
+          this.coreMeshes.push(o);
+        }
+      });
+      this.shards=proto.particles.call(this,180,0xff4630);
+      this.shards.mesh.position.copy(this.origin);
+      // Rising Digital Sea plane dissolving Core chamber from below
+      this.seaPlane=new T.Mesh(
+        new T.CircleGeometry(28,48),
+        new T.MeshBasicMaterial({color:0x00c8ff,transparent:true,opacity:0,depthWrite:false,side:T.DoubleSide,toneMapped:false})
+      );
+      this.seaPlane.rotation.x=-Math.PI/2;
+      this.seaPlane.position.set(0,-42,0);
+      this.root.add(this.seaPlane);
+    } else if(this.kind===LY_S5_ENDINGS.MAZE_LOSS) {
+      if(this.c) this.c.cinematicRooms=["arena","entry","zone","lift","dome"];
+      if(st.scyArt) st.scyArt.root.visible=false;
+      this.trapBlocks=[];
+      const blockMat=new T.MeshStandardMaterial({color:0x1b2640,emissive:0xff2a3c,emissiveIntensity:.45,metalness:.65,roughness:.35});
+      const dirs=[[1,0],[-1,0],[0,1],[0,-1]];
+      for(const [dx,dz] of dirs) {
+        const block=new T.Mesh(new T.BoxGeometry(dx?3.4:10,9,dz?3.4:10),blockMat);
+        block.position.set(this.origin.x+dx*10,this.origin.y+3.2,this.origin.z+dz*10);
+        this.root.add(block);
+        this.trapBlocks.push({mesh:block,dx,dz});
+      }
+      this.burstRing=proto.ring.call(this,0xff2a3c);
+      this.burstRing.position.set(this.origin.x,this.origin.y+1.2,this.origin.z);
+      this.root.add(this.burstRing);
+    } else if(this.kind===LY_S5_ENDINGS.DRAIN_LOSS) {
+      if(this.c) {
+        this.c.cinematicRooms=this.origin.y>40
+          ? ["interface","dome","lift"]
+          : ["arena","entry","zone","lift","dome"];
+      }
+      this.drainRing=proto.ring.call(this,0xff2e84);
+      this.drainRing.position.set(this.origin.x,this.origin.y+1.2,this.origin.z);
+      this.root.add(this.drainRing);
+      if(st.scyArt?.root) {
+        st.scyArt.root.visible=true;
+        st.scyArt.root.position.set(this.origin.x,this.origin.y+2.8,this.origin.z);
+      }
+    }
+  }
+
+  look(p,dx,dy,dz,height=0) {
+    const cam=this.st.cam;
+    cam.position.set(p.x+dx,p.y+dy,p.z+dz);
+    cam.lookAt(p.x,p.y+height,p.z);
+  }
+
+  scatter(pool,pose) {
+    LyokoEndingFX.prototype.scatter.call(this,pool,pose);
+  }
+
+  setMood(r,g,b,a=0) {
+    const v=this.c?.mood?.value;
+    if(!v) return;
+    if(v.set) v.set(r,g,b,a);
+    else {v.x=r;v.y=g;v.z=b;v.w=a;}
+  }
+
+  victory(t) {
+    const {cast}=this.end, isCore=this.kind===LY_S5_ENDINGS.CORE_WIN;
+    const u=endUnit(t/2.6);
+    const orbit=.55+.42*t;
+    if(cast.length && t>2.1) {
+      const c0=cast[0];
+      const fBurst=endUnit((t-2.1)/.9);
+      this.look(c0,Math.sin(orbit)*12,7+3*fBurst,Math.cos(orbit)*12,1.2);
+    } else if(isCore) {
+      this.look(this.origin,Math.sin(orbit)*(16+6*endEase(u)),4+5*endEase(u),Math.cos(orbit)*(16+6*endEase(u)),0);
+    } else {
+      this.look(this.origin,Math.sin(orbit)*(14+6*endEase(u)),8+6*endEase(u),Math.cos(orbit)*(14+6*endEase(u)),1.5);
+    }
+    this.glow.material.opacity=Math.max(0,1-.65*endUnit((t-2.2)/1.8));
+    this.wave.scale.setScalar(.4+(isCore?34:46)*u*u);
+    this.wave.material.uniforms.strength.value=1-endEase((u-.55)/.45);
+    this.setMood(1+.35*(1-u),1+.35*(1-u),1+.4*(1-u),0);
+    this.scatter(this.stream,(o,p)=>{
+      const f=(p.u+t*.55)%1, r=(isCore?3:5)+p.r*6;
+      o.position.set(r*p.x,(f-.2)*14,r*p.z);
+      o.rotation.set(0,0,0);
+      o.scale.set(.05,.4*(1-f)+.06,.05);
+    });
+    for(const c of cast) {
+      const f=(t-c.at)/.82;
+      c.burst.visible=f>=0 && f<1;
+      if(!c.burst.visible) continue;
+      c.flash.material.opacity=Math.max(0,1-3*f);
+      c.ring.scale.setScalar(.1+4*f);
+      c.ring.material.opacity=1-f;
+      this.scatter(c.shards,(o,p)=>{
+        const r=(1+4*p.r)*f;
+        o.position.set(p.x*r,7*p.v*f-5*f*f,p.z*r);
+        o.rotation.set(8*f,p.r*10,14*f*p.v);
+        o.scale.set(.1,.12+.38*p.u,.09).multiplyScalar(1-f);
+      });
+    }
+    this.st.dom.flash.style.opacity=String(.28*Math.exp(-(((t-1.6)/.22)**2)));
+  }
+
+  defeat(t) {
+    const st=this.st;
+    if(this.kind===LY_S5_ENDINGS.CORE_LOSS) {
+      const pre=endUnit(t/2.25);
+      const post=endUnit((t-2.25)/4.1);
+      const orbit=.4+.35*t;
+      const shake=t<2.25?Math.sin(t*48)*.25*pre:Math.sin(t*32)*.35*(1-post);
+      this.look({x:this.origin.x+shake,y:this.origin.y+shake*.5,z:this.origin.z},
+        Math.sin(orbit)*(15+8*endEase(post)),3+8*endEase(post),Math.cos(orbit)*(15+8*endEase(post)),0);
+      if(t<2.25) {
+        const alarm=.5+.5*Math.sin(t*20);
+        this.setMood(1.2,.25+.35*(1-pre),.28+.35*(1-pre),.45*alarm);
+        this.glow.material.opacity=.5+.5*pre;
+        this.wave.visible=false;
+        this.shards.mesh.visible=false;
+        for(const o of this.coreMeshes) {
+          const s=1+.18*Math.sin(t*36)*pre;
+          o.scale.setScalar(s);
+        }
+      } else {
+        // Core shatters; crimson emergency blackout transitions to Digital Sea dissolution.
+        this.glow.material.opacity=Math.max(0,1-post*1.4);
+        this.wave.visible=post<.7;
+        this.wave.scale.setScalar(.5+38*post);
+        this.wave.material.uniforms.strength.value=.95*(1-post/.7);
+        for(const o of this.coreMeshes) o.visible=false;
+        this.shards.mesh.visible=true;
+        this.scatter(this.shards,(o,p)=>{
+          const r=(2+18*p.r)*endEase(post);
+          o.position.set(p.x*r,6*p.v*post-9*post*post,p.z*r);
+          o.rotation.set(post*9*p.u,post*6*p.r,post*11*p.v);
+          o.scale.set(.25,.35,.22).multiplyScalar(Math.max(.01,1-post*.9));
+        });
+        const dark=1-endEase(post/.55);
+        const alarm=post<.45?.45*(.5+.5*Math.sin(t*14)):0;
+        this.setMood(.06+.32*dark,.02+.05*dark,.04+.08*dark,alarm);
+        if(this.c?.dissolveFront) this.c.dissolveFront.value=post;
+        this.seaPlane.position.y=lerp(-42,-31,endEase(post));
+        this.seaPlane.material.opacity=.55*endEase((post-.25)/.75);
+        st.scene.background?.copy(this.sky).multiplyScalar(.15+dark*.85);
+      }
+      this.scatter(this.stream,(o,p)=>{
+        const f=(p.u+t*(t<2.25?.4:.9))%1, r=3+p.r*9;
+        o.position.set(r*p.x,(f-.4)*16,r*p.z);
+        o.scale.set(.05,.45*(1-f),.05);
+      });
+      st.dom.flash.style.opacity=String(.75*Math.exp(-(((t-2.25)/.18)**2)));
+    } else if(this.kind===LY_S5_ENDINGS.MAZE_LOSS) {
+      const alarm=.5+.5*Math.sin(t*13);
+      this.setMood(.75+.45*alarm,.18,.22,.55*alarm);
+      const crush=endUnit((t-1.4)/1.65);
+      const ease=crush*crush;
+      const orbit=.65+.22*t;
+      this.look(this.origin,Math.sin(orbit)*18,10-3*endEase(crush),Math.cos(orbit)*18,2);
+      for(const b of this.trapBlocks||[]) {
+        const d=lerp(10,1.65,ease);
+        b.mesh.position.set(this.origin.x+b.dx*d,this.origin.y+3.2,this.origin.z+b.dz*d);
+        b.mesh.material.emissiveIntensity=.35+.9*alarm;
+      }
+      const hitT=endUnit((t-3.0)/1.4);
+      this.burstRing.visible=t>=2.9;
+      this.burstRing.scale.setScalar(.3+18*hitT);
+      this.burstRing.material.opacity=Math.max(0,1-hitT);
+      this.wave.visible=t>=2.95;
+      this.wave.scale.setScalar(.4+24*hitT);
+      this.wave.material.uniforms.strength.value=Math.max(0,1-hitT);
+      for(const c of this.end.cast) {
+        if(c.w?.model) {
+          c.w.model.root.visible=t<3.15;
+          if(t>=2.85 && c.w.model.fx) c.w.model.fx.uniforms.uLyFlash.value=1;
+        }
+      }
+      this.scatter(this.stream,(o,p)=>{
+        const f=hitT>0?hitT:(p.u+t*.3)%1, r=(hitT>0?2+10*hitT:2+p.r*4);
+        o.position.set(r*p.x,1+4*p.v*f,r*p.z);
+        o.scale.set(.08,.35,.08).multiplyScalar(hitT>0?1-hitT:.5);
+      });
+      st.dom.flash.style.opacity=String(.55*Math.exp(-(((t-3.05)/.16)**2)));
+    } else {
+      // DRAIN_LOSS: Scyphozoa drains Aelita -> pink-red burst -> Carthage powers down.
+      const drain=endUnit(t/2.4);
+      const black=endUnit((t-2.45)/2.9);
+      const orbit=.35+.28*t;
+      this.look(this.origin,Math.sin(orbit)*9,3.2+2.5*black,Math.cos(orbit)*9,1.3);
+      if(st.scyArt?.root) {
+        st.scyArt.root.visible=t<3.4;
+        st.scyArt.root.position.set(this.origin.x,this.origin.y+2.5-.35*Math.sin(t*4),this.origin.z);
+        st.scyArt.root.rotation.y=t*1.2;
+      }
+      this.drainRing.visible=t>=2.2;
+      const ringF=endUnit((t-2.2)/1.1);
+      this.drainRing.scale.setScalar(.2+12*ringF);
+      this.drainRing.material.opacity=Math.max(0,1-ringF);
+      this.wave.visible=t>=2.3 && t<3.8;
+      this.wave.scale.setScalar(.3+20*ringF);
+      this.wave.material.uniforms.strength.value=Math.max(0,1-ringF);
+      this.glow.material.opacity=t<2.4?.6*drain:Math.max(0,1-ringF);
+      const aelita=this.end.cast[0]?.w;
+      if(aelita?.model?.fx) {
+        const u=aelita.model.fx.uniforms;
+        u.uLyFlash.value=t>2.0&&t<2.8?1:0;
+        u.uLyReveal.value=t<2.45?1:Math.max(0,1-(t-2.45)/.45);
+      }
+      const pDown=1-endEase(black);
+      const flicker=t>2.4 && t<3.0?.15*Math.sin(t*45):0;
+      const mult=Math.max(.04,.04+.96*pDown+flicker);
+      this.setMood(mult,mult*.92,mult*(1-.1*black),t<2.4?.28*drain:0);
+      st.scene.background?.copy(this.sky).multiplyScalar(.08+.92*pDown);
+      this.scatter(this.stream,(o,p)=>{
+        const pull=t<2.4?(1-((p.u+t*.6)%1)):endUnit((t-2.4)/1.2);
+        const r=t<2.4?(4*pull):(.5+8*pull);
+        o.position.set(r*p.x,1+2.2*p.v,r*p.z);
+        o.scale.set(.05,.25,.05).multiplyScalar(t<2.4?.8:Math.max(0,1-pull));
+      });
+      st.dom.flash.style.opacity=String(.48*Math.exp(-(((t-2.4)/.16)**2)));
+    }
+  }
+
+  dispose() {
+    const st=this.st;
+    this.root.removeFromParent();
+    this.root.traverse(o=>{if(o.isInstancedMesh) o.dispose();});
+    disposeLyokoObject(this.root,st);
+    for(const [o,vis,scale] of this.savedVis) {o.visible=vis;o.scale.copy(scale);}
+    if(this.c) {
+      if(this.savedMood) this.setMood(this.savedMood.x,this.savedMood.y,this.savedMood.z,this.savedMood.w);
+      else this.setMood(1,1,1,0);
+      if(this.c.dissolveFront) this.c.dissolveFront.value=-1;
+      this.c.cinematicRooms=this.savedRooms;
+    }
+    if(st.scyArt?.root) st.scyArt.root.visible=this.scyWasVisible;
+    if(st.scene.background) st.scene.background.copy(this.sky);
+    if(st.scene.fog) st.scene.fog.density=this.fog;
     st.cam.position.copy(this.cam.position);
     st.cam.quaternion.copy(this.cam.quaternion);
     st.dom.flash.style.opacity="";

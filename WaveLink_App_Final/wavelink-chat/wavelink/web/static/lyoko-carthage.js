@@ -72,13 +72,20 @@ function carthageSolids(assets,site) {
 
 function buildCarthageScene(st,assets) {
   const {meta}=assets;
-  const c=st.carthage={meta,traps:meta.traps||{},clock:{value:0},unlocked:{value:false},offset:0};
+  const moodVec = typeof THREE!=="undefined" ? new THREE.Vector4(1,1,1,0) : {x:1,y:1,z:1,w:0};
+  const c=st.carthage={
+    meta,traps:meta.traps||{},clock:{value:0},unlocked:{value:false},offset:0,
+    mood:{value:moodVec},dissolveFront:{value:-1},cinematicRooms:null,
+    celestialInterface:{x:0,y:81.982,z:-79,kind:"CELESTIAL_INTERFACE",roomName:"08_Celestial_Interface"},
+  };
   st.mapRadius=86;
   st.killY=-47;
   st.towerY=13.94;
-  st.towers=[{x:-14.5,y:13.94,z:-60}];
+  const baseTower = typeof makeTowerSite==="function"
+    ? makeTowerSite({x:-14.5,y:13.94,z:-60},LY_TOWER_TYPES.TOWER,false)
+    : Object.defineProperty({x:-14.5,y:13.94,z:-60,activated:false},"towerType",{value:"TOWER",writable:false,enumerable:true,configurable:false});
+  st.towers=[baseTower];
   if(assets.walls) st.carthageSolid=carthageSolids(assets,st.towers[0]);
-  if(st.mode===1) st.towers.push({x:0,y:81.982,z:-79});
   st.spawnPads=[[-4,13],[4,13],[-7,10],[7,10],[0,16]].map(([x,z])=>({x,y:6,z,yaw:Math.atan2(x,z+21),pitch:-.06}));
   st.monSpawns=[[-13,-10],[13,-10],[-9,-15],[9,-15],[-16,3],[16,3],[-6,-16],[6,-16]];
   st.pickups=[[-15,7],[15,7],[-16,-4],[0,-13],[16,-4]].map(([x,z],id)=>({x,z,y:6,kind:id,id,cd:0}));
@@ -374,6 +381,12 @@ function updateCarthageTrips(st,actors) {
       setCarthageLift(c,lerp(c.returnY,38,carthageEase((c.time-c.returnAt)/2.4)));
     }
   } else c.returnAt=null;
+}
+
+function atCelestialInterface(st,w) {
+  const ci=st?.carthage?.celestialInterface;
+  if(!ci || !w) return false;
+  return Math.hypot(w.x-ci.x,w.z-ci.z)<4.5 && Math.abs((w.y??ci.y)-ci.y)<3.5;
 }
 
 function atCarthageKey(w) {

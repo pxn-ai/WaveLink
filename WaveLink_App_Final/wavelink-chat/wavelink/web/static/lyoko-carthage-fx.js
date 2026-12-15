@@ -10,6 +10,8 @@ function carthageMaterial(info, lights, clock, unlocked, zone, assets) {
   const transparent=["TUNNEL","SHIELD","SCREEN","BARRIER","GRID"].includes(effect);
   const uniforms={
     time:clock, unlocked, hitUntil:{value:-1},
+    mood:assets?._mood || {value:new T.Vector4(1,1,1,0)},
+    dissolveFront:assets?._dissolveFront || {value:-1},
     tunnelAxis:{value:new T.Vector2()},tunnelOpen:{value:0},railY:{value:-100},
     pattern:{value:effect==="TUNNEL"?assets.packets:assets.hologram},
     illum:{value:zone==="hangar" ? (name.startsWith("Skid |") ? 1.22 : .42) :
@@ -40,7 +42,8 @@ function carthageMaterial(info, lights, clock, unlocked, zone, assets) {
       varying vec2 tex;
       uniform vec3 pigment;
       uniform sampler2D pattern;
-      uniform float power,time,metal,rough,illum,hitUntil;
+      uniform float power,time,metal,rough,illum,hitUntil,dissolveFront;
+      uniform vec4 mood;
       uniform bool unlocked;
       uniform vec2 tunnelAxis;
       uniform float tunnelOpen,railY;
@@ -166,6 +169,7 @@ function carthageMaterial(info, lights, clock, unlocked, zone, assets) {
           rgb=mix(rgb,vec3(1.,.02315,.04519)*5.,flash);
           alpha=max(alpha,.48*flash);
         #endif
+        rgb=rgb*mood.rgb + vec3(1.,.035,.075)*mood.a;
         gl_FragColor=vec4(rgb,alpha);
       }`
   });
@@ -201,9 +205,12 @@ function installCarthageArt(st,assets) {
   c.grid=grid;
   c.liftParts=[]; c.buttonParts=[];
   const shaders=new Map();
+  if(c.mood) assets._mood=c.mood;
+  if(c.dissolveFront) assets._dissolveFront=c.dissolveFront;
   for(const [i,room] of assets.groups.entries()) {
     const zone=meta.zones[i];
     room.name="Carthage • "+zone;
+    if(zone==="interface") room.userData.kind="CELESTIAL_INTERFACE";
     c.rooms[zone]=room;
     const lights=[...(meta.lights[zone]||[])];
     if(["interface","shell","tunnels"].includes(zone)) lights.push(...meta.lights.dome);
@@ -242,7 +249,7 @@ function installCarthageArt(st,assets) {
     if(turning.length) {room.add(grid);grid.add(...turning);}
     st.exterior.add(room);
   }
-  const tower=buildWayTower(c.rooms.zone,assets.tower,st.towers[0],st.mode===1);
+  const tower=buildWayTower(c.rooms.zone,assets.tower,st.towers[0],false);
   st.towerArt=[tower];st.towerMesh=tower;
   // Bake the small landing's footprint in tower-local metres, after GLTF transforms.
   tower.grp.updateMatrixWorld(true);
@@ -277,7 +284,7 @@ function drawCarthage(st,cam=st.cam) {
   const c=st.carthage, p=cam.position;
   if(!st.exterior.visible) return st.renderer.render(st.scene,cam);
   const inside=p.y<0, bay=p.z>25 && p.y<50, outside=p.y>64||Math.hypot(p.x,p.y,p.z)>90;
-  const rooms=outside?["dome","shell","tunnels","interface","lift"]:
+  const rooms=Array.isArray(c.cinematicRooms)?c.cinematicRooms:outside?["dome","shell","tunnels","interface","lift"]:
     inside?["core"]:bay?["hangar"]:p.z> -18 && p.y<23?["arena","entry"]:
       ["arena","entry","zone","lift","interface","dome"];
   for(const [zone,obj] of Object.entries(c.rooms)) obj.visible=rooms.includes(zone);

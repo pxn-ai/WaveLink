@@ -16,15 +16,39 @@ def check_mission(page, scenario, out):
     assert actual == scenario, actual
     page.screenshot(path=str(out / f"{scenario}_start.png"))
     if scenario == "CORE_DEFENSE":
+        assert page.evaluate("""() => {
+          window._origNow=GC.now;
+          window._frameAt=0;
+          GC.now=()=>LYOKO.state.room.t0+(LYOKO.state.ending?.result?.at??0)+window._frameAt;
+          return window.playSector5Ending("CORE_LOSS");
+        }""")
+        page.wait_for_function("() => LYOKO.state.ending?.active && LYOKO.state.ending?.result", timeout=15000)
+        for t in (1.2, 3.2, 7.0):
+            page.evaluate("t => window._frameAt=t", t)
+            page.wait_for_function("t => LYOKO.state.ending.age>=t-.01", arg=t, timeout=15000)
+            assert page.evaluate("LYOKO.state.renderer.getContext().getError()===0")
+            if t == 3.2:
+                assert page.evaluate("LYOKO.state.carthage.dissolveFront.value>0 && LYOKO.state.carthage.mood.value.x<0.5")
+        page.wait_for_function("() => LYOKO.state.ending?.done && !LYOKO.state.dom.modal.hidden", timeout=15000)
+        assert page.inner_text("#lyResultTitle") == "Game Over"
+        page.click("[data-ending=REMATCH]")
+        page.evaluate("() => { if(window._origNow) GC.now=window._origNow; }")
+        page.wait_for_function("""() => LYOKO.state?.worldReady && LYOKO.state.round===2
+          && LYOKO.state.travel?.gate===1 && !LYOKO.state.matchOver
+          && LYOKO.state.carthage?.mood?.value?.x===1 && LYOKO.state.carthage?.dissolveFront?.value===-1
+          && LYOKO.state.sector5?.coreLayers?.[2]===500 && LYOKO.state.renderer.getContext().getError()===0""", timeout=60000)
         frames = page.evaluate("""() => {
           const s=LYOKO.state, o=s.sector5, c=s.carthage;
-          if(s.monsters.length || s.travel.started) throw Error("Wave began before arrival");
+          if(s.travel.started) throw Error("Expected match-start active AI before Core entry");
+          if(s.monsters.length!==4) throw Error("Expected 4 dual-role Wave 1 monsters at match start, got "+s.monsters.length);
           Object.assign(s.warriors[0],{x:0,y:-32,z:19});s.travel.tick();
-          if(!s.travel.started || s.monsters.length!==3) throw Error("Core transfer failed to start mission");
+          if(!s.travel.started || s.monsters.length!==4) throw Error("Core transfer failed to start mission");
           if(Object.values(c.traps).some(t=>t.d!==0 || !Number.isFinite(t.box.minY)))
             throw Error("Invalid parked traps");
-          if(!o.meshes.every(Boolean) || !c.unlocked.value || !s.monsters.every(m=>m.type===6))
-            throw Error("Unbound Core or incorrect wave");
+          if(!o.meshes.every(Boolean) || !c.unlocked.value ||
+             !s.monsters.some(m=>m.type===6 && m.s5Role==="CORE_ATTACKER") ||
+             !s.monsters.some(m=>m.s5Role==="PLAYER_HUNTER"))
+            throw Error("Unbound Core or incorrect dual-role wave");
           const prev=s.cam.clone();
           carthageShot(s.cam,c.meta.cameras.Cam_Core_Chamber);
           const render=()=>{drawCarthage(s);return s.renderer.domElement.toDataURL();};
@@ -60,16 +84,29 @@ def check_mission(page, scenario, out):
         page.screenshot(path=str(out / "Sector5_Boss.png"))
         page.evaluate("""() => {
           const s=LYOKO.state;
+          window._origNow=GC.now;
+          GC.now=()=>s.room.t0+(s.ending.result?.at||0)+6;
           for(const m of s.monsters) damageMonster(s,m,255,false,0);
           s.sector5.step(.01);
         }""")
-        page.wait_for_function("() => document.querySelector('#lyTopPill').textContent.includes('VICTORY')")
-        assert page.evaluate("!LYOKO.state.matchOver && LYOKO.state.travel.canAscend")
+        page.wait_for_function("() => LYOKO.state.ending?.done && !LYOKO.state.dom.modal.hidden", timeout=30000)
+        assert page.inner_text("#lyResultTitle") == "Victory"
+        assert page.locator("[data-ending=FREE_ROAM]").is_visible()
+        assert page.locator("[data-ending=REMATCH]").is_visible()
+        page.click("[data-ending=FREE_ROAM]")
+        page.wait_for_function("() => LYOKO.state.freeRoam && !LYOKO.state.matchOver && LYOKO.state.travel.canAscend && LYOKO.state.dom.modal.hidden", timeout=30000)
+        page.evaluate("() => { if(window._origNow) GC.now=window._origNow; }")
     else:
         page.evaluate("""() => {
           const s=LYOKO.state,w=s.warriors[0],o=s.sector5;
-          Object.assign(w,{x:26,y:26,z:-46});
+          if(s.towers.length!==1 || s.towers[0].towerType!=="TOWER") throw Error("Expected single Tower in Sector 5");
+          const ciProbe={...w,...s.carthage.celestialInterface,inTower:false};
+          if(entranceTower(s,ciProbe)>=0 || towerInteraction(s,ciProbe)==="enter")
+            throw Error("Celestial Interface misclassified as Tower");
           s.travel.tick();
+          if(!s.monsters.some(m=>m.alive && m.s5Role==="PLAYER_HUNTER") || o.timerRunning)
+            throw Error("KEY_RUN should spawn Arena hunters before gateway/timer");
+          Object.assign(w,{x:26,y:26,z:-46});
           o.step(.05);
           if(!o.timerRunning || o.timerSeconds>=150) throw Error("Clock did not start");
           LYOKO.keys.add("f");handleTowerInteraction(s,w);
@@ -97,10 +134,47 @@ def check_mission(page, scenario, out):
         page.screenshot(path=str(out / "Sector5_Drain.png"))
         page.evaluate("""() => {
           const s=LYOKO.state;
+          window._origNow=GC.now;
+          GC.now=()=>s.room.t0+(s.ending.result?.at||0)+6.5;
           s.sector5.aelitaDrain=99.99;
           s.sector5.step(.04);
         }""")
-        page.get_by_text("DEFEAT", exact=True).first.wait_for(timeout=12000)
+        page.wait_for_function("() => LYOKO.state.ending?.done && !LYOKO.state.dom.modal.hidden", timeout=30000)
+        assert page.inner_text("#lyResultTitle") == "Game Over"
+        assert page.locator("[data-ending=REMATCH]").is_visible()
+        assert page.locator("[data-ending=LOBBY]").is_visible()
+        page.click("[data-ending=REMATCH]")
+        page.wait_for_function("() => LYOKO.state?.worldReady && LYOKO.state.round===2 && !LYOKO.state.matchOver && LYOKO.state.carthage?.mood?.value?.x===1", timeout=45000)
+        page.evaluate("() => { if(window._origNow) GC.now=window._origNow; }")
+        page.wait_for_function("() => LYOKO.state.travel?.gate===1", timeout=60000)
+        assert page.evaluate("""() => {
+          window._origNow=GC.now;
+          window._frameAt=0;
+          GC.now=()=>LYOKO.state.room.t0+(LYOKO.state.ending?.result?.at??0)+window._frameAt;
+          return window.playSector5Ending("MAZE_LOSS");
+        }""")
+        page.wait_for_function("() => LYOKO.state.ending?.active && LYOKO.state.ending?.result", timeout=15000)
+        page.evaluate("() => window._frameAt=2.8")
+        page.wait_for_function("() => LYOKO.state.ending.age>=2.79 && LYOKO.state.renderer.getContext().getError()===0", timeout=15000)
+        page.evaluate("() => window._frameAt=6.2")
+        page.wait_for_function("() => LYOKO.state.ending?.done && !LYOKO.state.dom.modal.hidden", timeout=15000)
+        assert page.inner_text("#lyResultTitle") == "Game Over"
+        page.click("[data-ending=REMATCH]")
+        page.evaluate("() => { if(window._origNow) GC.now=window._origNow; }")
+        page.wait_for_function("() => LYOKO.state?.worldReady && LYOKO.state.round===3 && !LYOKO.state.matchOver && LYOKO.state.carthage?.mood?.value?.x===1", timeout=60000)
+        assert page.evaluate("""() => {
+          window._origNow=GC.now;
+          window._frameAt=0;
+          GC.now=()=>LYOKO.state.room.t0+(LYOKO.state.ending?.result?.at??0)+window._frameAt;
+          return window.playSector5Ending("KEY_WIN");
+        }""")
+        page.wait_for_function("() => LYOKO.state.ending?.active && LYOKO.state.ending?.result", timeout=15000)
+        page.evaluate("() => window._frameAt=5.5")
+        page.wait_for_function("() => LYOKO.state.ending?.done && !LYOKO.state.dom.modal.hidden", timeout=15000)
+        assert page.inner_text("#lyResultTitle") == "Victory"
+        page.click("[data-ending=FREE_ROAM]")
+        page.wait_for_function("() => LYOKO.state.freeRoam && !LYOKO.state.matchOver && LYOKO.state.dom.modal.hidden", timeout=30000)
+        page.evaluate("() => { if(window._origNow) GC.now=window._origNow; }")
     page.screenshot(path=str(out / f"{scenario}_result.png"))
     print("Verified", scenario, flush=True)
 
@@ -318,7 +392,7 @@ def check(browser, port):
     page.wait_for_function("() => LYOKO.state?.worldReady", timeout=60000)
     print("MATCH", page.evaluate("""() => {
       const s=LYOKO.state;
-      if(!s.carthage || !s.webgl || s.towers.length!==2) throw Error("Wrong sector");
+      if(!s.carthage || !s.webgl || s.towers.length!==1 || s.towers[0].towerType!=="TOWER") throw Error("Wrong sector");
       return [s.warriors[0].y,s.carthage.clock.value,s.monsters.length,s.carthage.unlocked.value];
     }"""), flush=True)
     page.wait_for_function("() => LYOKO.state.elapsed>1", timeout=60000)

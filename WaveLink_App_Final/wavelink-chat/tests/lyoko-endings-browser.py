@@ -91,7 +91,7 @@ def check(browser, urls, host, guest, rid):
     assert a.evaluate("LYOKO.state.monsters.length===LYOKO.state.ending.cast.length-1")
     a.evaluate("GC.now=clock")
     results("Victory")
-    both("!LYOKO.state.monsters.length && LYOKO.state.towerMesh.auraMat.uniforms.uColor.value.getHex()===0x38b6ff")
+    both("!LYOKO.state.monsters.length && LYOKO.state.towerMesh.auraMat.uniforms.uColor.value.getHex()===0x2b8cff && LYOKO.state.towers[0].towerType==='TOWER'")
     a.click("[data-ending=REMATCH]")
     ready(3)
     print("Victory wipe and rematch passed", flush=True)
