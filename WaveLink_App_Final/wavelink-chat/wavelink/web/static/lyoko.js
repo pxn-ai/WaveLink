@@ -1264,6 +1264,7 @@ LYOKO.unmount = function () {
   window.removeEventListener("resize", onWindowResize);
   window.removeEventListener("blur", onWindowBlur);
   if(st.onMouseUp) window.removeEventListener("mouseup",st.onMouseUp);
+  if(st.onPointerLockChange) document.removeEventListener("pointerlockchange",st.onPointerLockChange);
   document.removeEventListener("visibilitychange", onVisChange);
   LYOKO.clearInputs();
   if (document.pointerLockElement === st.cv && document.exitPointerLock) {
@@ -1352,6 +1353,14 @@ function wireControls(st) {
   });
   st.onMouseUp=()=>{ st.mouseFire=false; st.draggingLook=false; };
   window.addEventListener("mouseup",st.onMouseUp);
+  let hadPointerLock = document.pointerLockElement === cv;
+  st.onPointerLockChange = () => {
+    const locked = document.pointerLockElement === cv;
+    // A browser may consume Escape itself rather than deliver a keydown.
+    if (hadPointerLock && !locked && LYOKO.state === st) LYOKO.clearInputs();
+    hadPointerLock = locked;
+  };
+  document.addEventListener("pointerlockchange", st.onPointerLockChange);
   cv.addEventListener("mousemove", (e) => {
     if (st.matchOver) return;
     if (st.spec || st.viewSpectate) {
@@ -1530,8 +1539,19 @@ function setSpecCam(st, s) {
 
 LYOKO.onKey = function (e) {
   const st = LYOKO.state;
-  if (!st || st.matchOver) return false;
+  if (!st) return false;
   const k = e.key.toLowerCase();
+  if (k === "escape") {
+    LYOKO.clearInputs();
+    if (document.pointerLockElement === st.cv) document.exitPointerLock?.();
+    else if (!st.matchOver) {
+      // An open travel dialog already released the cursor; retain Cancel.
+      st.wayTravel?.key(k) || st.travel?.key(k);
+    }
+    // Never fall through to Game Center's close shortcut in a Lyoko view.
+    return true;
+  }
+  if (st.matchOver) return false;
   if(st.wayTravel?.key(k) || st.travel?.key(k)) return true;
   if (st.spec) {
     if (k === "0" || k === "f") { setSpecCam(st, -1); return true; }
