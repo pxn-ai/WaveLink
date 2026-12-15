@@ -484,17 +484,20 @@ function animateScyphozoa(st, dt) {
   const localAcc = accel.clone().applyQuaternion(inv), localV = vel.clone().applyQuaternion(inv);
   const captive = missionCaptive(st);
   const holding = (m.phase === P.reaching || m.phase === P.grabbing) && captive?.alive;
-  const releasing = m.phase === P.returning && captive && age < LY_COOP.release + .4;
-  let target = 0;
-  if (m.phase === P.reaching) target = clamp(age / LY_COOP.reachTime, 0, 1);
-  else if (m.phase === P.grabbing) target = 1;
-  else if (releasing) target = 1 - clamp(age / (captive.corrupt ? LY_COOP.release : .32), 0, 1);
+  const releasing = (m.phase === P.returning || m.phase === P.possessed) &&
+    captive?.alive && age < LY_COOP.release;
+  const spread = m.phase === P.reaching ? Math.sin(Math.PI * clamp(age / LY_COOP.reachTime,0,1)) : 0;
+  const contact = m.phase === P.reaching ? clamp((age / LY_COOP.reachTime-.30)/.70,0,1) :
+    m.phase === P.grabbing ? 1 : releasing ? 1-clamp(age/LY_COOP.release,0,1) : 0;
+  const target=contact*contact*(3-2*contact);
+  const keyDrain=!!st.sector5?.downloading;
   for(const {userData} of art.materials) if(userData.transfer) {
     userData.clock.value=t;
     userData.transfer.value=lerp(userData.transfer.value,target,1-Math.exp(-dt*6));
   }
   const anchors = (holding || releasing) && captive ? victimAnchors(st, captive) : null;
   const rootWorld = new THREE.Vector3(m.sx, m.sy + scyRootOffset(), m.sz);
+  animateCaptureFlare(art,anchors,m.phase===P.grabbing?age:-1);
   for (const c of art.chains) {
     // Spring-damped lag per chain.
     const k = 14, damp = 5.5;
@@ -511,7 +514,7 @@ function animateScyphozoa(st, dt) {
       const wave = amp * Math.sin(t * (claw ? 1.4 : 1.05) + c.phase - i * .55) + amp * .45 * Math.sin(t * 1.9 + c.phase * 1.7 - i * .8);
       const sway = amp * .6 * Math.sin(t * .8 + c.phase * .6 - i * .4);
       // Spread the free ends in alternating arcs instead of a single rigid skirt.
-      const curl=claw?0:free*Math.cos(along*Math.PI)*.125*(c.side==="L"?1:-1);
+      const curl=claw?0:(free*Math.cos(along*Math.PI)*.125 + spread*.21*Math.sin(along*Math.PI))*(c.side==="L"?1:-1);
       const e = new THREE.Euler(wave + c.lag.y * along, 0, curl+sway + c.lag.x * along);
       c.bones[i].quaternion.copy(c.rest[i]).multiply(new THREE.Quaternion().setFromEuler(e));
     }
@@ -527,9 +530,11 @@ function animateScyphozoa(st, dt) {
     const goal = captureTargets(c, anchors, rootWorld);
     if (!goal) continue;
     // Staged reach: waist wraps first, then the torso and arms, contacts at the head last.
-    const order = {waist: 0, arms: .18, hips: .26, head: .45}[c.role] ?? 0;
-    const stage = m.phase === P.grabbing ? clamp((age + .6 - order) / .45, 0, 1) :
-      m.phase === P.reaching ? clamp((age / LY_COOP.reachTime) * 1.3 - order, 0, 1) : 1;
+    const order = {waist: 0, arms: .12, hips: .20, head: .34}[c.role] ?? 0;
+    const stage = m.phase === P.grabbing ? clamp((age + .48 - order) / .48, 0, 1) :
+      m.phase === P.reaching ? clamp((age / LY_COOP.reachTime-.20)*1.23 - order, 0, 1) :
+      // Let the temple lines peel away before the waist instead of dropping all contacts together.
+      1-clamp(age/LY_COOP.release + order*.7,0,1);
     const w = c.weight * stage;
     if (w < .002) continue;
     if (goal.via) {
@@ -544,15 +549,41 @@ function animateScyphozoa(st, dt) {
   }
   art.root.updateMatrixWorld(true);
   if(art.updateStrands) art.updateStrands();
-  updateTransferPulses(st, art, dt, m.phase === P.grabbing && age > .8 ? age : -1);
+  updateTransferPulses(st, art, dt, m.phase === P.grabbing && age > .56 ? age : -1,
+    keyDrain?(st.sector5.aelitaDrain||0)/100:age/LY_GRAB_TIME);
 }
 
-// Pale gold-to-magenta energy traces travel toward the head contacts during corruption.
-function updateTransferPulses(st, art, dt, age) {
+// Low-profile waist/shoulder bands at the moment the tether grabs. They are
+// procedural, not a billboard that obscures the captive's face.
+function animateCaptureFlare(art,anchors,age) {
+  const pulse=anchors && age>=0 && age<.64 &&
+    !(typeof lyReducedMotion==="function" && lyReducedMotion()) ? Math.sin(Math.PI*age/.64) : 0;
+  if(!art.flare && pulse>.005) {
+    art.flare=[0,1].map(i=>{
+      const m=new THREE.Mesh(new THREE.TorusGeometry(i?.305:.31,.013,6,38,Math.PI*1.86),
+        new THREE.MeshBasicMaterial({color:i?0xff5338:0xffa255,transparent:true,opacity:0,
+          blending:THREE.AdditiveBlending,depthWrite:false}));
+      m.name="Scyphozoa capture flare";
+      art.root.add(m);
+      return m;
+    });
+  }
+  art.flare?.forEach((r,i)=>{
+    r.visible=pulse>.005;
+    if(!r.visible) return;
+    r.position.copy(art.root.worldToLocal(anchors.hips.clone().lerp(anchors.chest,i?.90:.27)));
+    r.rotation.set(Math.PI*.46, i?.32:-.28, i?1.2:.35);
+    r.scale.setScalar(1+age*.42);
+    r.material.opacity=pulse*(i?.47:.66)*art.fade;
+  });
+}
+
+// Pale gold-to-magenta energy traces travel toward the head contacts during the hold.
+function updateTransferPulses(st, art, dt, age, progress=0) {
   const T = THREE;
   const heads = art.tentacles.filter(c => c.role === "head" && c.weight > .5);
   if (age >= 0 && heads.length) {
-    art.pulseT -= dt * (age > LY_GRAB_TIME - .3 ? 1.9 : 1);
+    art.pulseT -= dt * (progress>.90 ? 1.65 : 1);
     if (art.pulseT <= 0) {
       art.pulseT = SCY.pulseEvery;
       for (const chain of heads) {
@@ -587,47 +618,62 @@ function updateTransferPulses(st, art, dt, age) {
 // ------------------------------------------------------------------ the captive's restrained pose
 // Absolute limb rotations follow the conventions of riderClip() in lyoko-world.js.
 const LY_CAPTURE_POSE = {
-  chest: [-.16, 0, 0], head: [.1, 0, 0],
-  thighL: [-.16, 0, .05], thighR: [-.16, 0, -.05], shinL: [.5, 0, 0], shinR: [.42, 0, 0],
-  footL: [.32, 0, 0], footR: [.3, 0, 0],
-  upperArmL: [.05, 0, -.12], upperArmR: [.05, 0, .12], forearmL: [-.62, 0, 0], forearmR: [-.62, 0, 0],
+  chest: [-.12, 0, 0], head: [.20, 0, 0],
+  thighL: [-.13, 0, .06], thighR: [-.18, 0, -.06], shinL: [.42, 0, 0], shinR: [.34, 0, 0],
+  footL: [.27, 0, 0], footR: [.26, 0, 0],
+  upperArmL: [.14, 0, -.16], upperArmR: [.12, 0, .17], forearmL: [-.40, 0, 0], forearmR: [-.37, 0, 0],
+};
+const LY_CAPTURE_BRACE = {
+  chest: [-.23,0,0],head:[-.12,0,0],
+  thighL:[-.25,0,.14],thighR:[-.14,0,-.12],shinL:[.48,0,0],shinR:[.29,0,0],
+  upperArmL:[-.31,0,-.57],upperArmR:[-.22,0,.49],forearmL:[-.96,0,0],forearmR:[-.81,0,0],
 };
 
 function captureWeight(st, w) {
   const m = st.mission;
   if (!m || w.charId !== m.target || !w.alive) return 0;
-  const age = missionAge(st);
-  if (m.phase === LY_PHASE.grabbing) return clamp(age / .45, 0, 1);
-  if (m.phase === LY_PHASE.returning && !w.corrupt) return 1 - clamp(age / LY_COOP.release, 0, 1);
-  if (m.phase === LY_PHASE.returning && w.corrupt) return 1 - clamp(age / LY_COOP.release, 0, 1);
-  if (m.phase === LY_PHASE.possessed && w.corrupt) return 1 - clamp(age / LY_COOP.release, 0, 1);
+  const age = missionAge(st), P=LY_PHASE;
+  // The reach is visual: the gameplay lift/lock begins only on grabbing.
+  if(m.phase===P.reaching) return .43*clamp((age/LY_COOP.reachTime-.36)/.64,0,1);
+  if(m.phase===P.grabbing) return lerp(.43,1,clamp(age/.29,0,1));
+  if(m.phase===P.returning || (m.phase===P.possessed && w.corrupt))
+    return 1-clamp(age/LY_COOP.release,0,1);
   return 0;
 }
 
 function applyCapturePose(st, w, dt) {
-  const weight = captureWeight(st, w), mod = w.model;
-  if (!mod || weight <= 0) return;
-  const age = missionAge(st);
-  // A short reflexive struggle, then a subdued hold.
-  const struggle = st.mission.phase === LY_PHASE.grabbing ? Math.max(0, 1 - age / .9) : 0;
-  const t = st.elapsed;
-  const q = new THREE.Quaternion(), e = new THREE.Euler();
-  if (mod.root?.getObjectByName) {
-    for (const [name, [x, y, z]] of Object.entries(LY_CAPTURE_POSE)) {
-      const bone = mod.root.getObjectByName(name);
-      if (!bone) continue;
-      const kick = name.startsWith("thigh") ? .32 * struggle * Math.sin(t * 11 + (name.endsWith("L") ? 0 : 2)) :
-        name.startsWith("upperArm") ? .18 * struggle * Math.sin(t * 9 + (name.endsWith("L") ? 1 : 3)) :
-        name === "head" ? .06 * Math.sin(t * 1.6) : 0;
-      e.set(x + kick, y, z);
-      q.setFromEuler(e);
-      bone.quaternion.slerp(q, weight);
+  const weight=captureWeight(st,w),mod=w.model;
+  if(!mod || weight<=0) return;
+  const age=missionAge(st),phase=st.mission.phase,P=LY_PHASE;
+  const bracing=phase===P.reaching?1:phase===P.grabbing?1-clamp(age/.65,0,1):0;
+  const falling=(phase===P.returning || phase===P.possessed) ?
+    Math.sin(Math.PI*clamp(age/LY_COOP.release,0,1)) : 0;
+  const reduced=typeof lyReducedMotion==="function" && lyReducedMotion();
+  const reflex=reduced?0:bracing*.18;
+  const q=new THREE.Quaternion(),e=new THREE.Euler();
+  if(mod.root?.getObjectByName) {
+    for(const [name,settled] of Object.entries(LY_CAPTURE_POSE)) {
+      const bone=mod.root.getObjectByName(name);
+      if(!bone?.isBone) continue;
+      const open=LY_CAPTURE_BRACE[name]||settled;
+      const [x,y,z]=settled.map((v,i)=>lerp(v,open[i],bracing));
+      const side=name.endsWith("R")?1:-1;
+      const pulse=name.startsWith("thigh") || name.startsWith("upperArm") ?
+        reflex*Math.sin(age*15+side*1.3) : 0;
+      // On release, shoulders/chin drop and knees yield; the gameplay foot
+      // altitude remains entirely owned by lowerCaptive / landT.
+      const slump=name==="chest"?.33*falling:name==="head"?.27*falling:
+        name.startsWith("shin")?.20*falling:0;
+      if(typeof savePoseBone==="function") savePoseBone(mod,bone);
+      q.setFromEuler(e.set(x+pulse+slump,y,z));
+      bone.quaternion.slerp(q,weight);
     }
-  } else if (mod.rig) {
-    const r = mod.rig, swing = .3 * struggle * Math.sin(t * 11);
-    r.legL.rotation.x = lerp(r.legL.rotation.x, -.15 + swing, weight);
-    r.legR.rotation.x = lerp(r.legR.rotation.x, -.15 - swing, weight);
-    r.armL.rotation.x = lerp(r.armL.rotation.x, .05, weight);
-    r.armR.rotation.x = lerp(r.armR.rotation.x, .05, weight);
+  }
+  if(mod.rig) {
+    const r=mod.rig, swing=reflex*Math.sin(age*15);
+    r.legL.rotation.x=lerp(r.legL.rotation.x,-.15+swing,weight);
+    r.legR.rotation.x=lerp(r.legR.rotation.x,-.15-swing,weight);
+    r.armL.rotation.x=lerp(r.armL.rotation.x,-bracing*.31,weight);
+    r.armR.rotation.x=lerp(r.armR.rotation.x,-bracing*.22,weight);
   }
 }

@@ -73,3 +73,6 @@ Related handoffs: `LYOKO_CARTHAGE_ENEMY_HANDOFF.md`, `LYOKO_PARKED_VEHICLES_HAND
 
 ### Key Run correction, later Dec 15
 The earlier one-at-a-time Key Run reinforcements and immediate terrace Scyphozoa trigger are superseded by full-wave combat and a seeded, download-gated 70% encounter. See `LYOKO_KEY_RUN_HANDOFF.md` for phase rules and exact verification.
+
+### Follow-up: show-reference animation pass (Dec 15)
+See `LYOKO_SHOW_ANIMATION_HANDOFF.md` for episode frames, visual changes, and verification. This pass did not change mission or travel rules.

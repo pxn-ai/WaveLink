@@ -46,6 +46,23 @@ function wtResolveSector(input) {
   return -1;
 }
 
+// The broadcast uses layered cobalt data squares, not neon-green binary rain.
+const WT_FRAME_PATTERN = `
+  float wtHash(vec2 p) {
+    return fract(sin(dot(p, vec2(127.1,311.7))) * 43758.5453);
+  }
+  float wtPane(vec2 uv, float threshold) {
+    vec2 id = floor(uv);
+    vec2 f = abs(fract(uv) - .5);
+    float seed = wtHash(id);
+    float size = .23 + .18 * wtHash(id + .57);
+    float edge = max(f.x, f.y);
+    float pane = (1. - smoothstep(size, size+.032, edge));
+    float frame = smoothstep(size-.08, size-.038, edge) * pane;
+    return (frame + pane*.16) * smoothstep(threshold, threshold+.14, seed);
+  }
+`;
+
 class WayTowerTravelFX {
   constructor(seq) {
     this.seq = seq;
@@ -80,36 +97,13 @@ class WayTowerTravelFX {
         uniform float uSpeed;
         uniform float uIntensity;
         varying vec2 vUv;
-        float hash21(vec2 p) {
-          p = fract(p * vec2(127.1, 311.7));
-          p += dot(p, p + 34.23);
-          return fract(p.x * p.y);
-        }
-        float digitMask(vec2 gv, float isOne) {
-          vec2 c = gv - 0.5;
-          float bar = step(abs(c.x), 0.10) * step(abs(c.y), 0.34);
-          float serif = step(abs(c.x + 0.08), 0.12) * step(abs(c.y - 0.27), 0.06);
-          float boxO = max(abs(c.x) / 0.24, abs(c.y) / 0.34);
-          float ring = step(0.54, boxO) * step(boxO, 1.0);
-          return mix(ring, max(bar, serif), isOne);
-        }
+        ${WT_FRAME_PATTERN}
         void main() {
-          float col = vUv.x * 36.0;
-          float row = vUv.y * 28.0 - uTime * uSpeed;
-          vec2 cid = vec2(floor(col), floor(row));
-          vec2 gv = fract(vec2(col, row));
-          float bit = step(0.5, hash21(cid + floor(uTime * 3.0) * 0.17));
-          float keep = step(0.32, hash21(vec2(cid.x, floor(cid.y * 0.33))));
-          float glyph = digitMask(gv, bit) * keep;
-          float colBeam = 0.45 + 0.55 * cos(col * 6.28318);
-          float pulse = pow(0.5 + 0.5 * sin(vUv.y * 24.0 - uTime * 9.0 + cid.x), 4.0);
-          float ringBand = 1.0 - smoothstep(0.02, 0.09, abs(fract(vUv.y * 12.0 - uTime * 1.4) - 0.5));
-          float fade = smoothstep(0.0, 0.14, vUv.y) * (1.0 - smoothstep(0.88, 1.0, vUv.y));
-          vec3 teal = vec3(0.0, 0.831, 0.706);
-          vec3 cyan = vec3(0.45, 0.99, 1.0);
-          vec3 rgb = mix(teal, cyan, clamp(pulse * 0.6 + ringBand * 0.7, 0.0, 1.0));
-          float alpha = clamp((glyph * (0.55 + 0.45 * colBeam) * (0.65 + 0.5 * pulse) + ringBand * 0.45) * fade * uIntensity, 0.0, 0.95);
-          gl_FragColor = vec4(rgb, alpha);
+          vec2 cell=vec2(vUv.x*42.,vUv.y*24.-uTime*uSpeed);
+          float panes=wtPane(cell,.42)+.28*wtPane(cell*1.72+vec2(.3,uTime*.77),.62);
+          float fade=smoothstep(0.,.16,vUv.y)*(1.-smoothstep(.85,1.,vUv.y));
+          vec3 color=mix(vec3(.035,.19,.8),vec3(.24,.74,1.),clamp(panes,.0,1.));
+          gl_FragColor=vec4(color, clamp(panes*.66*fade*uIntensity,0.,.84));
           #include <colorspace_fragment>
         }
       `,
@@ -119,7 +113,7 @@ class WayTowerTravelFX {
     this.shaftRoot.add(shaftWall);
 
     this.coreMat = new T.MeshBasicMaterial({
-      color: 0x62faff,
+      color: 0xa2d6ff,
       transparent: true,
       opacity: 0.24,
       blending: T.AdditiveBlending,
@@ -130,7 +124,7 @@ class WayTowerTravelFX {
     this.shaftRoot.add(core);
 
     this.ringMat = new T.MeshBasicMaterial({
-      color: 0x00d4b4,
+      color: 0x508bfa,
       transparent: true,
       opacity: 0.72,
       blending: T.AdditiveBlending,
@@ -182,50 +176,17 @@ class WayTowerTravelFX {
         uniform float uSpeed;
         uniform float uBoost;
         varying vec2 vUv;
-        float hash21(vec2 p) {
-          p = fract(p * vec2(123.34, 456.21));
-          p += dot(p, p + 45.32);
-          return fract(p.x * p.y);
-        }
-        float digitMask(vec2 gv, float isOne) {
-          vec2 c = gv - 0.5;
-          float bar = step(abs(c.x), 0.09) * step(abs(c.y), 0.34);
-          float serif = step(abs(c.x + 0.08), 0.12) * step(abs(c.y - 0.27), 0.06);
-          float boxO = max(abs(c.x) / 0.24, abs(c.y) / 0.34);
-          float ring = step(0.55, boxO) * step(boxO, 1.0);
-          return mix(ring, max(bar, serif), isOne);
-        }
+        ${WT_FRAME_PATTERN}
         void main() {
-          float along = vUv.x * 46.0 - uTime * uSpeed;
-          float around = vUv.y * 28.0;
-          float laneWave = sin(vUv.y * 62.8318 + vUv.x * 18.0 - uTime * 3.2);
-          float colMask = smoothstep(0.15, 0.85, 0.5 + 0.5 * cos(around * 6.28318));
-          vec2 cellId = vec2(floor(along), floor(around));
-          vec2 gv = fract(vec2(along, around));
-          float bit = step(0.5, hash21(cellId + floor(uTime * 3.0) * 0.13));
-          float keep = step(0.28, hash21(vec2(cellId.y, floor(cellId.x * 0.25))));
-          float glyph = digitMask(gv, bit) * keep;
-          float pulse = pow(0.5 + 0.5 * sin(vUv.x * 38.0 - uTime * (uSpeed * 1.45) + cellId.y * 1.7), 6.0);
-          float v1 = abs(fract(vUv.y * 6.0 + 0.25 * sin(vUv.x * 24.0 - uTime * 2.4)) - 0.5);
-          float vein1 = 1.0 - smoothstep(0.012, 0.058, v1);
-          float v2 = abs(fract(vUv.y * 12.0 - 0.18 * cos(vUv.x * 36.0 + uTime * 1.9)) - 0.5);
-          float vein2 = 1.0 - smoothstep(0.008, 0.036, v2);
-          float veinPulse = pow(0.5 + 0.5 * sin(vUv.x * 52.0 - uTime * 16.0 + vUv.y * 12.566), 10.0);
-          float grid = (1.0 - smoothstep(0.02, 0.08, abs(fract(vUv.x * 32.0 - uTime * 1.5) - 0.5))) * 0.28;
-
-          vec3 baseCol = vec3(0.008, 0.055, 0.082);
-          vec3 teal = vec3(0.0, 0.831, 0.706);
-          vec3 cyan = vec3(0.384, 0.980, 1.0);
-          vec3 whiteCyan = vec3(0.86, 1.0, 1.0);
-
-          float depthFade = smoothstep(0.0, 0.06, vUv.x) * (1.0 - smoothstep(0.88, 1.0, vUv.x));
-          vec3 col = baseCol;
-          col += teal * glyph * colMask * (0.65 + 0.95 * pulse) * (1.0 + 0.45 * uBoost);
-          col += cyan * (vein1 * (0.95 + 0.95 * veinPulse) + vein2 * 0.48 + grid);
-          col += whiteCyan * (vein1 * veinPulse * 0.65 + pow(glyph * pulse, 2.0) * 0.4);
-          col *= (0.45 + 0.55 * depthFade);
-          col += teal * 0.06 * (0.5 + 0.5 * laneWave);
-          gl_FragColor = vec4(col, 1.0);
+          float speed=uTime*uSpeed*.72;
+          vec2 cell=vec2(vUv.x*76.-speed,vUv.y*28.);
+          float pane=wtPane(cell,.29);
+          float far=wtPane(cell*1.83+vec2(speed*.66,.31),.46);
+          float pulse=.68+.32*cos(vUv.x*26.-uTime*4.+vUv.y*12.566);
+          vec3 col=vec3(.013,.022,.115)
+             +vec3(.031,.10,.41)*far
+             +vec3(.061,.24,.76)*pane*pulse*(.86+.26*uBoost);
+          gl_FragColor=vec4(col,1.);
           #include <colorspace_fragment>
         }
       `,
@@ -237,9 +198,9 @@ class WayTowerTravelFX {
     // High-speed cyan/white energy streaks rushing along curve tangents
     const streakGeo = new T.BoxGeometry(0.045, 0.045, 2.6);
     this.streakMat = new T.MeshBasicMaterial({
-      color: 0x9ffff8,
+      color: 0x88aafd,
       transparent: true,
-      opacity: 0.92,
+      opacity: 0.54,
       blending: T.AdditiveBlending,
       depthWrite: false,
     });
@@ -247,11 +208,24 @@ class WayTowerTravelFX {
     this.streaks.frustumCulled = false;
     this.streamRoot.add(this.streaks);
 
-    this.streamLight = new T.PointLight(0x52fff1, 2.6, 28, 1.4);
+    const lightMat=new T.ShaderMaterial({
+      transparent:true,depthWrite:false,blending:T.AdditiveBlending,
+      uniforms:{uGlow:{value:0}},
+      vertexShader:`varying vec2 vUv;void main(){vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
+      fragmentShader:`uniform float uGlow;varying vec2 vUv;void main(){
+        float r=length(vUv-.5)*2.;
+        float glow=exp(-r*r*11.)*(1.-smoothstep(.5,1.,r));
+        gl_FragColor=vec4(mix(vec3(.44,.54,1.),vec3(.98,.94,1.),glow),glow*uGlow);
+      }`
+    });
+    this.streamExit=new T.Mesh(new T.PlaneGeometry(9.2,9.2),lightMat);
+    this.streamExit.renderOrder=4;
+    this.streamRoot.add(this.streamExit);
+    this.streamLight = new T.PointLight(0x80b3ff, 2.6, 28, 1.4);
     this.streamRoot.add(this.streamLight);
 
-    this._geos = [shaftWall.geometry, core.geometry, ringGeo, tubeGeo, streakGeo];
-    this._mats = [this.shaftMat, this.coreMat, this.ringMat, this.tunnelMat, this.streakMat];
+    this._geos = [shaftWall.geometry, core.geometry, ringGeo, tubeGeo, streakGeo,this.streamExit.geometry];
+    this._mats = [this.shaftMat, this.coreMat, this.ringMat, this.tunnelMat, this.streakMat,lightMat];
     this._dummy = new T.Object3D();
     this._p = new T.Vector3();
     this._t = new T.Vector3();
@@ -285,7 +259,7 @@ class WayTowerTravelFX {
       this.shaftMat.uniforms.uSpeed.value = drop ? 4.4 : -3.8;
       this.shaftMat.uniforms.uIntensity.value = drop ? 0.45 + 0.55 * wtEase(t / 0.55) : 1.0 - wtEase((t - 1.1) / 0.7);
       this.coreMat.opacity = drop ? 0.16 + 0.24 * wtEase(t / 1.0) : 0.34 * (1 - wtEase(t / 1.4));
-      this.ringMat.opacity = drop ? 0.8 : 0.75 * (1 - wtEase(t / 1.5));
+      this.ringMat.opacity = drop ? 0.32 : 0.29 * (1 - wtEase(t / 1.5));
       for (let i = 0; i < this.shaftRings.length; i++) {
         const speed = drop ? 16 : -14;
         const yOff = (((i * 4.4 + this.st.elapsed * speed) % 44) + 44) % 44;
@@ -319,6 +293,10 @@ class WayTowerTravelFX {
       const uLead = 0.22 + 0.46 * wtEase(t / WT_STREAM_SEC);
       const { pos } = this.sampleCurve(uLead);
       this.streamLight.position.copy(pos).add(new THREE.Vector3(0, 1.8, 0));
+      const dest=this.sampleCurve(Math.min(.92,uLead+.20));
+      this.streamExit.position.copy(dest.pos);
+      this.streamExit.quaternion.copy(this.st.cam.quaternion);
+      this.streamExit.material.uniforms.uGlow.value=.23+.69*wtEase((t/WT_STREAM_SEC-.54)/.46);
     }
   }
 
@@ -370,14 +348,14 @@ class WayTowerTravelFX {
       const tanNow = camTan.clone();
       const tanAhead = this.curve.getTangentAt(Math.min(0.98, uCam + 0.08)).normalize();
       const turnX = tanAhead.x - tanNow.x;
-      const bankAngle = clamp(-turnX * 1.45 + 0.09 * Math.sin(t * 2.2), -0.26, 0.26);
+      const bankAngle = clamp(-turnX * .72, -.14, .14);
       this._up.set(0, 1, 0).applyAxisAngle(tanNow, bankAngle).normalize();
       this.seq.lastBankUp = this._up.clone();
 
       cam.up.copy(this._up);
       cam.position.copy(camPos).add(new THREE.Vector3(0, 1.45, 0));
       cam.lookAt(lookPos);
-      cam.fov = lerp(60, 85, wtEase(clamp(t / (WT_STREAM_SEC * 0.85), 0, 1)));
+      cam.fov = lerp(59, 75, wtEase(clamp(t / (WT_STREAM_SEC * 0.85), 0, 1)));
       cam.updateProjectionMatrix();
       return true;
     }
@@ -1206,9 +1184,9 @@ class WayTowerTravelSequence {
 
     if (this.vignette) {
       let vig = 0;
-      if (this.state === "WAY_TOWER_DROP") vig = 0.25 + 0.65 * wtEase(t / WT_DROP_SEC);
-      else if (this.state === "WAY_TOWER_STREAM") vig = 0.72 + 0.2 * Math.sin(t * 9);
-      else if (this.state === "WAY_TOWER_ARRIVE") vig = 0.55 * (1 - wtEase(t / 0.85));
+      if (this.state === "WAY_TOWER_DROP") vig = 0.05 + 0.12 * wtEase(t / WT_DROP_SEC);
+      else if (this.state === "WAY_TOWER_STREAM") vig = 0.13;
+      else if (this.state === "WAY_TOWER_ARRIVE") vig = 0.13 * (1 - wtEase(t / 0.85));
       this.vignette.style.opacity = String(clamp(vig, 0, 1));
     }
 

@@ -74,7 +74,7 @@ def check(browser, urls, host, guest, rid):
     assert a.evaluate("""() => {
       const s=LYOKO.state,e=s.ending;
       return !s.towerArt[1].grp.visible && e.deleted(e.site.x,e.site.z) &&
-        !e.deleted(e.site.x+e.range,e.site.z);
+        !e.deleted(e.site.x+e.range,e.site.z) && e.fx.wave.material.uniforms.tint.value.getHex()===0xffdf87;
     }""")
     shot("sea", 7.35)
     a.evaluate("GC.now=clock")
@@ -89,6 +89,7 @@ def check(browser, urls, host, guest, rid):
     print("Sector deletion, fall and fresh terrain on both stations passed", flush=True)
     preview("CODE_LYOKO")
     shot("wave", 1.45)
+    assert a.evaluate("LYOKO.state.ending.fx.signalBands.some(b=>b.visible && b.material.opacity>0.1)")
     shot("wipe", 2.85)
     assert a.evaluate("LYOKO.state.monsters.length===LYOKO.state.ending.cast.length-1")
     a.evaluate("GC.now=clock")

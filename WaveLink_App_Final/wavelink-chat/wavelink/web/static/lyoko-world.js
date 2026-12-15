@@ -540,13 +540,17 @@ function drawXanaEyeEmblem(c, cx, cy, pulse = 1) {
 
 function drawTowerTerminalScreen(c, mode = "IDLE", chars = 99, cursorOn = false) {
   c.clearRect(0, 0, 512, 384);
-  const fade = c.createLinearGradient(0, 0, 0, 384);
+  // Both codes use the same violet glass. Only the XANA glyphs switch to vermilion.
   const isXana = mode === "CODE_XANA";
-  fade.addColorStop(0, isXana ? "rgba(180,48,68,.22)" : "rgba(140,198,255,.20)");
-  fade.addColorStop(.5, isXana ? "rgba(76,16,32,.72)" : "rgba(24,52,136,.68)");
-  fade.addColorStop(1, isXana ? "rgba(150,42,60,.16)" : "rgba(110,162,255,.16)");
+  const fade = c.createLinearGradient(0, 0, 512, 384);
+  fade.addColorStop(0, "rgba(158,178,255,.40)");
+  fade.addColorStop(.5, "rgba(104,111,249,.50)");
+  fade.addColorStop(1, "rgba(139,160,255,.33)");
   c.fillStyle = fade;
   c.fillRect(0, 0, 512, 384);
+  c.strokeStyle = "rgba(204,228,255,.52)";
+  c.lineWidth = 2;
+  c.strokeRect(2, 2, 508, 380);
 
   if (mode === "IDLE") {
     drawXanaEyeEmblem(c, 256, 192);
@@ -564,8 +568,8 @@ function drawTowerTerminalScreen(c, mode = "IDLE", chars = 99, cursorOn = false)
     c.fillText(shown, 256, 192);
     c.restore();
   } else if (mode === "CODE_LYOKO" || mode === "CODE_XANA") {
-    const topFull = "Code";
-    const botFull = mode === "CODE_XANA" ? "XANA" : "Lyoko";
+    const topFull = "CODE";
+    const botFull = mode === "CODE_XANA" ? "XANA" : "LYOKO";
     const total = topFull.length + botFull.length;
     const clamped = Math.max(0, Math.min(total, chars));
     const topShown = topFull.slice(0, clamped) + (clamped <= topFull.length && clamped < total && cursorOn ? "_" : "");
@@ -574,19 +578,21 @@ function drawTowerTerminalScreen(c, mode = "IDLE", chars = 99, cursorOn = false)
     c.save();
     c.textAlign = "center";
     c.textBaseline = "middle";
-    c.font = "900 72px 'Orbitron', 'JetBrains Mono', sans-serif";
-    c.shadowColor = isXana ? "#ff2a3c" : "#62d8ff";
+    c.font = "900 80px 'Orbitron', 'JetBrains Mono', monospace";
+    c.letterSpacing="6px";
+    c.shadowColor = "#62d8ff";
     c.shadowBlur = 18;
-    c.fillStyle = isXana ? "#fff0f2" : "#e9fbff";
+    c.fillStyle = "#d6fbff";
     c.fillText(topShown, 256, 148);
     if (botShown) {
-      c.fillStyle = isXana ? "#ff2a3c" : "#8bf2ff";
+      c.fillStyle = isXana ? "#ff5534" : "#c9fbff";
+      if (isXana) c.shadowColor = "#ff6141";
       c.fillText(botShown, 256, 236);
     }
     c.restore();
   }
 
-  c.fillStyle = isXana ? "rgba(255,140,156,.18)" : "rgba(197,222,255,.20)";
+  c.fillStyle = "rgba(205,222,255,.15)";
   for (let y = 0; y < 384; y += 6) c.fillRect(0, y, 512, 2);
 }
 
@@ -594,22 +600,24 @@ function buildLyokoTowerInterior(st, walls) {
   const T=THREE,room=new T.Group();
   room.name="Tower interior";
   room.position.y=LY_INTERIOR_Y;
-  const time={value:0};
+  const time={value:0}, energy={value:0}, release={value:0};
   // One atlas for all the data windows. Keep the GLB's curved panel rows,
   // but vary which rows light up and move their bits behind fixed borders.
   const bits=towerTexture(256,256,c=>{
     const rng=mulberry32(508);
-    c.font="bold 16px monospace";
-    for(let y=0;y<16;y++) for(let x=0;x<24;x++){
-      if (y>=7 && y<=10 && x<18) continue;
+    c.font="bold 13px monospace";
+    c.fillStyle="#a5eeff";
+    for (const y of [28,87,93,157,163,223]) c.fillRect(12,y,232,2);
+    for(let y=0;y<17;y++) for(let x=0;x<23;x++){
+      if ((y>=7 && y<=10 && x<18) || (y===3 && x>14)) continue;
       c.fillStyle=rng()>.4?"#c7f4ff":"#639ccc";
-      c.fillText(rng()>.5?"0":"1",9+x*10,14+y*16);
+      c.fillText(rng()>.5?"0":"1",12+x*10,14+y*14);
     }
   });
   bits.wrapT=T.RepeatWrapping;
   st.disposables.push(bits);
   const windows=new T.ShaderMaterial({
-    uniforms:{clock:time,bits:{value:bits}},side:T.DoubleSide,transparent:true,depthWrite:false,
+    uniforms:{clock:time,bits:{value:bits},energy,release},side:T.DoubleSide,transparent:true,depthWrite:false,
     vertexShader:`
       varying vec2 vUvPanel;
       varying vec3 vPos;
@@ -621,6 +629,8 @@ function buildLyokoTowerInterior(st, walls) {
     fragmentShader:`
       uniform sampler2D bits;
       uniform float clock;
+      uniform float energy;
+      uniform float release;
       varying vec2 vUvPanel;
       varying vec3 vPos;
       void main(){
@@ -628,9 +638,13 @@ function buildLyokoTowerInterior(st, walls) {
         float light=.5+.5*sin(vPos.x*.78+vPos.y*.43+vPos.z*.83+clock*.82);
         float edge=max(abs(p.x-.5),abs(p.y-.5));
         float frame=smoothstep(.478,.497,edge);
-        float digit=texture2D(bits,vec2(p.x,p.y+.04*clock)).a;
-        vec3 col=mix(vec3(.018,.052,.24),vec3(.22,.72,1.),p.y*p.y*.54+digit*.56+frame*.97);
-        gl_FragColor=vec4(col,.32+light*.58);
+        float header=(1.-smoothstep(.016,.026,abs(p.y-.91)))*step(.06,p.x)*step(p.x,.93);
+        float digit=texture2D(bits,vec2(p.x,p.y+.018*clock)).a;
+        float scanner=pow(max(0.,cos(vPos.y*.48+clock*2.5)),12.)*energy;
+        vec3 col=mix(vec3(.006,.024,.105),vec3(.06,.57,.96),
+          clamp(digit*.70+frame*.73+header*.52+scanner*.62,0.,1.));
+        col=mix(col,vec3(.86,.95,1.),release*.78);
+        gl_FragColor=vec4(col,.40+light*.47);
         #include <colorspace_fragment>
       }`
   });
@@ -666,7 +680,9 @@ function buildLyokoTowerInterior(st, walls) {
   // Close the open ends of the imported wall with a receding shaft.
   const shaft=new T.Mesh(new T.CylinderGeometry(12,12,156,64),midnight);
   shaft.position.y=12;room.add(shaft);
-  const surface=new T.MeshBasicMaterial({map:towerTexture(1024,1024,drawTowerLift),side:T.DoubleSide,toneMapped:false});
+  const platformTex=towerTexture(1024,1024,drawTowerLift);
+  st.disposables.push(platformTex);
+  const surface=new T.MeshBasicMaterial({map:platformTex,color:0x8492c0,side:T.DoubleSide,toneMapped:false});
   const rim=new T.MeshBasicMaterial({color:0x354076,side:T.DoubleSide});
   const platform=new T.CircleGeometry(6.6,112);
   for (const y of [0,LY_LIFT_HEIGHT]) {
@@ -687,19 +703,22 @@ function buildLyokoTowerInterior(st, walls) {
       room.add(st.lowerTravelDisk);
     }
   }
-  const rays=new T.Mesh(new T.CylinderGeometry(1.6,1.6,LY_LIFT_HEIGHT,48,1,true),
+  const rays=new T.Mesh(new T.CylinderGeometry(1.25,1.25,LY_LIFT_HEIGHT,48,1,true),
     new T.ShaderMaterial({
-      uniforms:{clock:time},side:T.DoubleSide,transparent:true,depthWrite:false,blending:T.AdditiveBlending,
+      uniforms:{clock:time,energy},side:T.DoubleSide,transparent:true,depthWrite:false,blending:T.AdditiveBlending,
       vertexShader:`
         varying vec2 coord;
         void main(){coord=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
       fragmentShader:`
         varying vec2 coord;
         uniform float clock;
+        uniform float energy;
         void main(){
           float line=sin(coord.x*314.159+clock)*.5+.5;
-          float wave=sin(coord.y*8.-clock*2.)*.5+.5;
-          gl_FragColor=vec4(.36,.58,1.,.026+.058*pow(line,8.)+.04*wave);
+          float wave=sin(coord.y*18.-clock*5.)*.5+.5;
+          float ends=smoothstep(0.,.08,coord.y)*smoothstep(0.,.08,1.-coord.y);
+          gl_FragColor=vec4(.20,.62,1.,energy*ends*(.035+.20*pow(line,9.)+.10*wave));
+          #include <colorspace_fragment>
         }`
     }));
   rays.position.y=LY_LIFT_HEIGHT/2; room.add(rays);
@@ -710,26 +729,52 @@ function buildLyokoTowerInterior(st, walls) {
   const screenTex=new T.CanvasTexture(canvas);
   screenTex.colorSpace=T.SRGBColorSpace;
   st.disposables.push(screenTex);
-  const terminal=new T.Mesh(new T.PlaneGeometry(1.23,.92),new T.MeshBasicMaterial({
-    map:screenTex,side:T.DoubleSide,transparent:true,depthWrite:false
+  const terminal=new T.Mesh(new T.PlaneGeometry(1.65,1.24),new T.MeshBasicMaterial({
+    map:screenTex,side:T.DoubleSide,transparent:true,depthWrite:false,toneMapped:false
   }));
   terminal.position.set(.72,LY_LIFT_HEIGHT+1.51,-4.85);
   terminal.renderOrder=3;
-  terminal.rotation.x=-.11;
+  terminal.rotation.x=-.19;
+  terminal.material.opacity=.86;
   // Keep a detached progress node for test compatibility while leaving the screen clean.
   const progress=new T.Object3D();
   progress.visible=false;
   room.add(terminal);
-  st.terminalDisplay={terminal,canvas,ctx,screenTex,progress,time,state:"IDLE",greetAt:0,codeAt:0,lastKey:""};
+  st.terminalDisplay={terminal,canvas,ctx,screenTex,progress,time,energy,release,state:"IDLE",greetAt:0,codeAt:0,lastKey:""};
   const light=new T.PointLight(0x94e5ff,32,45,1);
   light.position.y=16;room.add(light);
   room.visible=false;st.scene.add(room);st.interior=room;
 }
 
 const LY_TERMINAL_POSE={
-  chest:[.06,-.09,0],head:[-.08,-.19,0],upperArmR:[-1.19,0,-.22],
-  forearmR:[-.81,0,0],handR:[-.96,0,0]
+  chest:[.05,-.08,0], head:[-.08,-.12,0],
+  upperArmR:[-1.05,0,-.22], forearmR:[-.88,0,0], handR:[-.55,0,0],
+  upperArmL:[-.61,0,.23], forearmL:[-1.02,0,0], handL:[-.31,0,0]
 };
+const LY_TOWER_ASCENT_POSE={
+  chest:[-.08,0,0], head:[-.15,0,0],
+  upperArmL:[-.16,0,.22], upperArmR:[-.16,0,-.22],
+  forearmL:[-.17,0,0], forearmR:[-.17,0,0]
+};
+
+function towerAnimationFrame(elapsed, near, lifting, held, endingT) {
+  const ease=t=>{ t=clamp(t,0,1);return t*t*(3-2*t); };
+  const phase=(Math.max(0,held-.17)*5)%1;
+  const tap=held>.17 ? ease(1-Math.abs(phase-.22)/.22) : 0;
+  const contact=ease(held/.28);
+  const appear=near==null ? 0 : ease((elapsed-near)/.32);
+  const pulse=endingT==null ? 0 : ease(endingT/.12)*(1-ease((endingT-.12)/.58));
+  return {tap,contact,appear,pulse,energy: lifting ? 1 : 0};
+}
+
+function applyTowerVisualPose(model,pose,weight) {
+  if (!weight || !model?.root?.getObjectByName) return;
+  for(const name of Object.keys(pose)) {
+    const bone=model.root.getObjectByName(name);
+    if(bone) savePoseBone(model,bone);
+  }
+  applyPoseLayer(model,pose,weight);
+}
 
 function resolveTerminalSequence(st, focus) {
   const disp = st.terminalDisplay;
@@ -744,7 +789,7 @@ function resolveTerminalSequence(st, focus) {
   // greeting or a partial code into another tower, role, or operator session.
   const index=focus?.towerIndex || 0;
   if(disp.operator!==coder || disp.tower!==index || disp.possessed!==!!coder?.corrupt) {
-    Object.assign(disp,{operator:coder,tower:index,possessed:!!coder?.corrupt,greetAt:null,codeAt:null});
+    Object.assign(disp,{operator:coder,tower:index,possessed:!!coder?.corrupt,greetAt:null,codeAt:null,appearedAt:null});
   }
 
   let mode = "IDLE", chars = 0;
@@ -775,8 +820,12 @@ function resolveTerminalSequence(st, focus) {
     disp.greetAt = null;
     disp.codeAt = null;
   }
+  if (nearConsole) disp.appearedAt ??= elapsed;
+  else disp.appearedAt = null;
+  if (endingCode) disp.finishedAt ??= elapsed;
+  else disp.finishedAt = null;
   disp.state = mode;
-  return { coder, here, held, mode, chars };
+  return { coder, here, held, mode, chars, nearConsole };
 }
 
 function updateTowerInterior(st,focus) {
@@ -800,19 +849,28 @@ function updateTowerInterior(st,focus) {
   } else if (maps && terminal.material) {
     terminal.material.map=maps[focus.towerIndex||0];
   }
-  // A floating interface comes to the operator's hand throughout the existing
-  // interaction radius. Keep this a visual action, with no input or position lock.
-  const reach=clamp(held/.24,0,1);
-  terminal.position.x=lerp(.72,here?coder.x+.56:.72,reach);
-  terminal.position.z=lerp(-4.85,here?coder.z-.56:-4.85,reach);
-  if(reach && coder?.model?.root?.getObjectByName) {
+  const lifting=focus.liftTo!=null && focus.liftTo>focus.y;
+  const frame=towerAnimationFrame(st.elapsed||0,disp.appearedAt,lifting,held,
+    disp.finishedAt==null?null:(st.elapsed||0)-disp.finishedAt);
+  if(disp.energy) disp.energy.value=frame.energy;
+  if(disp.release) disp.release.value=frame.pulse;
+  if(st.lowerDisk) {
+    const bright=lifting || Math.hypot(focus.x||0,focus.z||0)<2.5;
+    const charge=bright ? .83 : .36;
+    st.lowerDisk.material.color.setRGB(charge,charge,bright?1:.56);
+  }
+  const {contact,appear,tap,pulse}=frame;
+  // Present the floating pane in front of the operator; do not lock the camera or actor.
+  terminal.position.x=lerp(.72,here?coder.x+.17:.72,appear);
+  terminal.position.z=lerp(-4.85,here?coder.z-.73:-4.85,appear);
+  if(terminal.material) terminal.material.opacity=.49+.42*appear+.08*pulse;
+  if(terminal.scale) terminal.scale.set(1,.56+.44*appear,1);
+  if(lifting) applyTowerVisualPose(focus.model,LY_TOWER_ASCENT_POSE,.84);
+  if(contact && coder?.model?.root?.getObjectByName && !lifting) {
     const model=coder.model;
-    model.root.rotation.y=lerpAngle(model.root.rotation.y,Math.PI,reach);
-    for(const name of Object.keys(LY_TERMINAL_POSE)) {
-      const bone=model.root.getObjectByName(name);
-      if(bone) savePoseBone(model,bone);
-    }
-    applyPoseLayer(model,LY_TERMINAL_POSE,reach);
+    model.root.rotation.y=lerpAngle(model.root.rotation.y,Math.PI,contact);
+    const pose={...LY_TERMINAL_POSE,forearmR:[-.88+.30*tap,0,0],handR:[-.55-.28*tap,0,0]};
+    applyTowerVisualPose(model,pose,contact);
   }
   if (progress) {
     progress.visible=held>0;
