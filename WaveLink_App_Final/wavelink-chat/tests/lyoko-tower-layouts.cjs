@@ -22,6 +22,7 @@ async function main() {
   assert.equal(data.version,2);
   for(let sector=0;sector<4;sector++) {
     const cfg=data.config, record=data.sectors[sector], base=await open(sector,0);
+    assert.equal(record.worldScale,LY_SURFACE_SCALE);
     const noTowers={...base,towers:[],warriors:[],monsters:[],allyAelita:null,pickups:[]};
     const grid0=buildNavGrid(noTowers,{cell:record.cell,components:false});
     const ringCells=base.transfers.map(([x,y,z])=>{

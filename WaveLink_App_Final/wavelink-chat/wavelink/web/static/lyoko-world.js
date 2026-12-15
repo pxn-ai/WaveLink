@@ -1,5 +1,6 @@
 // Each surface coordinate uses the same transform as its source GLB.
 const LY_MAP_FILES = ["forest", "desert", "ice", "mountain"];
+const LY_SURFACE_SCALE = 1.25;
 const LY_INTERIOR_Y = 220;
 const LY_LIFT_HEIGHT = 23;
 const LY_ASSET_DIR = "/static/models/lyoko/";
@@ -74,10 +75,21 @@ function syncTowerSmokeColors(st) {
   }
 }
 
-function indexLyokoTerrain(buffer) {
+function indexLyokoTerrain(buffer, worldScale = 1) {
   const headerSize = new DataView(buffer).getUint32(0, true);
   const meta = JSON.parse(new TextDecoder().decode(new Uint8Array(buffer, 4, headerSize)));
-  const data = new Int16Array(buffer, 4 + headerSize);
+  const source = new Int16Array(buffer, 4 + headerSize);
+  // Collision, radar, and every authored map point share the render transform.
+  // Keep the original centimetre assets; expand without re-quantizing their triangles.
+  const data = worldScale === 1 ? source : Float32Array.from(source, v => v * worldScale);
+  if (worldScale !== 1) {
+    for (const key of ["scale", "radius", "kill", "seaY"]) {
+      if (Number.isFinite(meta[key])) meta[key] *= worldScale;
+    }
+    for (const key of ["pads", "monsters", "pickups", "transfers"]) {
+      meta[key] = meta[key].map(point => point.map(v => v * worldScale));
+    }
+  }
   const wallEnd=meta.wallCount==null ? data.length : (meta.floorCount+meta.wallCount)*9;
   const coords=data.subarray(0,meta.floorCount*9), walls=data.subarray(meta.floorCount*9,wallEnd);
   const hull=data.subarray(wallEnd);
@@ -182,7 +194,7 @@ async function openLyokoWorld(st, room, sector=st.sector) {
   if(LYOKO.state!==st) {if(carthage) releaseCarthageAssets(carthage);return;}
   const terrainPromise = slug ? fetch(LY_ASSET_DIR + slug + ".terrain").then(async r => {
     if (!r.ok) throw Error(slug + " terrain HTTP " + r.status);
-    return indexLyokoTerrain(await r.arrayBuffer());
+    return indexLyokoTerrain(await r.arrayBuffer(), LY_SURFACE_SCALE);
   }) : Promise.resolve(null);
   const loadSolid=name=>fetch(LY_ASSET_DIR+name+"-solid.collision").then(async response=>{
     if (!response.ok) throw Error(name+" collision HTTP "+response.status);
@@ -252,7 +264,8 @@ async function openLyokoWorld(st, room, sector=st.sector) {
       st.pickups=layout.items.map(([x,y,z],id)=>({x,y,z,kind:id,id,cd:0}));
     } else {
       // Legacy layout: the red tower at the sector origin, a surveyed site for the clean Way Tower.
-      const [x,z]=[[7,-65],[4,34],[-125,-23],[-59,-95],[-51,0]][st.sector];
+      const [x,z]=[[7,-65],[4,34],[-125,-23],[-59,-95],[-51,0]][st.sector]
+        .map(v=>terrain ? v * LY_SURFACE_SCALE : v);
       st.towers.push(makeTowerSite({x,y:groundHeightAt(st,x,Infinity,z,0),z},st.sector < 4 ? LY_TOWER_TYPES.WAY_TOWER : LY_TOWER_TYPES.TOWER,false));
     }
   }
@@ -341,6 +354,8 @@ async function openLyokoWorld(st, room, sector=st.sector) {
 function chooseTowerLayout(st, data) {
   const sector=data?.sectors?.[st.sector];
   if (!sector?.layouts?.length || st.legacyLayout) return null;
+  // Never place a tower using a survey authored for older surface coordinates.
+  if (LY_MAP_FILES[st.sector] && sector.worldScale !== LY_SURFACE_SCALE) return null;
   const index=Number.isInteger(st.layoutIndex) ? st.layoutIndex : Math.abs(st.seed|0);
   const layout=sector.layouts[index % sector.layouts.length];
   const site=([x,y,z],type=LY_TOWER_TYPES.TOWER,activated=false)=>makeTowerSite({x,y,z},type,activated);

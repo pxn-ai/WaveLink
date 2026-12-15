@@ -3,6 +3,7 @@
 // For each sector this builds the walkable grid used by gameplay (lyoko-nav.js),
 // validates tower sites against the supplied terrain and the tower's own root
 // collision, measures navigable separations and selects team arrival areas.
+// For a scale-only migration, set SURVEY_REBASE_FROM to a saved prior tower-sites.json.
 // Output: wavelink/web/static/models/lyoko/tower-sites.json (read by the game and the hub).
 const fs = require("node:fs"), path = require("node:path"), vm = require("node:vm");
 const root = path.resolve(__dirname, "../wavelink/web/static");
@@ -132,7 +133,7 @@ function arrivalLayout(st, grid, comp, anchor, avoid) {
   return {pads, items};
 }
 
-async function survey(sector) {
+async function survey(sector, previous) {
   const t0 = Date.now();
   const st = {sector, seed: 67, mode: 1, wave: 1, meSeat: 0, dom: {}, joy: {x: 0, y: 0}, touchBtns: {},
     warriors: [], monsters: [], projectiles: [], outEvents: [], elapsed: 0, legacyLayout: true};
@@ -167,6 +168,69 @@ async function survey(sector) {
   };
   const walkable = [];
   for (let k = 0; k < grid.comp.length; k++) if (grid.comp[k] === mainComp) walkable.push(k);
+  if (st.terrain && previous) {
+    // For a geometry-only resize retain site pairs and lobby layout indices. Repair
+    // deployment points only when the new walk grid or pickup reach requires it.
+    const ratio = LY_SURFACE_SCALE / (previous.worldScale ?? 1);
+    const transform = point => point.map(v => Math.round(v * ratio * 10000) / 10000);
+    const sites = previous.sites.map(transform);
+    const doorCell = (g,[x,y,z]) => nearestWalkable(g,x,z+8.4,g.cell*1.5,y);
+    let repaired=0;
+    const layouts = previous.layouts.map((layout, index) => {
+      const [red,clean] = layout.t.map(i=>sites[i]);
+      const towers = [red,clean].map(([x,y,z])=>({x,y,z}));
+      const g = {...grid, heights:grid.heights.slice(), edge:new Map(),links:new Map()};
+      st.towers=towers;
+      navBlockTowers(st,g,{components:false});
+      st.towers=[];
+      for (const [from, links] of grid.links) {
+        if (!Number.isFinite(g.heights[from]) || links.some(({to})=>!Number.isFinite(g.heights[to]))) {
+          throw Error(`Sector ${sector} layout ${index}: resized tower blocks a transfer`);
+        }
+        g.links.set(from,links);
+      }
+      for (const [x,y,z] of [red,clean]) {
+        const floor=groundHeightAt(st,x,y+.8,z+5.85,0,true);
+        if (floor==null || Math.abs(floor-y)>=1) throw Error(`Sector ${sector} layout ${index}: doorway left the floor`);
+      }
+      const a=doorCell(g,red), b=doorCell(g,clean);
+      const da=navDistances(st,g,a)[b], db=navDistances(st,g,b)[a];
+      if(!Number.isFinite(da)||!Number.isFinite(db)) throw Error(`Sector ${sector} layout ${index}: no two-way tower route`);
+      const reverse=backwards(g);
+      const toRed=navDistances(st,reverse,a),toClean=navDistances(st,reverse,b);
+      const pointKey=([x,y,z])=>nearestWalkable(g,x,z,g.cell,y);
+      const valid=arrival=>arrival && arrival.pads.every(point=>{
+        const [x,y,z]=point,k=pointKey(point);
+        return k>=0 && Math.abs(g.heights[k]-y)<1.65 && navStandClear(st,x,y,z,.55,1.9) &&
+          Math.hypot(x-red[0],z-red[2])>=CFG.minSpawnRed &&
+          Math.hypot(x-clean[0],z-clean[2])>=CFG.minSpawnClean &&
+          Number.isFinite(toRed[k]) && Number.isFinite(toClean[k]) &&
+          Math.min(toRed[k],toClean[k])>=CFG.minSpawnRoute-5 &&
+          arrival.items.every(([px,,pz])=>{
+            const d=Math.hypot(x-px,z-pz); return d>1.9 && d<15.5;
+          });
+      });
+      let arrival={pads:layout.pads.map(transform),items:layout.items.map(transform)};
+      if(!valid(arrival)) {
+        repaired++;
+        const [x,,z]=arrival.pads[0];
+        const anchors=walkable.filter(k=>Number.isFinite(toRed[k]) && Number.isFinite(toClean[k]))
+          .map(k=>navPoint(g,k)).sort((p,q)=>Math.hypot(p.x-x,p.z-z)-Math.hypot(q.x-x,q.z-z));
+        arrival=null;
+        for(const p of anchors.slice(0,100)) {
+          const next=arrivalLayout(st,g,-1,p,towers);
+          if(valid(next)){arrival=next;break;}
+        }
+        if(!arrival) throw Error(`Sector ${sector} layout ${index}: could not fit a reachable deployment near the old one`);
+      }
+      const pad=pointKey(arrival.pads[0]);
+      return {t:layout.t,sep:round(Math.min(da,db),1),spawn:round(toRed[pad],1),toClean:round(toClean[pad],1),
+        routeAB:round(da,1),routeBA:round(db,1),physicalSep:round(Math.hypot(red[0]-clean[0],red[2]-clean[2]),1),...arrival};
+    });
+    console.log(`${previous.name}: retained ${layouts.length} ordered tower pairs; adjusted ${repaired} deployment areas`);
+    return {...previous,worldScale:LY_SURFACE_SCALE,diameter:round(previous.diameter*ratio,1),sites,layouts};
+  }
+
   // Candidate pool on a stride, then validate.
   const stride = 1;
   const pool = [];
@@ -410,6 +474,7 @@ async function survey(sector) {
     `in ${((Date.now() - t0) / 1000).toFixed(1)} s`);
   return {
     name, diameter: round(diameter, 1), cell: grid.cell,
+    ...(st.terrain ? {worldScale: LY_SURFACE_SCALE} : {}),
     sites: sites.map(s => [round(s.x, 2), round(s.y, 3), round(s.z, 2)]),
     support: sites.map(s => round(s.support, 2)),
     layouts,
@@ -419,12 +484,14 @@ async function survey(sector) {
 async function main() {
   const file=path.join(assets,"tower-sites.json");
   const only = process.env.SURVEY_ONLY != null ? +process.env.SURVEY_ONLY : -1;
+  const before=process.env.SURVEY_REBASE_FROM && JSON.parse(fs.readFileSync(process.env.SURVEY_REBASE_FROM,"utf8"));
+  if(before && (before.version!==2 || before.sectors?.length!==5)) throw Error("Expected version-2 prior survey");
   const preserveCarthage=process.env.SURVEY_REBUILD_CARTHAGE!=="1";
   const existing=preserveCarthage && fs.existsSync(file)?JSON.parse(fs.readFileSync(file,"utf8")).sectors[4]:null;
   const sectors = [];
   for (let sector = 0; sector < 5; sector++) if (only < 0 || only === sector) {
     if(sector===4 && only<0 && existing) sectors.push(existing);
-    else sectors.push(await survey(sector));
+    else sectors.push(await survey(sector,before?.sectors[sector]));
   }
   if(only>=0 && process.env.SURVEY_WRITE!=="1") {console.log("SURVEY_ONLY: not writing");return;}
   const output={version:2,generator:"tools/build_lyoko_tower_sites.cjs",config:CFG,sectors};
