@@ -187,6 +187,10 @@ class Sector5TravelFX {
       ring.position.z=117+14*i;ring.rotation.z=i*2.4;
       this.checkpoints.push(ring);
     }
+    this.mouthSweep=this.mesh(this.tube,new T.CylinderGeometry(7.2,7.2,1.0,48,1,true),
+      new T.MeshBasicMaterial({color:0xa9f3ff,transparent:true,opacity:0,side:T.DoubleSide,
+        depthWrite:false,blending:T.AdditiveBlending}),0,0,112);
+    this.mouthSweep.rotation.x=Math.PI/2;
     this.tunnelStar=this.mesh(this.tube,new T.PlaneGeometry(14,14),
       new T.ShaderMaterial({
         transparent:true,side:T.DoubleSide,depthWrite:false,blending:T.AdditiveBlending,
@@ -282,6 +286,12 @@ class Sector5TravelFX {
     if(!this.tube.visible) return;
     this.tube.rotation.y=Math.atan2(dx,dz);
     const k=carthageEase((s.opening-.07)/.8);
+    const clearing=state==="TUNNEL_OPENING" && s5EscapeBeat(t)==="CLEAR";
+    this.mouthSweep.visible=clearing;
+    if(clearing) {
+      this.mouthSweep.position.z=111+13*k;
+      this.mouthSweep.material.opacity=.82*Math.sin(Math.PI*k);
+    }
     this.iris.rotation.z=k*.67;
     for(const blade of this.blades) {
       blade.position.x=8.4*k;blade.visible=k<1;
@@ -333,18 +343,37 @@ class Sector5TravelFX {
         enter=carthageEase(t/.55);exit=carthageEase((t-3.84)/.79);
         break;
       }
-      case "TUNNEL_OPENING":
+      case "TUNNEL_OPENING": {
+        const [x,z]=S5_TUNNELS[s.targetSector], beat=s5EscapeBeat(t);
+        if(beat==="BOARD") {
+          const k=carthageEase(t/S5_ESCAPE_BOARD);
+          p=v(8.0-3.2*k,85.65-.75*k,-59.4-2.6*k);
+          look=v(.2,83.12,-68.6);
+          fov=62;enter=carthageEase(t/.45);
+        } else if(beat==="CLEAR" || beat==="HOLD") {
+          const k=carthageEase((t-S5_ESCAPE_BOARD)/(S5_ESCAPE_DIVE-S5_ESCAPE_BOARD));
+          p=v(x*125.5-z*(18-4.2*k),7.1-3.1*k,z*125.5+x*(18-4.2*k));
+          look=v(x*111.55,0,z*111.55);fov=55;
+        } else {
+          const u=clamp((t-S5_ESCAPE_DIVE)/(S5_ESCAPE_OPEN-S5_ESCAPE_DIVE),0,1);
+          const e=s5EscapeDive(s.targetSector,t),r=s5EscapeDive(s.targetSector,t+.14);
+          const h=carthageEase(u/.79);
+          const side=lerp(5.6,2.3,h);
+          p=v(e.x-x*5*h-z*side, e.y+3.8+2.4*Math.sin(u*Math.PI),e.z-z*5*h+x*side);
+          look=v(lerp(e.x,r.x,.28),lerp(e.y,r.y,.28)+.70,lerp(e.z,r.z,.28));
+          fov=67+9*h;
+        }
+        break;
+      }
       case "TUNNEL_EXIT": {
-        const [x,z]=S5_TUNNELS[s.targetSector];
-        const flying=s.state==="TUNNEL_EXIT",u=flying?clamp(t/S5_FLIGHT,0,1):0;
-        const flight=s5EscapeFlight(!flying,t);
-        const profile=flying?0:1-carthageEase((t-.28)/1.35);
-        const side=2.6*profile+.36*Math.sin(u*Math.PI*2);
-        const behind=flight.distance-7.35+3.15*profile;
-        p=v(x*behind-z*side,flight.y+2.65+.72*profile,z*behind+x*side);
-        const aim=flight.distance+lerp(8.4,3.8,profile), aimY=flight.y+.2;
-        look=v(x*aim,aimY,z*aim);
-        fov=60+16*carthageEase(u*1.75)+5*profile;
+        const [x,z]=S5_TUNNELS[s.targetSector],u=clamp(t/S5_FLIGHT,0,1);
+        const flight=s5EscapeFlight(t);
+        const side=.36*Math.sin(u*Math.PI*2);
+        const behind=flight.distance-7.35;
+        p=v(x*behind-z*side,flight.y+2.65,z*behind+x*side);
+        const aim=flight.distance+8.4;
+        look=v(x*aim,flight.y+.2,z*aim);
+        fov=60+16*carthageEase(u*1.75);
         break;
       }
       case "SURFACE_ARRIVAL": {
@@ -353,7 +382,13 @@ class Sector5TravelFX {
         const back=7.5+7*wide,side=6.4*wide;
         p=v(a.x-Math.sin(h)*back+Math.cos(h)*side,a.y+3.9+3.8*wide,
             a.z-Math.cos(h)*back-Math.sin(h)*side);
-        look=v(a.x,a.y+.65-1.8*wide,a.z);fov=62+13*wide;
+        look=v(a.x,a.y+.65-1.8*wide,a.z);
+        // Start on the lip of the aperture, then tilt down to reveal the
+        // sector. Keep the portal and emerging riders together in frame.
+        const reveal=1-carthageEase((t-.16)/.49);
+        const pad=st.spawnPads[0]||a;
+        look.lerp(v(pad.x+Math.sin(h)*8,pad.y+23,pad.z+Math.cos(h)*8),.68*reveal);
+        fov=62+13*wide;
         exit=carthageEase((t-.82)/1.30);
         break;
       }

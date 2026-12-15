@@ -804,7 +804,24 @@ async function checkTravel() {
   assert.equal(peer.travel.state,"TUNNEL_OPENING");
   assert.equal(peer.travel.targetSector,2);
   assert(Math.abs(peer.travel.opening-tr.opening)<.0005,"progress matches to within one radio millisecond");
-  await advance(2.75);
+  assert.equal(s5EscapeBeat(tr.age),"BOARD");
+  assert.equal(tr.opening,0,"the current stays on before boarding completes");
+  await advance((S5_ESCAPE_BOARD+S5_ESCAPE_CLEAR)/2);
+  copy();
+  assert(tr.opening>0 && tr.opening<1,"flow clears after the vehicles are boarded");
+  assert(w.y>81 && w.abilityT>0,"Aelita deploys wings on the Terrace when she has no driver");
+  await advance((S5_ESCAPE_CLEAR+S5_ESCAPE_DIVE)/2);
+  copy();
+  assert.equal(tr.opening,1);
+  assert.equal(s5EscapeBeat(peer.travel.age),"HOLD");
+  assert(w.y>81 && w.abilityT>0,"crew holds still on the Terrace until the dive");
+  for(let route=0;route<4;route++) {
+    const [dx,dz]=S5_TUNNELS[route],atMouth=s5EscapeDive(route,S5_ESCAPE_OPEN);
+    assert(Math.hypot(atMouth.x-dx*111.8,atMouth.z-dz*111.8)<.001 && Math.abs(atMouth.y+1.1)<.001);
+    const mid=s5EscapeDive(route,(S5_ESCAPE_DIVE+S5_ESCAPE_OPEN)/2);
+    assert(Math.hypot(mid.x,mid.y,mid.z)>110,"dive arcs outside the Carthage hull");
+  }
+  await advance(S5_ESCAPE_OPEN+.75);
   copy();
   assert.equal(tr.state,"TUNNEL_EXIT");
   assert(guest.z< -110 && Math.abs(guest.z-w.z)<.01,"Blender +Y maps to Three -Z");
@@ -872,7 +889,7 @@ async function checkTravel() {
   interact(explore,explorer);
   assert(opened,"normal F opens the Free-Roam tunnel menu");
   travel.request(S5_TRIP.exit,2);
-  explore.elapsed=travel.start+2.1; await travel.tick();
+  explore.elapsed=travel.start+S5_ESCAPE_OPEN+.1; await travel.tick();
   explore.elapsed=travel.start+3.6; await travel.tick();
   assert.equal(explore.sector,2);
   assert(explore.freeRoam && explore.deactivated && !explore.sector5 && !explore.monsters.length);

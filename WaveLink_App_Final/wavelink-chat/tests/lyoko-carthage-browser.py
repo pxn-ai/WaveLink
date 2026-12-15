@@ -274,12 +274,33 @@ def check_travel(page, out):
     page.evaluate(await_terrace)
     page.screenshot(path=str(out / "Travel_Destinations.png"))
     page.click("[data-way='0']")
-    capture("Approach", .24)
-    early = page.evaluate("() => [trial.w.x,trial.w.y]")
-    capture("Iris", .92)
-    capture("Mouth", 1.93)
-    late = page.evaluate("() => [trial.w.x,trial.w.y]")
-    assert early[0]<107 and early[1]>.8 and late[0]>109 and late[1]<0, (early, late)
+    capture("01_Board", .72)
+    assert page.evaluate("""() => {
+      const {w,tr}=trial;
+      return !w.vehicleT && !!w.escapeMountOffset && w.model.hover.visible
+        && tr.opening===0 && w.y>81 && s5EscapeBeat(tr.age)==="BOARD";
+    }""")
+    capture("02_Mounted", 1.58)
+    assert page.evaluate("""() => {
+      const {s,w,tr}=trial, a=missionEntities(s).find(a=>a.charId===1);
+      return w.vehicleT && !w.escapeMountOffset && w.y>81 && tr.opening===0
+        && (!a || (a.escapePassenger?.driver===w && !a.abilityT && s.ride===null));
+    }""")
+    capture("03_Clear", 2.12)
+    assert page.evaluate("""() => {
+      const {w,tr}=trial;
+      return tr.opening>0 && tr.opening<1 && tr.art.mouthSweep.visible && w.y>81;
+    }""")
+    capture("04_Quiet", 2.80)
+    assert page.evaluate("""() => {
+      const {w,tr}=trial;
+      return tr.opening===1 && !tr.art.mouthSweep.visible && w.y>81 && s5EscapeBeat(tr.age)==="HOLD";
+    }""")
+    capture("05_Dive", 4.65)
+    assert page.evaluate("() => trial.w.x>70 && trial.w.y<80 && !trial.w.grounded")
+    capture("06_Mouth", 5.16)
+    assert page.evaluate("() => trial.w.x>109 && trial.w.y<7")
+    page.evaluate("() => trial.frame(S5_ESCAPE_OPEN+.01)")
     capture("Flight", 2.41)
     capture("Tunnel", 2.46)
     page.evaluate("""async () => {
@@ -335,7 +356,7 @@ def check_travel(page, out):
           if(index!==3) {
             if(!window.playSector5Stage('TUNNEL',index)) throw Error('Cannot open tunnel');
           }
-          await frame(2.01);await frame(3.4);
+          await frame(S5_ESCAPE_OPEN+.01);await frame(3.4);
           if(s.sector!==index || !s.terrain || s.carthage || tr.state!=='SURFACE_ARRIVAL') throw Error('Surface '+index);
         }""", target)
         capture(name, .95)

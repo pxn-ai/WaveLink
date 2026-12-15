@@ -15,3 +15,5 @@ Base: local `lyoko` at `f6427b7`, clean at the start of this pass. This is the o
 ## Proof and reproduction
 - `node tests/lyoko-carthage.cjs` exercises mission gates, travel, guest requests and host/guest synchronization.
 - From the checkout with Radioconda active: `PYTHONPATH=. PYTHONDONTWRITEBYTECODE=1 LYOKO_BROWSER_ANGLE=metal CARTHAGE_SCENARIO=TRAVEL CARTHAGE_PREVIEWS=build/lyoko-data-tunnel python -u tests/lyoko-carthage-browser.py`. Tests stage progress, use the real menu and render the real scenes in Chromium. Preview captures are game-only PNGs in the ignored build directory. No claim of an unassisted complete Key Run or new two-player WebGL run.
+
+For the later boarding → clearing → dive → sky sequence, see [the full escape handoff](LYOKO_CARTHAGE_FULL_ESCAPE_HANDOFF.md).
