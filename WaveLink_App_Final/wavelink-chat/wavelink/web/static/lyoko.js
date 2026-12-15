@@ -1247,6 +1247,7 @@ LYOKO.unmount = function () {
   if (!st) return;
   cancelAnimationFrame(st.animId);
   st.ending?.dispose();
+  st.wayTravel?.dispose();
   window.removeEventListener("resize", onWindowResize);
   window.removeEventListener("blur", onWindowBlur);
   document.removeEventListener("visibilitychange", onVisChange);
@@ -1289,7 +1290,7 @@ LYOKO.syncTouchOverlay = function () {
   const blocked = (typeof GCCHAT !== "undefined" && GCCHAT.open)
     || (typeof S !== "undefined" && S.dashOpen)
     || !!document.querySelector(".sheet");
-  st.dom.touch.hidden = !!blocked || st.matchOver || !!st.travel?.locked;
+  st.dom.touch.hidden = !!blocked || st.matchOver || isTravelLocked(st);
 };
 
 function onWindowResize() { if (LYOKO.state) resizeRenderer(LYOKO.state); }
@@ -1316,7 +1317,7 @@ function wireControls(st) {
 
   cv.addEventListener("contextmenu", (e) => e.preventDefault());
   cv.addEventListener("mousedown", (e) => {
-    if (st.matchOver || st.travel?.locked) return;
+    if (st.matchOver || isTravelLocked(st)) return;
     if (st.spec || st.viewSpectate) {
       st.draggingLook = true;
       st.lastMouse = { x: e.clientX, y: e.clientY };
@@ -1511,7 +1512,7 @@ LYOKO.onKey = function (e) {
   const st = LYOKO.state;
   if (!st || st.matchOver) return false;
   const k = e.key.toLowerCase();
-  if(st.travel?.key(k)) return true;
+  if(st.wayTravel?.key(k) || st.travel?.key(k)) return true;
   if (st.spec) {
     if (k === "0" || k === "f") { setSpecCam(st, -1); return true; }
     if (["1", "2", "3", "4"].includes(k)) {
@@ -1571,9 +1572,10 @@ function dismountWarrior(st) {
 // Virtualizing warriors cannot act; spawn protection also disables attacks.
 function lifeLocked(w) { return !!(w && (w.virtT > 0 || w.gone)); }
 function attackLocked(w) { return !!(w && (w.virtT > 0 || w.protectT > 0 || w.gone)); }
+function isTravelLocked(st) { return !!(st && (st.travel?.locked || st.wayTravel?.locked)); }
 
 function triggerJump(st) {
-  if(st.travel?.locked) return;
+  if(isTravelLocked(st)) return;
   const me = st.warriors[st.meSeat];
   if (!me || !me.alive || missionControlsWarrior(st,me) || me.carthageTrip || me.frozenT>0 || lifeLocked(me)) return;
   if (me.passengerOf!=null) return;
@@ -1585,7 +1587,7 @@ function triggerJump(st) {
 
 function firePrimary(st) {
   const me = st.warriors[st.meSeat];
-  if (st.travel?.locked || !st.worldReady || !me || !me.alive || missionControlsWarrior(st,me) || me.frozenT>0 || attackLocked(me) || (me.inTower && !canFireInside(st,me)) || me.fireCd > 0 || (me.charId===4 && me.abilityT>0)) return;
+  if (isTravelLocked(st) || !st.worldReady || !me || !me.alive || missionControlsWarrior(st,me) || me.frozenT>0 || attackLocked(me) || (me.inTower && !canFireInside(st,me)) || me.fireCd > 0 || (me.charId===4 && me.abilityT>0)) return;
   if (me.passengerOf!=null || me.carthageTrip) return;
   const cd = LY_CHARS[me.charId] || LY_CHARS[0];
   if (me.charId===2 && st.projectiles.filter(p=>p.ownerSeat===me.seat && p.kind===2 && !p.isMon).length>=2) return;
@@ -1638,7 +1640,7 @@ function activateWarriorAbility(st,w,target=null,broadcast=true) {
 }
 
 function triggerAbility(st) {
-  if(st.travel?.locked) return;
+  if(isTravelLocked(st)) return;
   const me=st.warriors[st.meSeat];
   if(!st.worldReady || !me?.alive || missionControlsWarrior(st,me) ||
      me.carthageTrip || me.frozenT>0 || me.inTower || attackLocked(me)) return;
@@ -1953,7 +1955,17 @@ function stepFrame(st, now) {
     }
   }
 
-  if (!st.worldReady) return;
+  if (!st.worldReady && !st.wayTravel?.inStream) return;
+  if (!st.worldReady) {
+    // Keep animating the 3D Way Tower data stream while target sector assets load asynchronously.
+    st.elapsed += clamp(rawDt, .001, .25);
+    st.wayTravel.pose();
+    st.wayTravel.display();
+    stepVisuals(st, dt);
+    st.wayTravel.camera();
+    if (st.renderer && st.scene && st.cam) st.renderer.render(st.scene, st.cam);
+    return;
+  }
   if (st.ending?.active) {
     st.ending.tick();
     if(st.renderer) {
@@ -1963,8 +1975,9 @@ function stepFrame(st, now) {
     else draw2DFallback(st);
     return;
   }
-  st.elapsed += st.travel?.locked?clamp(rawDt,.001,.25):dt;
+  st.elapsed += isTravelLocked(st)?clamp(rawDt,.001,.25):dt;
   st.travel?.tick();
+  st.wayTravel?.tick();
   if(!st.worldReady) return;
   if(st.sector5) st.sector5.realDt=Math.max(0,rawDt);
   if(st.carthage) updateCarthage(st,st.elapsed);
@@ -1972,13 +1985,14 @@ function stepFrame(st, now) {
   if (st.seaMat) st.seaMat.uniforms.uTime.value = st.elapsed;
 
   tickLifeTimers(st, dt);
-  if(!st.travel?.locked) stepLyokoSimulation(st,dt);
+  if(!isTravelLocked(st)) stepLyokoSimulation(st,dt);
   if(st.ending?.active) return;
   stepVisuals(st, dt);
   updateCamera(st, dt);
   updateHud(st);
   drawRadar(st);
   st.travel?.display();
+  st.wayTravel?.display();
 
   if (st.renderer && st.scene && st.cam) {
     if(st.carthage) drawCarthage(st);
@@ -2114,9 +2128,11 @@ function stepLocalPlayer(st, dt) {
   me.vz = lerp(me.vz, tz, clamp(accel * dt, 0, 1));
 
   if (flight || smoke) {
-    const climb=me.frozenT>0?0:(keys.has(" ") || st.touchBtns.jump)?1:(keys.has("shift") || st.touchBtns.down)?-1:Math.sin(me.pitch)*Math.min(1,Math.abs(inF));
+    const manualClimb=me.frozenT>0?0:(keys.has(" ") || st.touchBtns.jump)?1:(keys.has("shift") || st.touchBtns.down)?-1:null;
+    const climb=manualClimb!==null?manualClimb:(me.inTower?(me.grounded?0:-0.35):Math.sin(me.pitch)*Math.min(1,Math.abs(inF)));
     me.vy=lerp(me.vy,climb*(smoke?12:Math.min(8,rideCap)),Math.min(1,dt*7));
-    if (me.y>Math.min(190,(st.towerY||0)+75) && me.vy>0) me.vy=0;
+    const maxY=me.inTower?(LY_INTERIOR_Y+LY_LIFT_HEIGHT+6):Math.min(190,(st.towerY||0)+75);
+    if (me.y>maxY && me.vy>0) me.vy=0;
   } else me.vy-=22*dt;
   const previousY=me.y;
   me.x = clamp(me.x + me.vx*dt,-320,320);
@@ -2528,10 +2544,13 @@ function savePoseBone(model,bone) {
 
 function stepVisuals(st, dt) {
   const focus=cameraWarrior(st);
-  const interior=!!focus?.inTower;
-  if (st.exterior) st.exterior.visible=!interior;
-  if (st.interior) st.interior.visible=interior;
-  if (st.scene?.fog && st.exterior) st.scene.fog.density=interior?.008:st.sectorInfo.fogDensity*.4;
+  const inStream=!!st.wayTravel?.inStream;
+  const interior=!inStream && !!focus?.inTower;
+  if (st.exterior) st.exterior.visible=!inStream && !interior;
+  if (st.interior) st.interior.visible=!inStream && interior;
+  if (st.skyMesh) st.skyMesh.visible=!inStream;
+  if (st.forestCanopy) st.forestCanopy.visible=!inStream;
+  if (st.scene?.fog && st.exterior) st.scene.fog.density=inStream?.002:interior?.008:st.sectorInfo.fogDensity*.4;
   if (st.carthageCore) st.carthageCore.rotation.y+=dt*.32;
   animateScyphozoa(st,dt);
   for (const tower of st.towerArt||[]) tower.auraMat.uniforms.uTime.value=st.elapsed;
@@ -2566,7 +2585,7 @@ function stepVisuals(st, dt) {
     const fxLive = avatarTransitionActive(w);
     const tr = w.transition;
     const waiting = tr && !tr.done && tr.kind === "virt" && st.elapsed < tr.start;
-    mod.root.visible = (w.alive || fxLive) && !w.disposed && !waiting && !!w.inTower===interior && (!interior || w.towerIndex===focus?.towerIndex);
+    mod.root.visible = (w.alive || fxLive) && !w.disposed && !waiting && (inStream ? !w.corrupt : (!!w.inTower===interior && (!interior || w.towerIndex===focus?.towerIndex)));
     // Optional accessibility marker for XANA-held warriors (the status effect is the main cue).
     if(isPossessed(st,w) && !mod.marker && st.markers !== false) {
       mod.marker=new THREE.Mesh(new THREE.OctahedronGeometry(.13,0),new THREE.MeshBasicMaterial({color:0xd16bff,transparent:true,opacity:.85,depthWrite:false}));
@@ -2585,6 +2604,7 @@ function stepVisuals(st, dt) {
     mod.root.position.set(w.x, w.y + avatarRenderOffset(st, w) + (w.carthageTrip?.hover||0), w.z);
     const spd=Math.hypot(w.vx,w.vz);
     mod.root.rotation.y=bodyHeading(w);
+    mod.root.rotation.x=w.wayDivePitch||0;
     const vk=OWN_VEHICLE[w.charId], mounted=vk!=null && w.vehicleT>0;
     const passenger=w.passengerOf!=null && st.ride?.stage==="mounted";
     const passengerKind=passenger?OWN_VEHICLE[w.passengerOf]:null;
@@ -2763,7 +2783,7 @@ function cameraWarrior(st) {
 
 function updateCamera(st,dt,gameplayOnly=false) {
   if (!st.cam) return;
-  if(!gameplayOnly && st.travel?.art?.camera()) return;
+  if(!gameplayOnly && (st.wayTravel?.camera() || st.travel?.art?.camera())) return;
   const finishSky = () => {
     if (st.skyMesh) st.skyMesh.position.set(st.cam.position.x, 0, st.cam.position.z);
     if (st.forestCanopy) st.forestCanopy.position.set(st.cam.position.x, 0, st.cam.position.z);
@@ -3597,7 +3617,8 @@ LYOKO.onEvent = function (ev, data) {
         const mon = st.monsters.find((m) => (m.id & 255) === e.tgt);
         if (mon && (st.spec || e.by !== st.meSeat)) damageMonster(st, mon, (e.v2 & 1) ? e.v1 / 2 : e.v1, !!(e.v2 & 1), e.by, !!(e.v2 & 2));
       } else if(e.k==="sector_trip" && st.isHost && st.mode===1 && e.by===data.s) {
-        st.travel?.accept(w,data.state,e.v1,e.v2);
+        if (e.v1 >= 10) st.wayTravel?.accept(w, data.state, e.v1, e.v2);
+        else st.travel?.accept(w, data.state, e.v1, e.v2);
       } else if(e.k==="sector_hold" && st.sector5 && w && e.by===data.s) {
         st.sector5.remoteInput(w,data.state,e.v1===1);
       } else if(e.k==="sector_key" && st.carthage && e.by===data.s && w && data.state &&
@@ -3653,7 +3674,9 @@ LYOKO.applyMonSync = function (ms, restoring=false) {
     return;
   }
   const trip=ms.mission?.travel;
-  if(st.travel && trip && trip.world!==st.sector) {
+  if(st.wayTravel && trip && String(trip.state||"").startsWith("WAY_TOWER_")) {
+    if(st.wayTravel.onMonSync(ms, restoring)) return;
+  } else if(st.travel && trip && trip.world!==st.sector) {
     if(trip.serial>st.travel.serial) return st.travel.changeWorld(trip.world,ms);
     return;
   }

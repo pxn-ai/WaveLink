@@ -14,6 +14,10 @@ function getTowerType(site) {
   return site?.towerType === LY_TOWER_TYPES.WAY_TOWER ? LY_TOWER_TYPES.WAY_TOWER : LY_TOWER_TYPES.TOWER;
 }
 
+function isWayTowerSite(st, index = 0) {
+  return !!(st && st.sector < 4 && !st.carthage && getTowerType(st.towers?.[index]) === LY_TOWER_TYPES.WAY_TOWER);
+}
+
 function makeTowerSite(site, towerType = LY_TOWER_TYPES.TOWER, activated = false) {
   const fixedType = towerType === LY_TOWER_TYPES.WAY_TOWER ? LY_TOWER_TYPES.WAY_TOWER : LY_TOWER_TYPES.TOWER;
   const out = { x: site.x, y: site.y, z: site.z, activated: !!activated };
@@ -182,7 +186,7 @@ async function openLyokoWorld(st, room, sector=st.sector) {
     for (const obj of [map,tower,chamber]) disposeLyokoObject(obj);
     return;
   }
-  if(changing) st.travel.replaceWorld(sector);
+  if(changing) (st.wayTravel?.changingWorld ? st.wayTravel : st.travel).replaceWorld(sector);
   const base=st.disposables?.length||0;
   st.towerSolid=towerSolid; st.carthageSolid=carthageSolid;
   st.sectorInfo = LY_SECTORS[st.sector];
@@ -230,9 +234,9 @@ async function openLyokoWorld(st, room, sector=st.sector) {
       st.spawnPads=layout.pads.map(([x,y,z])=>({x,y:y+0.05,z,yaw:Math.atan2(st.towers[0].x-x,st.towers[0].z-z)+Math.PI,pitch:0.08}));
       st.pickups=layout.items.map(([x,y,z],id)=>({x,y,z,kind:id,id,cd:0}));
     } else {
-      // Legacy layout: the red tower at the sector origin, a surveyed site for the clean tower.
+      // Legacy layout: the red tower at the sector origin, a surveyed site for the clean Way Tower.
       const [x,z]=[[7,-65],[4,34],[-125,-23],[-59,-95],[-51,0]][st.sector];
-      st.towers.push(makeTowerSite({x,y:groundHeightAt(st,x,Infinity,z,0),z},LY_TOWER_TYPES.TOWER,false));
+      st.towers.push(makeTowerSite({x,y:groundHeightAt(st,x,Infinity,z,0),z},st.sector < 4 ? LY_TOWER_TYPES.WAY_TOWER : LY_TOWER_TYPES.TOWER,false));
     }
   }
   if (st.mode===1) {
@@ -248,7 +252,7 @@ async function openLyokoWorld(st, room, sector=st.sector) {
   if (is3D) {
     if(!carthage) st.towerArt=[buildWayTower(st.exterior,tower,st.towers[0],st.mode===1 && !st.freeRoam)];
     st.towerMesh=st.towerArt[0];
-    if (!carthage && st.mode===1) st.towerArt.push(buildWayTower(st.exterior,tower.clone(true),st.towers[1],false));
+    if (!carthage && (st.mode===1 || st.freeRoam) && st.towers[1]) st.towerArt.push(buildWayTower(st.exterior,tower.clone(true),st.towers[1],false));
     syncTowerSmokeColors(st);
     buildLyokoTowerInterior(st,chamber);
     for (const pk of st.pickups) {
@@ -272,7 +276,7 @@ async function openLyokoWorld(st, room, sector=st.sector) {
         w.inTower=st.mode===1 && !!(flags & FLAG_INTERIOR);
         w.towerIndex=w.inTower && (flags & FLAG_CLEAN_TOWER) ? 1 : 0;
         w.grounded=!!(flags & FLAG_GROUNDED);
-        w.vehicleT=!w.inTower && OWN_VEHICLE[w.charId]!=null && (flags & FLAG_VEHICLE) ? 1 : 0;
+        w.vehicleT=(!w.inTower || isWayTowerSite(st, w.towerIndex)) && OWN_VEHICLE[w.charId]!=null && (flags & FLAG_VEHICLE) ? 1 : 0;
         w.vehicleHp=room.mine.vehicle_hp ?? (w.vehicleT ? VEHICLE_MAX_HP : 0);
         w.alive=!!(flags & FLAG_ALIVE);
         if (!w.alive) w.respawnT=3;
@@ -290,11 +294,16 @@ async function openLyokoWorld(st, room, sector=st.sector) {
   if(typeof Sector5TravelSequence!=="undefined" && (carthage || terrain) && (st.mode===1 || carthage))
     st.travel??=new Sector5TravelSequence(st);
   if (st.isHost && room.mon_sync) st.elapsed=Math.max(st.elapsed,room.mon_sync.t/1000);
+  if (typeof WayTowerTravelSequence !== "undefined" && !carthage && (st.mode === 1 || st.freeRoam)) {
+    st.wayTravel ??= new WayTowerTravelSequence(st);
+  }
   if(!st.freeRoam && st.mode===1 && carthage && typeof Sector5CoopManager!=="undefined") {
     const saved=(st.pendingMonSync||room.mon_sync)?.mission?.sector5;
     st.sector5=new Sector5CoopManager(st,saved);
-  } else if (!st.freeRoam && st.mode===1 && !room.mon_sync) spawnMonstersForWave(st,st.wave);
-  st.travel?.mount(sync?.mission?.travel);
+  } else if (!st.freeRoam && st.mode===1 && !room.mon_sync && !st.wayTravel?.changingWorld) spawnMonstersForWave(st,st.wave);
+  if (st.wayTravel?.changingWorld) st.wayTravel.onWorldRebuilt();
+  else st.travel?.mount(sync?.mission?.travel);
+  if (!st.wayTravel?.changingWorld) st.wayTravel?.mount(sync?.mission?.travel);
   st.worldReady=true;
   // The Carthage AI navigator (~0.3 s to build) is prepared while the team virtualizes,
   // rather than the first time an AI warrior needs a route.
@@ -304,7 +313,7 @@ async function openLyokoWorld(st, room, sector=st.sector) {
   if (st.pendingMonSync || room.mon_sync) LYOKO.applyMonSync(st.pendingMonSync || room.mon_sync,true);
   st.pendingMonSync=null;
   // Each warrior visibly virtualizes on its pad at the start of a match (not on a resume).
-  if (!changing && !st.resumed && !st.matchOver && !st.travel?.locked && typeof startVirtualization==="function") {
+  if (!changing && !st.resumed && !st.matchOver && !st.travel?.locked && !st.wayTravel?.locked && typeof startVirtualization==="function") {
     const team=st.mode===1 ? missionEntities(st) : st.warriors;
     team.forEach((w,i)=>{ if (w.alive) startVirtualization(st,w,0,.08*i); });
   }
@@ -316,8 +325,9 @@ function chooseTowerLayout(st, data) {
   if (!sector?.layouts?.length || st.legacyLayout) return null;
   const index=Number.isInteger(st.layoutIndex) ? st.layoutIndex : Math.abs(st.seed|0);
   const layout=sector.layouts[index % sector.layouts.length];
-  const site=([x,y,z],activated=false)=>makeTowerSite({x,y,z},LY_TOWER_TYPES.TOWER,activated);
-  return {index:index % sector.layouts.length, towers:[site(sector.sites[layout.t[0]],st.mode===1 && !st.freeRoam),site(sector.sites[layout.t[1]],false)],
+  const site=([x,y,z],type=LY_TOWER_TYPES.TOWER,activated=false)=>makeTowerSite({x,y,z},type,activated);
+  const secondType = st.sector < 4 ? LY_TOWER_TYPES.WAY_TOWER : LY_TOWER_TYPES.TOWER;
+  return {index:index % sector.layouts.length, towers:[site(sector.sites[layout.t[0]],LY_TOWER_TYPES.TOWER,st.mode===1 && !st.freeRoam),site(sector.sites[layout.t[1]],secondType,false)],
     pads:layout.pads, items:layout.items, sep:layout.sep, spawn:layout.spawn, diameter:sector.diameter};
 }
 
@@ -786,17 +796,27 @@ function entranceTower(st,w) {
     if (!site || site.kind==="CELESTIAL_INTERFACE" || site.isCelestialInterface) return false;
     if (st.carthage && typeof atCelestialInterface==="function" && atCelestialInterface(st,site)) return false;
     const dx=w.x-site.x,dz=w.z-site.z;
-    return (Math.hypot(dx,dz)<3.5 || (Math.abs(dx)<2 && dz>0 && dz<6.3)) && Math.abs(w.y-site.y)<3;
+    const mountedWay = getTowerType(site)===LY_TOWER_TYPES.WAY_TOWER && w.vehicleT>0;
+    const rad = mountedWay ? 4.1 : 3.5;
+    const sideX = mountedWay ? 2.4 : 2;
+    const doorZ = mountedWay ? 6.8 : 6.3;
+    const maxY = mountedWay ? 4.5 : 3;
+    return (Math.hypot(dx,dz)<rad || (Math.abs(dx)<sideX && dz>-0.4 && dz<doorZ)) && Math.abs(w.y-site.y)<maxY;
   });
 }
 
 function towerInteraction(st,w) {
   if (!w || !w.alive) return "";
-  if (w.liftTo != null || w.carthageTrip) return "";
+  if (w.liftTo != null || w.carthageTrip || st.wayTravel?.locked || st.travel?.locked) return "";
   const r=Math.hypot(w.x,w.z);
   if (w.inTower) {
     const upper=w.y > LY_INTERIOR_Y+LY_LIFT_HEIGHT-2;
     if (!st.freeRoam && upper && Math.hypot(w.x,w.z+4.5)<2) return "terminal";
+    if (!upper && isWayTowerSite(st,w.towerIndex)) {
+      if (r < 1.35) return "ascend";
+      if (w.z > 3.3) return "exit";
+      if (!w.corrupt && !w.ai && st.wayTravel) return "wayTravel";
+    }
     if (r < 1.9) return upper ? "descend" : "ascend";
     if (!upper && w.z>3.3) return "exit";
   } else {
@@ -813,6 +833,8 @@ function towerInteraction(st,w) {
     if(st.carthage && typeof atCelestialInterface==="function" && atCelestialInterface(st,w)) return "";
     if(st.carthage && !st.carthage.unlocked.value && atCarthageKey(w)) return "key";
     const site=entranceTower(st,w);
+    const entered=site>=0 ? st.towers?.[site] : null;
+    if (entered && getTowerType(entered)===LY_TOWER_TYPES.WAY_TOWER && (st.mode===1 || st.freeRoam)) return "enter";
     if ((st.mode===1 || st.freeRoam) && (site===1 || (site===0 && (st.freeRoam || st.mission?.phase>0)))) return "enter";
     if(st.carthage) return carthageLink(st,w)>=0?"transfer":"";
     if (st.transfers?.some(([x,y,z])=>Math.hypot(w.x-x,w.z-z)<2 && Math.abs(y-w.y)<2)) return "transfer";
@@ -836,16 +858,28 @@ function handleTowerInteraction(st,w) {
     if(action==="scipio") st.travel.request(S5_TRIP.enter);
     else if(action==="ascent") st.travel.request(S5_TRIP.lift);
     else if(action==="extract") st.travel.menu(true);
+    else if(action==="wayTravel") st.wayTravel?.openSelector(true);
     else if(action==="liftLocked") return "Elevator locked";
     else if (action==="enter" || action==="exit") {
       if (action==="enter") w.towerIndex=entrance;
-      const site=st.towers[w.towerIndex||0];
+      const siteIndex=w.towerIndex||0;
+      const site=st.towers[siteIndex];
+      const keepVehicle=isWayTowerSite(st,siteIndex);
+      const isManta=keepVehicle && w.vehicleT>0 && w.vehicleKind===4;
       w.inTower=action==="enter";
-      w.x=w.inTower?0:site.x; w.z=w.inTower?4.5:site.z+5.9;
+      w.x=w.inTower?0:site.x; w.z=w.inTower?(isManta?3.2:4.5):site.z+(isManta?7.2:5.9);
       w.y=w.inTower?LY_INTERIOR_Y:(groundHeightAt(st,w.x,site.y+.8,w.z,0)??site.y);
-      w.vehicleT=w.abilityT=w.shieldT=0;
-      w.flags &= ~(FLAG_VEHICLE | FLAG_ABILITY | FLAG_SHIELD);
+      w.abilityT=w.shieldT=0;
+      w.flags &= ~(FLAG_ABILITY | FLAG_SHIELD);
+      if (!keepVehicle) {
+        w.vehicleT=0;
+        w.flags &= ~FLAG_VEHICLE;
+      }
       w.yaw=w.inTower?0:Math.PI; w.pitch=0;
+      if (keepVehicle) {
+        if (w.inTower) st.wayTravel?.onEnterWayTower(w);
+        else st.wayTravel?.onExitWayTower(w);
+      }
     } else if (action==="recover") {
       [w.x,w.y,w.z]=carthageRecovery(w);
       w.yaw=w.z>28?Math.PI:0;
@@ -871,13 +905,17 @@ function handleTowerInteraction(st,w) {
   const terminal=w?.towerIndex ? "Inactive Tower" : canUseTowerTerminal(st,w) ? "Hold to enter Code Lyoko" : "Only Aelita can enter Code Lyoko.";
   const canInteract=action && (action!=="terminal" || canUseTowerTerminal(st,w));
   const enteredSite = entrance >= 0 ? st.towers?.[entrance] : null;
-  const enterLabel = st.freeRoam || st.deactivated
-    ? `Enter ${towerKindLabel(enteredSite)}`
-    : entrance === 1
-      ? "Enter Inactive Tower"
-      : getTowerType(enteredSite) === LY_TOWER_TYPES.WAY_TOWER ? "Enter Way Tower" : "Enter activated tower";
+  const enterLabel = getTowerType(enteredSite) === LY_TOWER_TYPES.WAY_TOWER
+    ? "Enter Way Tower"
+    : st.freeRoam || st.deactivated
+      ? `Enter ${towerKindLabel(enteredSite)}`
+      : entrance === 1
+        ? "Enter Inactive Tower"
+        : "Enter activated tower";
+  const inWayTower = isWayTowerSite(st, w?.towerIndex);
   const labels = {
-    enter: enterLabel, exit: "Exit tower", ascend: "Ride lift up", descend: "Ride lift down",
+    enter: enterLabel, exit: inWayTower ? "Exit Way Tower" : "Exit tower", ascend: "Ride lift up", descend: "Ride lift down",
+    wayTravel: "Way Tower · Choose Surface Sector",
     scipio:"SCIPIO · Transport team to Sector 5", ascent:"Ascend together",extract:"Choose Data Tunnel",
     liftLocked:st.sector5?.defense?"Secure the Core to unlock the lift":"Activate the Key to unlock the lift",
     recover:"Return to the walkway",

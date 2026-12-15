@@ -333,7 +333,10 @@ S5_STATUS = ("ACTIVE", "VICTORY", "DEFEAT")
 # in host milliseconds and the SCIPIO pickup point uses signed centimetres.
 TRAVEL = struct.Struct(">BBBBBHIhhh")
 TRAVEL_STATES = ("SURFACE", "SCIPIO", "TRANSPORTER_IN", "ARENA_GATE_OPEN",
-                 "ELEVATOR_ASCENT", "TERRACE", "TUNNEL_OPENING", "TUNNEL_EXIT", "SURFACE_ARRIVAL")
+                 "ELEVATOR_ASCENT", "TERRACE", "TUNNEL_OPENING", "TUNNEL_EXIT", "SURFACE_ARRIVAL",
+                 "WAY_TOWER_SELECT", "WAY_TOWER_DROP", "WAY_TOWER_STREAM", "WAY_TOWER_ARRIVE")
+WAY_TOWER_STATES = ("WAY_TOWER_SELECT", "WAY_TOWER_DROP", "WAY_TOWER_STREAM", "WAY_TOWER_ARRIVE")
+SURFACE_TRAVEL_STATES = ("SURFACE", "SCIPIO", "SURFACE_ARRIVAL", *WAY_TOWER_STATES)
 
 
 def clean_travel(t):
@@ -342,14 +345,17 @@ def clean_travel(t):
     state, world, target = t.get("state"), t.get("world"), t.get("targetSector")
     if state not in TRAVEL_STATES or type(world) is not int or world not in range(5):
         return None
-    if (world < 4) != (state in ("SURFACE", "SCIPIO", "SURFACE_ARRIVAL")):
+    if (world < 4) != (state in SURFACE_TRAVEL_STATES):
         return None
     if target is not None and (type(target) is not int or target not in range(5)):
         return None
     if state in ("TUNNEL_OPENING", "TUNNEL_EXIT"):
         if target not in range(4):
             return None
-    elif target != {"SCIPIO": 4, "SURFACE_ARRIVAL": world}.get(state):
+    elif state in ("WAY_TOWER_SELECT", "WAY_TOWER_DROP", "WAY_TOWER_STREAM"):
+        if target not in range(4) or target == world:
+            return None
+    elif target != {"SCIPIO": 4, "SURFACE_ARRIVAL": world, "WAY_TOWER_ARRIVE": world}.get(state):
         return None
     serial, age, started, origin = (t.get(k) for k in ("serial", "age", "started", "origin"))
     if (type(serial) is not int or not 0 <= serial <= 65535 or type(started) is not bool

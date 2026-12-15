@@ -195,10 +195,12 @@ def part1_codecs():
           L.unpack_mon_sync(s5[:-1]) is None and L.unpack_mon_sync(s5[:-16] + b"\xff" * 16) is None
           and L.clean_sector5(dict(key_run, coreLayers=[9000, 1000, 500])) is None)
     for i, stage in enumerate(L.TRAVEL_STATES):
-        surface = stage in ("SURFACE", "SCIPIO", "SURFACE_ARRIVAL")
-        target = dict(SCIPIO=4, TUNNEL_OPENING=0, TUNNEL_EXIT=3, SURFACE_ARRIVAL=1).get(stage)
+        surface = stage in L.SURFACE_TRAVEL_STATES
+        way = stage in L.WAY_TOWER_STATES
+        target = dict(SCIPIO=4, TUNNEL_OPENING=0, TUNNEL_EXIT=3, SURFACE_ARRIVAL=1,
+                      WAY_TOWER_SELECT=2, WAY_TOWER_DROP=3, WAY_TOWER_STREAM=0, WAY_TOWER_ARRIVE=1).get(stage)
         trip = dict(state=stage, world=1 if surface else 4, targetSector=target, serial=i,
-                    age=678, started=not surface, origin=[-31.68, 7.32, 117.0])
+                    age=678, started=not surface or way, origin=[-31.68, 7.32, 117.0])
         objective = dict(full, travel=trip)
         if not surface:
             objective["sector5"] = key_run
@@ -206,7 +208,10 @@ def part1_codecs():
         check(f"Travel stage {stage} round-trips", L.unpack_mon_sync(packet)["mission"]["travel"] == trip)
     check("Reject damaged travel tag, invalid destination and impossible travel world",
           L.unpack_mon_sync(packet[:-17] + b"\x00" + packet[-16:]) is None
-          and L.clean_travel(dict(trip, targetSector=4)) is None and L.clean_travel(dict(trip, world=4)) is None)
+          and L.clean_travel(dict(trip, targetSector=4)) is None
+          and L.clean_travel(dict(trip, world=4)) is None
+          and L.clean_travel(dict(trip, state="WAY_TOWER_SELECT", world=1, targetSector=4)) is None
+          and L.clean_travel(dict(trip, state="WAY_TOWER_DROP", world=2, targetSector=2)) is None)
 
 
 # ============================================================================ 2. Simulated RF Air
