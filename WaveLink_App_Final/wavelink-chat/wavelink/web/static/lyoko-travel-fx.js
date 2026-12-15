@@ -249,11 +249,9 @@ class Sector5TravelFX {
       if(this.skyExit) {
         this.skyExit.visible=state==="SURFACE_ARRIVAL" && t<.96;
         if(this.skyExit.visible) {
-          const s0=this.st;
-          const lead=s0.spawnPads[0]||s0.warriors[0];
-          const h=lead.yaw||0;
-          this.skyExit.position.set(lead.x+Math.sin(h)*9,lead.y+25,lead.z+Math.cos(h)*9);
-          this.skyExit.rotation.y=h;
+          const gate=s5SkyGate(this.st);
+          this.skyExit.position.set(gate.x,gate.y,gate.z);
+          this.skyExit.rotation.y=gate.yaw;
           this.skyExit.material.uniforms.age.value=t;
           this.skyExit.material.uniforms.strength.value=.95*(1-carthageEase(t/.96));
           this.skyExit.scale.setScalar(1-.34*carthageEase(t/.96));
@@ -345,11 +343,20 @@ class Sector5TravelFX {
       }
       case "TUNNEL_OPENING": {
         const [x,z]=S5_TUNNELS[s.targetSector], beat=s5EscapeBeat(t);
+        const tall=cam.aspect<.8;
+        const team=missionEntities(st).filter(w=>w.alive && !w.gone);
+        const centre=v();
+        for(const w of team) centre.add(v(w.x,w.y+.95,w.z));
+        if(team.length) centre.multiplyScalar(1/team.length);
         if(beat==="BOARD") {
           const k=carthageEase(t/S5_ESCAPE_BOARD);
           p=v(8.0-3.2*k,85.65-.75*k,-59.4-2.6*k);
           look=v(.2,83.12,-68.6);
-          fov=62;enter=carthageEase(t/.45);
+          if(team.length) {
+            look.lerp(centre,tall?1:.64);
+            if(tall) p.addScaledVector(p.clone().sub(centre).normalize(),2.5+Math.max(0,team.length-2)*1.5);
+          }
+          fov=tall?67:62;enter=carthageEase(t/.45);
         } else if(beat==="CLEAR" || beat==="HOLD") {
           const k=carthageEase((t-S5_ESCAPE_BOARD)/(S5_ESCAPE_DIVE-S5_ESCAPE_BOARD));
           p=v(x*125.5-z*(18-4.2*k),7.1-3.1*k,z*125.5+x*(18-4.2*k));
@@ -360,7 +367,11 @@ class Sector5TravelFX {
           const h=carthageEase(u/.79);
           const side=lerp(5.6,2.3,h);
           p=v(e.x-x*5*h-z*side, e.y+3.8+2.4*Math.sin(u*Math.PI),e.z-z*5*h+x*side);
-          look=v(lerp(e.x,r.x,.28),lerp(e.y,r.y,.28)+.70,lerp(e.z,r.z,.28));
+          look=v(lerp(e.x,r.x,.16),lerp(e.y,r.y,.16)+.70,lerp(e.z,r.z,.16));
+          if(team.length) {
+            look.lerp(centre,tall?1:.47);
+            if(tall) p.addScaledVector(p.clone().sub(centre).normalize(),2.1+Math.max(0,team.length-2));
+          }
           fov=67+9*h;
         }
         break;
@@ -386,8 +397,8 @@ class Sector5TravelFX {
         // Start on the lip of the aperture, then tilt down to reveal the
         // sector. Keep the portal and emerging riders together in frame.
         const reveal=1-carthageEase((t-.16)/.49);
-        const pad=st.spawnPads[0]||a;
-        look.lerp(v(pad.x+Math.sin(h)*8,pad.y+23,pad.z+Math.cos(h)*8),.68*reveal);
+        const gate=s5SkyGate(st);
+        look.lerp(v(gate.x,gate.y,gate.z),.52*reveal);
         fov=62+13*wide;
         exit=carthageEase((t-.82)/1.30);
         break;

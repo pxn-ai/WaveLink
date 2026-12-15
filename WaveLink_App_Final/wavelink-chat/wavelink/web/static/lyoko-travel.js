@@ -38,11 +38,22 @@ function s5EscapeFlight(t,lane=0,trail=0,upper=false) {
     heading:Math.atan2(-.14*Math.sin(u*Math.PI*2),1),
   };
 }
-function s5SkyApproach(pad,t) {
-  const u=clamp(t/1.65,0,1), z=6*(1-carthageEase(u/.64));
-  const y=24*(1-u)**2;
-  return {x:pad.x+Math.sin(pad.yaw||0)*z,y:pad.y+y,z:pad.z+Math.cos(pad.yaw||0)*z,
-    pitch:.38*Math.sin(Math.PI*u),grounded:u>=1};
+// The whole team comes through one aperture before peeling toward its pads.
+function s5SkyGate(st) {
+  const pad=st.spawnPads[0],yaw=pad.yaw||0;
+  const y=Math.max(...st.spawnPads.map(p=>p.y))+26;
+  return {x:pad.x+Math.sin(yaw)*9,y,z:pad.z+Math.cos(yaw)*9,yaw};
+}
+function s5SkyApproach(pad,gate,t,seat=0) {
+  const u=clamp(t/1.65,0,1),fan=carthageEase((u-.12)/.63);
+  const drop=clamp((u-.08)/.92,0,1),[lane,trail]=S5_FORMATION[seat]||[0,0];
+  const sn=Math.sin(gate.yaw),cs=Math.cos(gate.yaw),out=3.7*carthageEase(u/.28)+trail*.75;
+  return {
+    x:lerp(gate.x+cs*lane*.83-sn*out,pad.x,fan),
+    y:lerp(pad.y,gate.y+trail*.64,(1-drop)**2),
+    z:lerp(gate.z-sn*lane*.83-cs*out,pad.z,fan),
+    pitch:.38*Math.sin(Math.PI*u),grounded:u>=1
+  };
 }
 
 class Sector5TravelSequence {
@@ -114,6 +125,7 @@ class Sector5TravelSequence {
 
   enter(state,target=null,age=0,serial=this.serial+1) {
     const st=this.st;
+    const backToTerrace=state==="TERRACE" && ["TUNNEL_OPENING","TUNNEL_EXIT"].includes(this.state);
     // A delayed host packet may skip the final frame of a ride or landing.
     if((this.state==="ELEVATOR_ASCENT" && state==="TERRACE") ||
        (this.state==="SURFACE_ARRIVAL" && state==="SURFACE") ||
@@ -122,6 +134,7 @@ class Sector5TravelSequence {
     this.state=state;this.targetSector=target;this.serial=serial;this.start=st.elapsed-age;
     this.menu(false);
     this.boardedAt=null;
+    if(backToTerrace) this.restoreAfterAbort(true);
     if(this.locked) {
       if(st===LYOKO.state && st.box) LYOKO.clearInputs();
       st.ride=null;st.interactionHeld=false;st.actionHint="";
@@ -222,7 +235,9 @@ class Sector5TravelSequence {
     if((!settle && !this.locked) || this.loading) return;
     const team=missionEntities(st).filter(w=>w.alive && !w.gone);
     const tunnel=this.state==="TUNNEL_OPENING" || this.state==="TUNNEL_EXIT";
-    const escaping=tunnel || this.state==="SURFACE_ARRIVAL";
+    const arriving=this.state==="SURFACE_ARRIVAL";
+    const escaping=tunnel || arriving;
+    const skyGate=arriving?s5SkyGate(st):null;
     const aelita=escaping && team.find(w=>w.charId===1 && !w.corrupt);
     const pilot=aelita && (team.find(w=>w.charId===2 && !w.corrupt)
       || team.find(w=>OWN_VEHICLE[w.charId]!=null && !w.corrupt));
@@ -285,7 +300,7 @@ class Sector5TravelSequence {
         }
       } else if(this.state==="SURFACE_ARRIVAL") {
         const pad=st.spawnPads[w.seat]||w.travelFrom||st.spawnPads[0];
-        const p=s5SkyApproach(pad,t);
+        const p=s5SkyApproach(pad,skyGate,t,w.seat);
         Object.assign(w,pad,{x:p.x,y:p.y,z:p.z,grounded:p.grounded,wayDivePitch:p.pitch});
         w.facing=w.yaw+Math.PI;
         w.flags=FLAG_ALIVE|(p.grounded?FLAG_GROUNDED:0);
@@ -299,7 +314,7 @@ class Sector5TravelSequence {
       if(seat) {
         const blend=this.state==="SURFACE_ARRIVAL" ? carthageEase((t-1.08)/.57) : 0;
         if(blend<1) {
-          aelita.escapePassenger={driver:pilot,blend};
+          aelita.escapePassenger={driver:pilot,blend,from:{x:aelita.x,y:aelita.y,z:aelita.z}};
           aelita.x=lerp(seat.x,aelita.x,blend);aelita.y=lerp(seat.y,aelita.y,blend);aelita.z=lerp(seat.z,aelita.z,blend);
           aelita.facing=seat.facing;aelita.yaw=seat.yaw;aelita.wayDivePitch=pilot.wayDivePitch;
           aelita.grounded=false;aelita.flags&=~FLAG_GROUNDED;
@@ -343,16 +358,27 @@ class Sector5TravelSequence {
       if(st.sector!==sector) {
         st.worldReady=true;
         st.pendingMonSync=null;
-        this.enter(st.carthage?"TERRACE":"SURFACE",null,0,this.serial);
-        for(const w of missionEntities(st)) {
-          const dest=st.carthage?{x:0,y:81.982,z:-61}:st.spawnPads[w.seat]||st.spawnPads[0];
-          Object.assign(w,dest,{vehicleT:0,abilityT:0,flags:FLAG_ALIVE|FLAG_GROUNDED});
-        }
+        // A cancellation is a newer stage, so a delayed flight snapshot
+        // cannot restart the aborted take on another station.
+        this.enter(st.carthage?"TERRACE":"SURFACE");
+        if(!st.carthage) this.restoreAfterAbort(false);
       }
       if(st.dom.banner) {
         st.dom.banner.hidden=false;
         st.dom.banner.textContent=st.worldReady?"Sector transfer failed. Try again.":"Reopen the mission to reconnect.";
       }
+    }
+  }
+
+  restoreAfterAbort(onTerrace) {
+    const st=this.st;
+    for(const w of missionEntities(st)) {
+      Object.assign(w,{escapePassenger:null,escapeMountOffset:null,escapeBank:0,wayDivePitch:0});
+      if(!w.alive || w.gone) continue;
+      const [lane,trail]=S5_FORMATION[w.seat]||[0,0];
+      const dest=onTerrace?s5EscapeDeck(lane,trail):st.spawnPads[w.seat]||st.spawnPads[0];
+      Object.assign(w,dest,{grounded:true,remote:null,vx:0,vy:0,vz:0,vehicleT:0,abilityT:0,
+        flags:FLAG_ALIVE|FLAG_GROUNDED});
     }
   }
 

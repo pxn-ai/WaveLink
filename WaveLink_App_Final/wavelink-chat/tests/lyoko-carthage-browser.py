@@ -274,13 +274,23 @@ def check_travel(page, out):
     page.evaluate(await_terrace)
     page.screenshot(path=str(out / "Travel_Destinations.png"))
     page.click("[data-way='0']")
+    def party_is_framed():
+        return page.evaluate("""() => {
+          const {s}=trial;
+          return missionEntities(s).filter(w=>w.alive && !w.gone && w.model).every(w=>{
+            const q=w.model.root.position.clone().add(new THREE.Vector3(0,.85,0)).project(s.cam);
+            return Math.abs(q.x)<.96 && Math.abs(q.y)<.90 && q.z>-1 && q.z<1;
+          });
+        }""")
     capture("01_Board", .72)
+    assert party_is_framed(), "Boarding dropped a rider from the frame"
     assert page.evaluate("""() => {
       const {w,tr}=trial;
       return !w.vehicleT && !!w.escapeMountOffset && w.model.hover.visible
         && tr.opening===0 && w.y>81 && s5EscapeBeat(tr.age)==="BOARD";
     }""")
     capture("02_Mounted", 1.58)
+    assert party_is_framed(), "Mounted pose dropped a rider from the frame"
     assert page.evaluate("""() => {
       const {s,w,tr}=trial, a=missionEntities(s).find(a=>a.charId===1);
       return w.vehicleT && !w.escapeMountOffset && w.y>81 && tr.opening===0
@@ -297,6 +307,7 @@ def check_travel(page, out):
       return tr.opening===1 && !tr.art.mouthSweep.visible && w.y>81 && s5EscapeBeat(tr.age)==="HOLD";
     }""")
     capture("05_Dive", 4.65)
+    assert party_is_framed(), "Exterior dive dropped a rider from the frame"
     assert page.evaluate("() => trial.w.x>70 && trial.w.y<80 && !trial.w.grounded")
     capture("06_Mouth", 5.16)
     assert page.evaluate("() => trial.w.x>109 && trial.w.y<7")
@@ -308,6 +319,12 @@ def check_travel(page, out):
       if(tr.state!=="TUNNEL_EXIT" || Math.abs(s.cam.fov-76)>.1 || !(w.x>160)) throw Error("Invalid flight");
       await frame(3.5);
       if(s.sector!==0 || !s.terrain || s.carthage || tr.state!=="SURFACE_ARRIVAL") throw Error("World handoff");
+    }""")
+    capture("Sky_Gate", .04)
+    assert page.evaluate("""() => {
+      const {s,tr}=trial, gate=tr.art.skyExit.position;
+      return missionEntities(s).filter(w=>w.alive && !w.gone).every(w=>
+        Math.hypot(w.x-gate.x,w.y-gate.y,w.z-gate.z)<2.35);
     }""")
     capture("Sky_Exit", .27)
     assert page.evaluate("""() => {
@@ -374,7 +391,8 @@ def check_travel(page, out):
 
 
 def check(browser, port):
-    page = browser.new_page(viewport={"width": 1120, "height": 760})
+    width,height=map(int,os.getenv("CARTHAGE_VIEWPORT","1120x760").split("x"))
+    page = browser.new_page(viewport={"width":width,"height":height})
     errors = []
     page.on("pageerror", lambda err: errors.append(str(err)))
     page.on("console", lambda msg: errors.append(msg.text[:500]) if msg.type == "error"
