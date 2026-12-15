@@ -274,7 +274,12 @@ def check_travel(page, out):
     page.evaluate(await_terrace)
     page.screenshot(path=str(out / "Travel_Destinations.png"))
     page.click("[data-way='0']")
+    capture("Approach", .24)
+    early = page.evaluate("() => [trial.w.x,trial.w.y]")
     capture("Iris", .92)
+    capture("Mouth", 1.93)
+    late = page.evaluate("() => [trial.w.x,trial.w.y]")
+    assert early[0]<107 and early[1]>.8 and late[0]>109 and late[1]<0, (early, late)
     capture("Flight", 2.41)
     capture("Tunnel", 2.46)
     page.evaluate("""async () => {
@@ -283,7 +288,20 @@ def check_travel(page, out):
       await frame(3.5);
       if(s.sector!==0 || !s.terrain || s.carthage || tr.state!=="SURFACE_ARRIVAL") throw Error("World handoff");
     }""")
+    capture("Sky_Exit", .27)
+    assert page.evaluate("""() => {
+      const {s,tr,w}=trial, pad=s.spawnPads[w.seat];
+      return w.y>pad.y+12 && !w.grounded && w.vehicleT && tr.art.skyExit.visible;
+    }""")
     capture("Forest", 1.14)
+    capture("Landing", 1.72)
+    assert page.evaluate("""() => {
+      const {s,tr}=trial;
+      return !tr.art.skyExit.visible && missionEntities(s).filter(a=>a.alive && !a.gone).every(a=>{
+        const pad=s.spawnPads[a.seat]||a.travelFrom||s.spawnPads[0];
+        return a.grounded && !a.vehicleT && !a.abilityT && Math.hypot(a.x-pad.x,a.y-pad.y,a.z-pad.z)<.001;
+      });
+    }""")
     page.evaluate("""async () => {
       const {s,tr,w,frame}=trial;
       await frame(2.3);

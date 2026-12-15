@@ -3,7 +3,7 @@ import runpy
 import shutil
 
 from playwright.sync_api import sync_playwright
-from lyoko_browser_support import launch
+from lyoko_browser_support import launch, fixed_match_seed
 
 
 def run_test(browser, urls, host, guest, rid):
@@ -65,7 +65,14 @@ def run_test(browser, urls, host, guest, rid):
     a.wait_for_function("() => LYOKO.state.warriors[LYOKO.state.meSeat].inTower")
     assert a.locator(".ly-way-panel").is_hidden()
     assert not a.evaluate("window.playWayTowerTravel('ICE')")
-    assert a.evaluate("window.playEnding('CODE_LYOKO')")
+    assert a.evaluate("""() => {
+      const s=LYOKO.state;
+      if (!window.playEnding("CODE_LYOKO")) {
+        throw new Error(JSON.stringify({host:s.isHost,spec:s.spec,ending:!!s.ending,
+          world:s.worldReady,gameOver:s.matchOver,freeRoam:s.freeRoam,travel:s.travel?.state}));
+      }
+      return true;
+    }""")
     a.locator("[data-ending=FREE_ROAM]").wait_for(timeout=15000)
     a.click("[data-ending=FREE_ROAM]")
     both("LYOKO.state.freeRoam && !LYOKO.state.matchOver")
@@ -81,12 +88,12 @@ def run_test(browser, urls, host, guest, rid):
     assert a.is_visible(".ly-way-ready")
     assert b.is_visible(".ly-way-ready")
 
-    # 4. Observe Stage 1 (DROP), Stage 2 (STREAM with widened FOV & banked cam.up), and Stage 3 (ARRIVE in Ice)
+    # 4. Observe Stage 1 (DROP), Stage 2 (STREAM with the camera aligned to the vertical conduit), and Stage 3 (ARRIVE in Ice)
     a.bring_to_front()
     a.click(".ly-way-ready [data-wt-confirm]")
     a.wait_for_function("() => LYOKO.state.wayTravel?.state === 'WAY_TOWER_DROP'", timeout=15000)
     a.wait_for_function("() => LYOKO.state.wayTravel?.state === 'WAY_TOWER_STREAM'", timeout=15000)
-    a.wait_for_function("() => LYOKO.state.cam.fov >= 70 && LYOKO.state.wayTravel.art.streamRoot.visible && (Math.abs(LYOKO.state.cam.up.x) + Math.abs(LYOKO.state.cam.up.z)) > 0.001", timeout=15000)
+    a.wait_for_function("() => LYOKO.state.cam.fov >= 60 && LYOKO.state.wayTravel.art.streamRoot.visible && LYOKO.state.cam.up.z < -.99 && Math.abs(LYOKO.state.wayTravel.art.curve.getTangentAt(.5).y) > .999", timeout=15000)
     a.wait_for_function("() => LYOKO.state.wayTravel?.state === 'WAY_TOWER_ARRIVE'", timeout=20000)
     b.bring_to_front()
     both("LYOKO.state.sector === 2 && LYOKO.state.worldReady && LYOKO.state.wayTravel?.state === 'IDLE'", timeout=45000)
@@ -104,7 +111,7 @@ def run_test(browser, urls, host, guest, rid):
         && Math.abs(s.cam.up.y - 1) < 0.01
         && s.renderer.getContext().getError() === 0;
     }""")
-    print("Co-Op 3s ready check -> Drop -> Stream (FOV/bank) -> Ice arrival + vehicle persistence passed", flush=True)
+    print("Co-Op 3s ready check -> Drop -> Stream (vertical conduit) -> Ice arrival + vehicle persistence passed", flush=True)
 
     # 5. Verify window.playWayTowerTravel('MOUNTAIN') dev hook from exterior -> Mountain Sector
     a.bring_to_front()
@@ -138,7 +145,8 @@ if __name__ == "__main__":
         with sync_playwright() as p:
             browser = launch(p)
             try:
-                run_test(browser, urls, host, guest, rid)
+                with fixed_match_seed(8):
+                    run_test(browser, urls, host, guest, rid)
             finally:
                 browser.close()
     finally:

@@ -2696,6 +2696,7 @@ function stepVisuals(st, dt) {
       r.body.rotation.x = mounted ? (vk === 2 ? 0.07 : vk === 1 ? 0.18 : 0) : 0;
     }
     // Pose layers over the locomotion clip: the restrained hold, then lifecycle poses.
+    applyWayTowerBalance(st, w);
     applyCapturePose(st, w, dt);
     updateAvatarPose(st, w);
     for (const eq of mod.equipment || []) {
