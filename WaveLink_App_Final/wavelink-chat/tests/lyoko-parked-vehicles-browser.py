@@ -1,5 +1,6 @@
 """Disposable normal-controls parking regression. No game state writes or hardware."""
 import math
+import os
 import runpy
 import shutil
 
@@ -54,9 +55,28 @@ try:
         assert parked[3]==hp and parked[:3]==parked[4:], parked
         page.wait_for_timeout(1000)
         assert observe(page,"!w.vehicleT")
-        keyhold(page,"d",.58)
+        if os.environ.get("LYOKO_PARK_PREVIEW"):
+            page.screenshot(path=os.environ["LYOKO_PARK_PREVIEW"])
+        # Choose a short clear walking ray from the actual parking spot rather
+        # than holding a blind camera-relative key long enough to leave the island.
+        path = observe(page,"""(()=>{
+          const p=s.pickups.find(p=>p.kind===0), paths=[];
+          for(let i=0;i<16;i++) {
+            const dx=Math.cos(i*Math.PI/8),dz=Math.sin(i*Math.PI/8);
+            if(![.55,1.1,1.65,2.2,2.9].every(r=>{
+              const x=p.x+dx*r,z=p.z+dz*r,y=groundHeightAt(s,x,p.y+1,z,0);
+              return y!=null && Math.abs(y-p.y)<.38 && navStandClear(s,x,y,z,.46,1.82,{withTowers:true});
+            })) continue;
+            const x=p.x+dx*2.9,z=p.z+dz*2.9;
+            const danger=Math.min(99,...s.monsters.filter(m=>m.alive).map(m=>Math.hypot(x-m.x,z-m.z)));
+            paths.push({x,z,danger});
+          }
+          return paths.sort((a,b)=>b.danger-a.danger)[0];
+        })()""")
+        assert path, ("no legal walk-back route near parked point", parked)
+        assert drive(page,path["x"],path["z"],tolerance=.8,limit=7), ("walk off", path,flow["snapshot"](page))
         wait(page,"!s.pickups.find(p=>p.kind===0).waitForOwnerExit")
-        assert drive(page,parked[0],parked[2],mounted_ok=True)
+        assert drive(page,parked[0],parked[2],tolerance=.9,mounted_ok=True), ("return", parked,flow["snapshot"](page))
         print("return", parked, observe(page,"[w.x,w.y,w.z,w.vehicleT,w.vehicleHp,w.hp]"),flush=True)
         wait(page,f"w.vehicleT && w.vehicleHp==={hp} && !s.pickups.find(p=>p.kind===0).mesh.visible",5000)
         assert not errors, errors

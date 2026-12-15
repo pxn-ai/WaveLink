@@ -135,7 +135,8 @@ function vehiclePickupNear(pk,w) {
     Math.hypot(w.x-pk.x,w.z-pk.z)<1.8 && Math.abs(w.y-pk.y)<1.8;
 }
 function vehicleIsMounted(st,kind) {
-  return st.warriors.some(w=>w.alive && !w.gone && w.vehicleT && OWN_VEHICLE[w.charId]===kind);
+  const mounted=w=>w?.alive && !w.gone && w.vehicleT && OWN_VEHICLE[w.charId]===kind;
+  return st.warriors.some(mounted) || (st.orphans||[]).some(mounted);
 }
 function parkedVehicleVisible(st,pk) { return pk.cd<=0 && !vehicleIsMounted(st,pk.kind); }
 

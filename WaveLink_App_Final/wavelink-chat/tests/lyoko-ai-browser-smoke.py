@@ -7,7 +7,10 @@ port=m["free_port"]()
 srv=m["serve"](nodes[0],"127.0.0.1",port)
 async def main():
  async with async_playwright() as p:
-  b=await p.chromium.launch(headless=True,executable_path=os.environ.get("LYOKO_CHROME") or None,args=["--use-gl=angle","--use-angle=swiftshader","--enable-webgl","--enable-unsafe-swiftshader","--ignore-gpu-blocklist"])
+  angle=os.environ.get("LYOKO_BROWSER_ANGLE","swiftshader")
+  b=await p.chromium.launch(headless=True,channel="chromium" if angle!="swiftshader" else None,
+       executable_path=os.environ.get("LYOKO_CHROME") or None,
+       args=["--use-gl=angle",f"--use-angle={angle}","--enable-webgl","--enable-unsafe-swiftshader","--ignore-gpu-blocklist"])
   try:
    pg=await b.new_page(viewport={"width":1100,"height":690})
    errors=[]
@@ -42,6 +45,8 @@ async def main():
    error=await pg.evaluate("() => {const s=LYOKO.state,p=rideSocket(s.warriors[0]),a=s.allyAelita;return Math.hypot(a.x-p.x,a.y-p.y,a.z-p.z)}")
    assert error<0.05 and not errors
    print("LIVE_RIDE_MOVING",error,flush=True)
+   if os.environ.get("LYOKO_RIDE_PREVIEW"):
+    await pg.screenshot(path=os.environ["LYOKO_RIDE_PREVIEW"])
    await pg.keyboard.press("r")
    await pg.wait_for_function("() => !LYOKO.state.ride && LYOKO.state.allyAelita.passengerOf==null",timeout=15000)
    print("LIVE_DISMOUNT ok",flush=True)

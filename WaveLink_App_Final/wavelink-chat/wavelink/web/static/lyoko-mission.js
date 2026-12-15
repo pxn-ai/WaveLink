@@ -235,8 +235,7 @@ function spawnSpotClear(st,x,y,z) {
   if(typeof navStandClear==="function" && !navStandClear(st,x,y,z,.55,1.9)) return false;
   for(const site of st.towers||[]) if(Math.hypot(x-site.x,z-site.z)<5) return false;
   for(const p of st.pickups||[]) {
-    if(p.kind===3 || p.cd>0 || Math.abs(p.y-y)>4) continue;
-    if(st.warriors.some(w=>w.vehicleT && OWN_VEHICLE[w.charId]===p.kind)) continue;
+    if(p.kind===3 || p.space || Math.abs(p.y-y)>4 || !parkedVehicleVisible(st,p)) continue;
     let blocked=false;
     // Leave room above the hull too, including on sloped terrain.
     visitParkedBodies(p,(px,py,pz,r)=>{
@@ -475,8 +474,9 @@ function aiSteerAround(st,w,dirX,dirZ) {
   for(const o of st.orphans||[]) actor(o);
   for(const o of st.monsters||[]) actor(o);
   for(const pk of st.pickups||[]) {
-    if(pk.kind===3 || pk.cd>0 || OWN_VEHICLE[w.charId]===pk.kind || Math.abs(pk.x-w.x)>6 || Math.abs(pk.z-w.z)>6) continue;
-    if(st.warriors.some(o=>o.vehicleT && OWN_VEHICLE[o.charId]===pk.kind)) continue;
+    if(pk.kind===3 || (pk.space||0)!==vehiclePickupSpace(w) || !parkedVehicleVisible(st,pk) ||
+       (OWN_VEHICLE[w.charId]===pk.kind && (pk.ownerSeat==null || pk.ownerSeat===w.seat)) ||
+       Math.abs(pk.x-w.x)>6 || Math.abs(pk.z-w.z)>6) continue;
     visitParkedBodies(pk,consider);
   }
   const len=Math.hypot(dirX+sx,dirZ+sz);

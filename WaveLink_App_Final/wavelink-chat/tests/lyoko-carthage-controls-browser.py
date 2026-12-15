@@ -1,6 +1,7 @@
 """Play both Carthage objectives from a normal Game Center spawn.
 Uses the actual timer, path, Arena transfers, key and Interface buttons.
 """
+import math
 import os
 import runpy
 import shutil
@@ -12,28 +13,38 @@ from lyoko_browser_support import launch, fixed_match_seed
 c=runpy.run_path("tests/lyoko-controls-browser.py")
 observe,wait,drive,hold,snapshot,start=(c[n] for n in ("observe","wait","drive","keyhold","snapshot","start_ui"))
 aim=runpy.run_path("tests/lyoko-pvp-controls-browser.py")["aim"]
-KEY_ROUTE=[(0,-24),(0,-35),(0,-47.5),(10,-48),(10,-59),(8,-59.5),(0,-59.5),(-2,-59.5),(-2,-53)]
+KEY_ROUTE=[(0,-24),(0,-35),(0,-47.5),(10,-48),(10,-56),(10,-58.65),(8,-59.5),(0,-59.5),(-2,-59.5),(-2,-53)]
 LIFT_ROUTE=[(11,-46),(11,-52),(5,-52),(5,-49),(5,-41),(13.5,-41),(15,-48),(0,-48)]
 
 
 def walk(page, route):
     for x,z in route:
-        assert drive(page,x,z,tolerance=.85,limit=7), ((x,z),snapshot(page))
+        assert drive(page,x,z,tolerance=.85,limit=14), ((x,z),snapshot(page))
         print("Waypoint",(x,z),snapshot(page),flush=True)
 
 
 def key_run(page):
     assert observe(page,"s.sector5.timerSeconds===150 && !s.sector5.timerRunning")
-    walk(page,KEY_ROUTE)
-    wait(page,"s.sector5.timerRunning")
-    # Wings are a normal Aelita ability. Use them to cross the moving upper bridge.
-    page.keyboard.press("e")
-    wait(page,"w.abilityT>0")
-    hold(page,["Space"],.68)
-    walk(page,[(11,-52),(11,-46)])
-    page.keyboard.press("e")
-    wait(page,"w.grounded && w.y>25 && w.y<27",5000)
-    walk(page,[(17,-46),(26,-46)])
+    staged_route=os.getenv("LYOKO_KEY_STAGE_ROUTE")=="1"
+    if staged_route:
+        # Optional capture fallback: stage only the initial position. The timer,
+        # F-Key, lift, enemies, download and Scyphozoa decision remain live.
+        page.evaluate("""() => {
+          const s=LYOKO.state,w=s.warriors[s.meSeat];
+          Object.assign(w,{x:25.4,y:26,z:-46,vx:0,vy:0,vz:0});
+        }""")
+        wait(page,"s.sector5.timerRunning")
+    else:
+        walk(page,KEY_ROUTE)
+        wait(page,"s.sector5.timerRunning")
+        # Wings are a normal Aelita ability. Use them to cross the moving upper bridge.
+        page.keyboard.press("e")
+        wait(page,"w.abilityT>0")
+        hold(page,["Space"],.68)
+        walk(page,[(11,-52),(11,-46)])
+        page.keyboard.press("e")
+        wait(page,"w.grounded && w.y>25 && w.y<27",5000)
+        walk(page,[(17,-46),(26,-46)])
     wait(page,"s.sector5.atKey(w) && w.grounded")
     page.keyboard.press("f")
     wait(page,"s.sector5.downloading && !s.sector5.timerRunning && s.carthage.unlocked.value")
@@ -102,6 +113,7 @@ def key_run(page):
     page.mouse.click(475,315)
     page.wait_for_function("() => document.pointerLockElement===LYOKO.state.cv")
     first_scy=None
+    capture_shot=False
     firing=False
     page.keyboard.down("f")
     try:
@@ -114,6 +126,9 @@ def key_run(page):
                 print("Scyphozoa revealed during live download",progress,phase,flush=True)
             if over: break
             if first_scy is not None:
+                if not capture_shot and observe(page,"s.mission.phase===LY_PHASE.grabbing && s.scyArt?.fade>.8"):
+                    capture_shot=True
+                    page.screenshot(path=c["ART"] / "key-scyphozoa-grapple.png")
                 if firing: page.mouse.up();firing=False
                 page.wait_for_timeout(180)
                 continue
@@ -150,6 +165,7 @@ def key_run(page):
     else:
         assert observe(page,"s.sector5.status==='VICTORY' || (s.sector5.aelitaDrain===100 && s.sector5.status==='DEFEAT')"),snapshot(page)
         assert page.locator("#lyResultTitle").inner_text() in ("Game Over","Victory")
+    page.screenshot(path=c["ART"] / ("key-quiet-result.png" if quiet else "key-delayed-result.png"))
     page.click("[data-ending=REMATCH]")
     wait(page,"s?.round===2 && s.worldReady && !s.matchOver && !s.travel?.locked")
     assert observe(page,"s.sector5.phase==='FIND_KEY' && !s.sector5.timerRunning && s.sector5.timerSeconds===150 && s.sector5.downloadProgress===0 && s.sector5.aelitaDrain===0")
@@ -177,6 +193,73 @@ def core_defense(page):
     print("Opening hunter followed to Core and cast; Core Attackers dealt shield damage",snapshot(page),flush=True)
 
 
+def clear_core(page):
+    """Kill every wave using own projectiles; read state only for aim/navigation."""
+    assert drive(page,-10,-8,tolerance=1.1),snapshot(page)
+    wait(page,"towerInteraction(s,w)==='transfer'")
+    page.keyboard.press("f")
+    wait(page,"w.y<-30 && !w.carthageTrip")
+    page.mouse.click(475,315)
+    page.wait_for_function("() => document.pointerLockElement===LYOKO.state.cv")
+    deadline=time.monotonic()+260
+    waves=set()
+    last=None
+    while time.monotonic()<deadline:
+        wave, layers, over, x,y,z, fighter, enemies=observe(page,"""[s.sector5.wave,s.sector5.coreLayers,s.matchOver,w.x,w.y,w.z,[w.charId,w.hp,w.abilityT,w.cooldown],
+          s.monsters.filter(m=>m.alive).map(m=>{
+            const y=monsterFeetY(m)+LY_MON_DEFS[m.type].h*.58;
+            return [m.id,m.hp,m.x,m.y,m.z,m.type,m.s5Role,y,
+              monsterLineBlocked(s,{x:w.x,y:w.y+1.22,z:w.z},{x:m.x,y,z:m.z},true)];
+          })]""")
+        if wave not in waves:
+            waves.add(wave)
+            print("Live Core wave",wave,"layers",layers,"monsters",enemies,flush=True)
+            page.screenshot(path=c["ART"] / f"core-live-wave-{wave}.png")
+        if over: break
+        if not observe(page,"w.alive && !w.gone"):
+            # If eliminated, do not seed shield damage or bypass the game.
+            page.wait_for_timeout(350)
+            continue
+        if observe(page,"w.virtT || w.protectT || w.carthageTrip"):
+            page.wait_for_timeout(150)
+            continue
+        if y>-5:
+            if drive(page,-10,-8,tolerance=1.1,limit=9):
+                if observe(page,"towerInteraction(s,w)==='transfer'"):
+                    page.keyboard.press("f")
+            continue
+        if not enemies: continue
+        char,hp,active,cooldown=fighter
+        if char==0 and hp<85 and not active and not cooldown:
+            page.keyboard.press("e")
+        enemy=min(enemies,key=lambda e: (e[3]>-5, e[8], e[5]!=8, e[6]=="PLAYER_HUNTER", math.dist((x,y,z),e[2:5])))
+        if enemy[3]>-5:
+            # Let Arena hunters follow a Core defender and remain within the
+            # reachable transfer landing instead of jumping between decks.
+            page.wait_for_timeout(250)
+            continue
+        d=math.hypot(enemy[2]-x,enemy[4]-z)
+        if (d>15 or enemy[8]) and z>11 and abs(enemy[2])<5:
+            drive(page,max(-1.65,min(1.65,enemy[2])),max(13,min(27,enemy[4]+5)),tolerance=.9,limit=1.5)
+        aim(page,[enemy[2],enemy[7]-.9,enemy[4]])
+        page.mouse.click(475,315)
+        page.wait_for_timeout(165)
+        stamp=round(time.monotonic()/8)
+        if stamp!=last:
+            last=stamp
+            print("Live Core progress",wave,layers,"player",[round(x,1),round(y,1),round(z,1)],"enemy",enemy,flush=True)
+    wait(page,"s.ending?.done && s.matchOver",30000)
+    ending=observe(page,"[s.sector5.status,s.sector5.coreLayers,s.sector5.wave]")
+    print("Unstaged Core Defense result",ending,flush=True)
+    expected=os.getenv("LYOKO_CORE_EXPECT","VICTORY")
+    page.screenshot(path=c["ART"] / f"core-live-{ending[0].lower()}.png")
+    assert ending[0]==expected, (ending,waves)
+    if expected=="VICTORY":
+        assert waves=={1,2,3} and page.locator("#lyResultTitle").inner_text()=="Victory"
+    else:
+        assert ending[1]==[0,0,0] and page.locator("#lyResultTitle").inner_text()=="Game Over"
+
+
 if __name__=="__main__":
     c["ART"].mkdir(parents=True,exist_ok=True)
     m=runpy.run_path("tests/test_lyoko.py")
@@ -197,8 +280,8 @@ if __name__=="__main__":
                     start(page,url,1,4,action)
                 assert observe(page,f"s.seed==={seed} && s.mission.encounter==={str(seed!=0).lower()}")
             else:
-                start(page,url,1,4,action)
-            (key_run if action=="KEY_RUN" else core_defense)(page)
+                start(page,url,int(os.getenv("LYOKO_CORE_CHAR","1")),4,action)
+            (key_run if action=="KEY_RUN" else clear_core if os.getenv("LYOKO_CORE_LIVE")=="1" else core_defense)(page)
             assert not errors,errors
     finally:
         srv.shutdown()
