@@ -127,6 +127,13 @@ def check_mission(page, scenario, out):
         page.wait_for_function("() => LYOKO.state.freeRoam && !LYOKO.state.matchOver && LYOKO.state.travel.canAscend && LYOKO.state.dom.modal.hidden", timeout=30000)
         page.evaluate("() => { if(window._origNow) GC.now=window._origNow; }")
     else:
+        # gate===1 can be reached before the first objective simulation tick.
+        # Wait for the actual spawned roster instead of depending on screenshot latency.
+        page.wait_for_function("""() => {
+          const s=LYOKO.state;
+          const w=s.warriors[s.meSeat];
+          return w?.alive && !w.virtT && !w.protectT && s.monsters.some(m=>m.alive && m.s5Role==="PLAYER_HUNTER");
+        }""", timeout=30_000)
         page.evaluate("""() => {
           const s=LYOKO.state,w=s.warriors[0],o=s.sector5;
           if(s.towers.length!==1 || s.towers[0].towerType!=="TOWER") throw Error("Expected single Tower in Sector 5");
@@ -138,8 +145,13 @@ def check_mission(page, scenario, out):
              Object.values(s.carthage.traps).some(t=>t.d!==t.offsets[0]))
             throw Error("KEY_RUN hunters should start with the timer and traps parked");
           Object.assign(w,{x:26,y:26,z:-46});
-          o.step(.05);
-          if(!o.timerRunning || o.timerSeconds>=150) throw Error("Clock did not start");
+        }""")
+        page.wait_for_function("""() => {
+          const o=LYOKO.state.sector5;
+          return o.timerRunning && o.timerSeconds<150;
+        }""", timeout=15_000)
+        page.evaluate("""() => {
+          const s=LYOKO.state,w=s.warriors[0],o=s.sector5;
           LYOKO.keys.add("f");handleTowerInteraction(s,w);
           LYOKO.keys.delete("f");handleTowerInteraction(s,w);
           if(!o.downloading || o.timerRunning) throw Error("Key failed");

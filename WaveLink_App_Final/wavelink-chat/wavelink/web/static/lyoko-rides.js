@@ -249,11 +249,17 @@ function aiRideVehicle(st,w,b,dt) {
   if(w.vehicleT || !rideEligible(a) || !a.corrupt || type==null || (r && r.driver!==w.charId) ||
      b.action==="guard-capture" || b.action==="evade" || rideDistance(a,w)>14) return false;
   if(canWalkToCleanTower(st,a)) return false;
-  const p=(st.pickups||[]).find(p=>p.kind===type && p.cd<=0 && rideDistance(w,p)<9 && rideClearBetween(st,w,p));
-  if(!p) return false;
+  const p=(st.pickups||[]).find(p=>p.kind===type);
+  if(!p || !parkedVehicleVisible(st,p) || (p.space||0)!==vehiclePickupSpace(w) ||
+     (p.ownerSeat!=null && p.ownerSeat!==w.seat)) return false;
+  if(p.waitForOwnerExit) {
+    if(!vehiclePickupNear(p,w)) p.waitForOwnerExit=false;
+    return false;
+  }
+  if(rideDistance(w,p)>=9 || !rideClearBetween(st,w,p)) return false;
   if(rideDistance(w,p)<1.65) {
-    w.vehicleT=1;w.vehicleKind=type;w.vehicleHp=VEHICLE_MAX_HP;
-    p.cd=14;
+    w.vehicleT=1;w.vehicleKind=type;w.vehicleHp=p.hp||VEHICLE_MAX_HP;
+    p.parked=false;p.hp=0;p.cd=14;
     return false;
   }
   stepAIRoute(st,w,p,dt,4.8,"own escort vehicle");

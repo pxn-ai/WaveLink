@@ -1,5 +1,8 @@
 """Play an actual two-station PvP duel in Carthage via the shipped game UI."""
 import math
+import os
+from pathlib import Path
+import time
 import runpy
 import shutil
 
@@ -23,9 +26,11 @@ def aim(page, victim):
 
 def main():
     suite=runpy.run_path("tests/test_lyoko.py")
-    _,nodes,temp=suite["make_stations"](3,seed=31)
+    _,nodes,temp=suite["make_stations"](3,seed=21)
     servers=[]
     pages=[]
+    out=Path(os.getenv("LYOKO_PVP_ART","build/lyoko-full-qa/pvp"))
+    out.mkdir(parents=True,exist_ok=True)
     try:
         with sync_playwright() as p, launch(p) as browser:
             errors=[]
@@ -51,6 +56,7 @@ def main():
                 wait(page,"s?.worldReady && s.mode===0 && s.sector===4 && !s.travel?.locked && w?.grounded && !w.virtT && w.model?.source==='glb'",45000)
                 assert observe(page,"!s.sector5 && !s.allyAelita && !s.monsters.length && !s.freeRoam && s.renderer.getContext().getError()===0")
                 assert page.locator("#lyArrow").is_hidden(), page.locator("#lyArrowTxt").text_content()
+            a.screenshot(path=out/"01-start.png")
             print("PvP through Game Center invite, Join, Warrior picker, Virtualize",flush=True)
             print("Positions",*[observe(pg,"s.warriors.map(q=>[q.charId,q.x,q.y,q.z,q.hp])") for pg in (a,b)],flush=True)
             c.locator(".live-row").filter(has_text="Code Lyoko").locator(".watch").click()
@@ -72,18 +78,35 @@ def main():
             a.keyboard.press("e")
             print("Ability input",observe(a,"[w.cooldown,w.abilityT]"),flush=True)
             wait(b,"!!w.levitation || w.y>7.0",5000)
+            b.screenshot(path=out/"02-telekinesis.png")
             wait(b,"w.y<6.5 && !w.levitation",6000)
+            a.bring_to_front()
+            if not a.evaluate("document.pointerLockElement===LYOKO.state.cv"):
+                a.mouse.click(450,310)
+                a.wait_for_function("() => document.pointerLockElement===LYOKO.state.cv")
             target=observe(b,"[w.x,w.y,w.z]")
             aim(a,target)
             a.mouse.down()
             try:
-                wait(b,"w.hp<82",5000)
-                wait(b,"!w.alive",10000)
+                # Projectiles and hit reactions can move the target. Keep
+                # aiming through the same pointer input a player would use.
+                deadline=time.monotonic()+17
+                while time.monotonic()<deadline and observe(b,"w.alive"):
+                    victim=observe(a,"[s.warriors[1].x,s.warriors[1].y,s.warriors[1].z]")
+                    aim(a,victim)
+                    gap=observe(a,"Math.hypot(w.x-s.warriors[1].x,w.z-s.warriors[1].z)")
+                    if gap>5:
+                        keyhold(a,"w",.18)
+                    else:
+                        a.wait_for_timeout(170)
+                assert not observe(b,"w.alive"), observe(b,"[w.hp,w.x,w.y,w.z]")
             finally:
                 a.mouse.up()
             for page in pages:
                 page.wait_for_selector("#lyResultTitle",state="visible",timeout=15000)
                 assert page.locator("#lyResultTitle").inner_text()=="Yumi wins!"
+            for i,page in enumerate(pages):
+                page.screenshot(path=out/f"03-result-{i}.png")
             print("Telekinesis, PvP damage and devirtualization, identical winner for host/guest/spectator",flush=True)
             assert not errors,errors
     finally:

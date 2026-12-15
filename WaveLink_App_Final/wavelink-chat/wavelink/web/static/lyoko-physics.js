@@ -212,7 +212,7 @@ function worldContacts(st,p,r,h,actor) {
   for (const pk of st.pickups || []) {
     if (pk.kind===3 || pk.cd>0 || (pk.space||0)!==(actor.inTower?1+(actor.towerIndex||0):0) ||
         (!actor.vehicleT && OWN_VEHICLE[actor.charId]===pk.kind && (pk.ownerSeat==null || actor.seat===pk.ownerSeat)) ||
-        st.warriors.some(w=>w.alive && !w.gone && w.vehicleT && OWN_VEHICLE[w.charId]===pk.kind) ||
+        vehicleIsMounted(st,pk.kind) ||
         Math.abs(p.x-pk.x)>5+r || Math.abs(p.z-pk.z)>5+r) continue;
     visitParkedBodies(pk,(x,y,z,pr,ph)=>bodyContact(p,r,h,x,y,z,pr,ph));
   }

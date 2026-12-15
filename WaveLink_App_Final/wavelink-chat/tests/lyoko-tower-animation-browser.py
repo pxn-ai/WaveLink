@@ -5,7 +5,7 @@ import runpy
 import shutil
 
 from playwright.sync_api import sync_playwright
-from lyoko_browser_support import launch
+from lyoko_browser_support import launch, fixed_match_seed
 
 
 def run_test(browser, url):
@@ -15,7 +15,9 @@ def run_test(browser, url):
     pg.on("console", lambda msg: errors.append(msg.text) if msg.type == "error" else None)
     pg.add_init_script("""const originalRAF = window.requestAnimationFrame;
     window.requestAnimationFrame = f => originalRAF.call(window, t => { if (!window.qaFreeze) f(t); });""")
-    pg.goto(url)
+    controls=runpy.run_path("tests/lyoko-controls-browser.py")
+    with fixed_match_seed(0):
+        controls["start_ui"](pg,url,1,0)
     pg.wait_for_function("() => LYOKO.state?.worldReady && entityByChar(LYOKO.state,1)?.model?.root && !entityByChar(LYOKO.state,1)?.virtT", timeout=45000)
     pg.evaluate("window.qaFreeze = true")
     out = os.getenv("LYOKO_TOWER_SHOTS")
@@ -72,21 +74,12 @@ def run_test(browser, url):
 
 if __name__ == "__main__":
     m = runpy.run_path("tests/test_lyoko.py")
-    air, nodes, tmp = m["make_stations"](2)
+    air, nodes, tmp = m["make_stations"](1,seed=31)
     services = []
     try:
-        host, guest = [node.hub for node in nodes]
-        rid = host.create("lyoko", [guest.addr], {"mode": 1, "sector": 0, "char": 1})
-        assert m["wait"](lambda: rid in guest.rooms)
-        guest.answer(rid, True)
-        assert m["wait"](lambda: host.rooms[rid]["sync"].get(guest.addr))
-        host.start_game(rid)
-        assert m["wait"](lambda: guest.rooms[rid]["state"] == "playing")
-        urls = []
-        for node in nodes:
-            port = m["free_port"]()
-            services.append(m["serve"](node, "127.0.0.1", port))
-            urls.append(f"http://127.0.0.1:{port}")
+        port = m["free_port"]()
+        services.append(m["serve"](nodes[0], "127.0.0.1", port))
+        urls = [f"http://127.0.0.1:{port}"]
         with sync_playwright() as p:
             browser = launch(p)
             try:

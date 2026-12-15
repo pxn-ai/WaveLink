@@ -152,3 +152,26 @@ for(const id of [0,2,3,4]) {
   }
   console.log("PASS rejection, stale request, expiry, death, tower arrival and capture");
 }
+
+{
+  const {st,driver,passenger}=fixture(0,{ai:true,corrupt:true});
+  st.colliders[0].minX=-14; // no ground route to the destination
+  driver.vehicleT=0;
+  const p={kind:0,x:0,y:0,z:0,cd:0,space:2,hp:71,parked:true,ownerSeat:0};
+  st.pickups=[p];
+  aiRideVehicle(st,driver,{},1/60);
+  assert(!driver.vehicleT,"parked hull in a different realm is not available");
+  p.space=0;p.ownerSeat=1;
+  aiRideVehicle(st,driver,{},1/60);
+  assert(!driver.vehicleT,"possessed driver cannot bypass parked hull seat");
+  p.ownerSeat=0;p.waitForOwnerExit=true;
+  aiRideVehicle(st,driver,{},1/60);
+  assert(!driver.vehicleT,"still needs to leave the pickup radius");
+  driver.x=4;aiRideVehicle(st,driver,{},1/60);
+  assert(!p.waitForOwnerExit);
+  driver.x=0;aiRideVehicle(st,driver,{},1/60);
+  assert(driver.vehicleT && driver.vehicleHp===71 && !p.parked,"authorized remount uses the damaged hull");
+  st.warriors=[];st.orphans=[driver];p.cd=0;
+  assert(!parkedVehicleVisible(st,p),"a mounted possessed orphan still occupies the hull slot");
+  console.log("PASS possessed drivers respect ownership, realm and 71-LP parked hulls");
+}

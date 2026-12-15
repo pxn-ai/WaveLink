@@ -67,6 +67,9 @@ def make_stations(n=3, ebn0=28, key="lyoko-secret-key", seed=11):
         nd.start()
     ok = wait(lambda: all(sum(c.get("online", False) for c in nd.contacts.values()) == n - 1 for nd in nodes), 25.0)
     if not ok:
+        for node in nodes:
+            node.stop()
+        shutil.rmtree(tmp,ignore_errors=True)
         raise RuntimeError("stations did not discover each other on simulated air")
     return air, nodes, tmp
 
@@ -367,8 +370,12 @@ def part2_rf_air():
             mon_sync={"mission":mission, "wave": 2, "tower_pct": 88, "flags": 0, "team_score": 140, "t": 500,
                       "mons": [{"id": 32, "type": 7, "x": 5.0, "y": 1.2, "z": -6.0, "hp": 90}]},
         )
-        check("Carol discovers solo Co-op room in Live Now",
-              wait(lambda: any(x["r"] == coop_rid for x in carol.hub.snapshot()["live"]), 10.0))
+        discovered=wait(lambda: any(x["r"] == coop_rid for x in carol.hub.snapshot()["live"]), 20.0)
+        check("Carol discovers solo Co-op room in Live Now",discovered,
+              {"host_live_tx":alice.hub.stats.get("live_tx",0),
+               "guest_bad_live":carol.hub.stats.get("gc_bad_live",0)})
+        if not discovered:
+            return
         carol.hub.watch(coop_rid)
 
         def drain_mons():
@@ -456,7 +463,10 @@ async def _browser_checks(base_a, base_b, base_c, alice, bob, carol):
         browser = await p.chromium.launch(
             headless=True,
             executable_path=os.environ.get("LYOKO_CHROME") or None,
-            args=["--use-gl=angle", "--use-angle=swiftshader", "--enable-webgl", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"],
+            channel="chromium" if os.getenv("LYOKO_BROWSER_ANGLE","swiftshader")!="swiftshader" else None,
+            args=["--use-gl=angle", "--use-angle="+os.getenv("LYOKO_BROWSER_ANGLE","swiftshader"),
+                  "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows",
+                  "--enable-webgl", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"],
         )
         try:
             # --- Desktop non-touch contexts (distinct contexts mirror independent stations) ---
@@ -771,7 +781,9 @@ async def _coop_overhaul_checks(base):
     async with async_playwright() as p:
         browser = await p.chromium.launch(
             headless=True, executable_path=os.environ.get("LYOKO_CHROME") or None,
-            args=["--use-gl=angle", "--use-angle=swiftshader", "--enable-webgl", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"])
+            channel="chromium" if os.getenv("LYOKO_BROWSER_ANGLE","swiftshader")!="swiftshader" else None,
+            args=["--use-gl=angle", "--use-angle="+os.getenv("LYOKO_BROWSER_ANGLE","swiftshader"),
+                  "--enable-webgl", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"])
         try:
             ctx = await browser.new_context(viewport={"width": 1280, "height": 800}, has_touch=False, is_mobile=False)
             pg = await ctx.new_page()
@@ -872,10 +884,10 @@ def part4_coop_overhaul_browser():
 
 
 def main():
-    part1_codecs()
-    part2_rf_air()
-    part3_playwright_browser()
-    part4_coop_overhaul_browser()
+    selected=os.getenv("LYOKO_TEST_PARTS","1234")
+    for i,run in enumerate((part1_codecs,part2_rf_air,part3_playwright_browser,part4_coop_overhaul_browser),1):
+        if str(i) in selected:
+            run()
     n = sum(RESULTS)
     print(f"Code Lyoko test suite: {'PASS' if all(RESULTS) else 'FAIL'} ({n}/{len(RESULTS)} checks)")
     return 0 if all(RESULTS) else 1

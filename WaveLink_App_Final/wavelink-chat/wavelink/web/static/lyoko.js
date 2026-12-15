@@ -1452,11 +1452,13 @@ function wireControls(st) {
     };
     joy.addEventListener("pointerup", endJoy);
     joy.addEventListener("pointercancel", endJoy);
+    joy.addEventListener("lostpointercapture", endJoy);
   }
   if (look) {
     look.addEventListener("pointerdown", (e) => {
       e.preventDefault(); st.lookTouch.pid = e.pointerId;
       st.lookTouch.x = e.clientX; st.lookTouch.y = e.clientY;
+      try { look.setPointerCapture(e.pointerId); } catch (err) {}
     });
     look.addEventListener("pointermove", (e) => {
       if (e.pointerId !== st.lookTouch.pid) return;
@@ -1476,6 +1478,7 @@ function wireControls(st) {
     const endLook = (e) => { if (e.pointerId === st.lookTouch.pid) st.lookTouch.pid = null; };
     look.addEventListener("pointerup", endLook);
     look.addEventListener("pointercancel", endLook);
+    look.addEventListener("lostpointercapture", endLook);
   }
   const bindHold = (id, key, onDown) => {
     const el = st.box.querySelector(id);
