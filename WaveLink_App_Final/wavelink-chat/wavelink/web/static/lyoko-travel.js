@@ -259,8 +259,7 @@ class Sector5TravelSequence {
     this.roster=st.mission?.roster;
     this.art=null;
     for(const m of st.monsters) removeMonsterModel(st,m);
-    for(const group of [st.projectiles,st.fxPulses,st.voxels])
-      for(const item of group||[]) item.mesh?.removeFromParent();
+    clearLyokoCombatEffects(st);
     for(const obj of [st.exterior,st.interior]) {
       if(obj) {obj.removeFromParent();disposeLyokoObject(obj,st);}
     }

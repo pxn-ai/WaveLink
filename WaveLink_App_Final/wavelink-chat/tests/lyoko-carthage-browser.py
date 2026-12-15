@@ -29,6 +29,7 @@ def check_mission(page, scenario, out):
             assert page.evaluate("LYOKO.state.renderer.getContext().getError()===0")
             if t == 3.2:
                 assert page.evaluate("LYOKO.state.carthage.dissolveFront.value>0 && LYOKO.state.carthage.mood.value.x<0.5")
+                page.screenshot(path=str(out / "Sector5_Core_Loss.png"), timeout=60000)
         page.wait_for_function("() => LYOKO.state.ending?.done && !LYOKO.state.dom.modal.hidden", timeout=15000)
         assert page.inner_text("#lyResultTitle") == "Game Over"
         page.click("[data-ending=REMATCH]")
@@ -79,7 +80,8 @@ def check_mission(page, scenario, out):
           return layers.length===3 && layers[0].offsetWidth===0 && layers[1].offsetWidth>0;
         }""")
         # Allow the previous wave's destruction effects to clear the balcony.
-        page.wait_for_function("time => LYOKO.state.elapsed > time + 1.3", arg=page.evaluate("LYOKO.state.elapsed"))
+        page.wait_for_function("time => LYOKO.state.elapsed > time + 1.3",
+                               arg=page.evaluate("LYOKO.state.elapsed"), timeout=120000)
         assert "Possessed William" in page.locator("#lySub").inner_text()
         page.screenshot(path=str(out / "Sector5_Boss.png"))
         page.evaluate("""() => {
@@ -104,8 +106,9 @@ def check_mission(page, scenario, out):
           if(entranceTower(s,ciProbe)>=0 || towerInteraction(s,ciProbe)==="enter")
             throw Error("Celestial Interface misclassified as Tower");
           s.travel.tick();
-          if(!s.monsters.some(m=>m.alive && m.s5Role==="PLAYER_HUNTER") || o.timerRunning)
-            throw Error("KEY_RUN should spawn Arena hunters before gateway/timer");
+          if(!s.monsters.some(m=>m.alive && m.s5Role==="PLAYER_HUNTER") || o.timerRunning ||
+             Object.values(s.carthage.traps).some(t=>t.d!==t.offsets[0]))
+            throw Error("KEY_RUN hunters should start with the timer and traps parked");
           Object.assign(w,{x:26,y:26,z:-46});
           o.step(.05);
           if(!o.timerRunning || o.timerSeconds>=150) throw Error("Clock did not start");
@@ -143,6 +146,7 @@ def check_mission(page, scenario, out):
         assert page.inner_text("#lyResultTitle") == "Game Over"
         assert page.locator("[data-ending=REMATCH]").is_visible()
         assert page.locator("[data-ending=LOBBY]").is_visible()
+        page.screenshot(path=str(out / "Sector5_Drain_Loss.png"))
         page.click("[data-ending=REMATCH]")
         page.wait_for_function("() => LYOKO.state?.worldReady && LYOKO.state.round===2 && !LYOKO.state.matchOver && LYOKO.state.carthage?.mood?.value?.x===1", timeout=45000)
         page.evaluate("() => { if(window._origNow) GC.now=window._origNow; }")
@@ -156,12 +160,13 @@ def check_mission(page, scenario, out):
         page.wait_for_function("() => LYOKO.state.ending?.active && LYOKO.state.ending?.result", timeout=15000)
         page.evaluate("() => window._frameAt=2.8")
         page.wait_for_function("() => LYOKO.state.ending.age>=2.79 && LYOKO.state.renderer.getContext().getError()===0", timeout=15000)
+        page.screenshot(path=str(out / "Sector5_Maze_Loss.png"))
         page.evaluate("() => window._frameAt=6.2")
         page.wait_for_function("() => LYOKO.state.ending?.done && !LYOKO.state.dom.modal.hidden", timeout=15000)
         assert page.inner_text("#lyResultTitle") == "Game Over"
         page.click("[data-ending=REMATCH]")
         page.evaluate("() => { if(window._origNow) GC.now=window._origNow; }")
-        page.wait_for_function("() => LYOKO.state?.worldReady && LYOKO.state.round===3 && !LYOKO.state.matchOver && LYOKO.state.carthage?.mood?.value?.x===1", timeout=60000)
+        page.wait_for_function("() => LYOKO.state?.worldReady && LYOKO.state.round===3 && !LYOKO.state.matchOver && LYOKO.state.carthage?.mood?.value?.x===1 && LYOKO.state.travel?.gate===1 && !LYOKO.state.travel.locked", timeout=90000)
         assert page.evaluate("""() => {
           window._origNow=GC.now;
           window._frameAt=0;
@@ -172,6 +177,7 @@ def check_mission(page, scenario, out):
         page.evaluate("() => window._frameAt=5.5")
         page.wait_for_function("() => LYOKO.state.ending?.done && !LYOKO.state.dom.modal.hidden", timeout=15000)
         assert page.inner_text("#lyResultTitle") == "Victory"
+        page.screenshot(path=str(out / "Sector5_Key_Win.png"))
         page.click("[data-ending=FREE_ROAM]")
         page.wait_for_function("() => LYOKO.state.freeRoam && !LYOKO.state.matchOver && LYOKO.state.dom.modal.hidden", timeout=30000)
         page.evaluate("() => { if(window._origNow) GC.now=window._origNow; }")

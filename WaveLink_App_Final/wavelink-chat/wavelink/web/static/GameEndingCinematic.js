@@ -141,8 +141,10 @@ class GameEndingCinematic {
           if(!this.cast.length && aelita) this.cast.push({w:aelita,x:aelita.x,y:aelita.y,z:aelita.z,at:2.3});
           this.duration=5.8;
         } else if(this.kind===LY_S5_ENDINGS.MAZE_LOSS) {
-          const focusW=this.cast[0]?.w;
-          if(focusW) this.site={x:focusW.x,y:focusW.y,z:focusW.z};
+          // The whole squad can retreat to the Arena before the timer ends.
+          // The maze collapses in the Core Zone, not around an Arena player.
+          const focus=this.cast.find(c=>c.z < -22.05 && c.y>=10 && c.y<=40);
+          if(focus) this.site={x:focus.x,y:focus.y,z:focus.z};
           this.duration=5.6;
         } else {
           this.duration=6.4;
@@ -154,10 +156,7 @@ class GameEndingCinematic {
           st.sector5.syncScene?.();
         }
       }
-      for(const list of [st.projectiles,st.fxPulses,st.voxels]) {
-        for(const item of list||[]) item.mesh?.removeFromParent();
-        if(list) list.length=0;
-      }
+      clearLyokoCombatEffects(st);
       if(!st.webgl) return;
       this.fx=new CarthageEndingFX(st,this);
       for(const w of missionEntities(st)) {
@@ -213,10 +212,7 @@ class GameEndingCinematic {
         this.cast.push({w,x:x/100,y:y/100,z:z/100,at});
       }
     }
-    for(const list of [st.projectiles,st.fxPulses,st.voxels]) {
-      for(const item of list||[]) item.mesh?.removeFromParent();
-      if(list) list.length=0;
-    }
+    clearLyokoCombatEffects(st);
     if(!st.webgl) return;
     this.fx=new LyokoEndingFX(st,this);
     for(const w of missionEntities(st)) {
@@ -340,6 +336,8 @@ class GameEndingCinematic {
     if(st.worldReady) {
       for(const m of st.monsters) {m.alive=false;removeMonsterModel(st,m);}
       st.monsters=[];
+      // Cinematics pause the simulator; do not resume old live shots in free-roam.
+      clearLyokoCombatEffects(st);
       for(const w of st.orphans) disposeEntityModel(st,w);
       st.orphans=[];st.orphanRemoval=[];
       Object.assign(st.mission,{phase:LY_PHASE.clear,target:255,converted:[],code:0,arrived:false});
@@ -355,7 +353,7 @@ class GameEndingCinematic {
             inTower:false,vx:0,vy:0,vz:0,vehicleT:0,flags:FLAG_ALIVE|FLAG_GROUNDED});
           if(w.disposed) {w.disposed=false;loadEntityModel(st,w);}
         }
-        Object.assign(w,{corrupt:false,capture:null,recoverHold:false,missionPosition:null,passengerOf:null,rideCarrying:null,
+        Object.assign(w,{corrupt:false,capture:null,recoverHold:false,missionPosition:null,passengerOf:null,rideCarrying:null,rideFalling:false,
           remote:null,codeTime:0,frozenT:0,venomT:0,virtT:0,levitation:null});
       }
       st.mission.roster=newRoster(st);
@@ -390,7 +388,7 @@ window.playSector5Ending=(kind="CORE_WIN")=>{
   };
   const entry=map[kind] || Object.entries(LY_S5_ENDINGS).map(([k,v])=>v===kind?map[k]:null).find(Boolean);
   if(!entry || !st?.ending || !st.isHost || st.spec || !st.worldReady || !st.carthage || !st.sector5 ||
-     st.matchOver || st.freeRoam) return false;
+     st.matchOver || st.freeRoam || st.travel?.locked) return false;
   const [won,reason,ending]=entry;
   if(st.travel) st.travel.started=true;
   st.sector5.status=won?"VICTORY":"DEFEAT";
@@ -409,7 +407,7 @@ window.playEnding=code=>{
   const st=LYOKO.state;
   if(code && !["CODE_LYOKO","CODE_XANA"].includes(code)) return window.playSector5Ending(code);
   if(!st?.ending || !st.isHost || st.spec || !st.worldReady || !st.terrain || st.matchOver ||
-     st.freeRoam || st.travel?.locked || !["CODE_LYOKO","CODE_XANA"].includes(code)) return false;
+     st.freeRoam || st.travel?.locked || st.wayTravel?.locked || !["CODE_LYOKO","CODE_XANA"].includes(code)) return false;
   if(code==="CODE_LYOKO") finishMatch(st,"Lyoko Warriors","Code Lyoko accepted. Tower deactivated.",LY_END_WIN);
   else finishMatch(st,"X.A.N.A.","Code XANA accepted. Sector destroyed.",LY_END_LOSS);
   return true;
@@ -664,7 +662,6 @@ class LyokoEndingFX {
   dispose() {
     const st=this.st;
     this.root.removeFromParent();
-    this.root.traverse(o=>{if(o.isInstancedMesh) o.dispose();});
     disposeLyokoObject(this.root,st);
     for(const [o,mat,shadow] of this.saved) {o.material=mat;o.castShadow=shadow;}
     for(const copy of this.variants.values()) copy.dispose();
@@ -963,7 +960,6 @@ class CarthageEndingFX {
   dispose() {
     const st=this.st;
     this.root.removeFromParent();
-    this.root.traverse(o=>{if(o.isInstancedMesh) o.dispose();});
     disposeLyokoObject(this.root,st);
     for(const [o,vis,scale] of this.savedVis) {o.visible=vis;o.scale.copy(scale);}
     if(this.c) {

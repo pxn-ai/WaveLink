@@ -3,6 +3,7 @@ import runpy
 import shutil
 
 from playwright.sync_api import sync_playwright
+from lyoko_browser_support import launch
 
 
 def run_test(browser, urls, host, guest, rid):
@@ -18,6 +19,7 @@ def run_test(browser, urls, host, guest, rid):
 
     def both(cond, timeout=45000):
         for pg in pages:
+            pg.bring_to_front()
             try:
                 pg.wait_for_function("() => " + cond, timeout=timeout)
             except Exception:
@@ -126,11 +128,7 @@ if __name__ == "__main__":
             services.append(m["serve"](node, "127.0.0.1", port))
             urls.append(f"http://127.0.0.1:{port}")
         with sync_playwright() as p:
-            browser = p.chromium.launch(args=[
-                "--use-gl=angle", "--use-angle=swiftshader",
-                "--enable-webgl", "--enable-unsafe-swiftshader",
-                "--ignore-gpu-blocklist",
-            ])
+            browser = launch(p)
             try:
                 run_test(browser, urls, host, guest, rid)
             finally:

@@ -22,6 +22,11 @@ const WT_FORMATION = Object.freeze([
   [1.65, 0.85],
 ]);
 
+function wtApertureOpen(state, age) {
+  return (state === "WAY_TOWER_DROP" && age >= WT_DROP_SEC * 0.30) ||
+    (state === "WAY_TOWER_ARRIVE" && age < WT_ARRIVE_SEC * 0.59);
+}
+
 function wtEase(x) {
   const u = clamp(x, 0, 1);
   return u * u * (3 - 2 * u);
@@ -271,6 +276,9 @@ class WayTowerTravelFX {
     const arrive = state === "WAY_TOWER_ARRIVE";
     const stream = state === "WAY_TOWER_STREAM";
 
+    const aperture = wtApertureOpen(state, t);
+    if (this.st.lowerDisk) this.st.lowerDisk.visible = !aperture;
+    if (this.st.lowerTravelDisk) this.st.lowerTravelDisk.visible = aperture;
     this.shaftRoot.visible = drop || arrive;
     if (this.shaftRoot.visible) {
       this.shaftMat.uniforms.uTime.value = this.st.elapsed;
@@ -330,9 +338,9 @@ class WayTowerTravelFX {
         lerp(viewer.z + 3.6, viewer.z * 0.45 + 2.4, dive)
       );
       const look = new THREE.Vector3(
-        viewer.x * 0.45,
-        viewer.y - lerp(0.5, 11.5, dive),
-        viewer.z * 0.6
+        viewer.x * 0.75,
+        viewer.y + 1.1 - 3.6 * dive,
+        viewer.z - lerp(0.4, 1.25, dive)
       );
       cam.up.set(0, 1, 0);
       cam.position.copy(desired);
@@ -411,6 +419,9 @@ class WayTowerTravelFX {
   dispose() {
     this.shaftRoot?.removeFromParent();
     this.streamRoot?.removeFromParent();
+    this.streaks?.dispose();
+    if (this.st.lowerDisk) this.st.lowerDisk.visible = true;
+    if (this.st.lowerTravelDisk) this.st.lowerTravelDisk.visible = false;
     for (const g of this._geos || []) g?.dispose?.();
     for (const m of this._mats || []) m?.dispose?.();
     this._geos = [];
@@ -530,6 +541,7 @@ class WayTowerTravelSequence {
       if (!this.loading) this.changeWorld(trip.targetSector, ms);
       return true;
     }
+    if (trip.state === "WAY_TOWER_STREAM" && trip.world !== st.sector) return true;
     if (trip.state === "WAY_TOWER_ARRIVE" && st.sector !== trip.world) {
       if (!this.loading && trip.serial >= this.serial) this.changeWorld(trip.world, ms);
       return true;
@@ -952,6 +964,8 @@ class WayTowerTravelSequence {
       towerPct: st.towerPct ?? 100,
       mission: st.mission ? {
         phase: st.mission.phase,
+        encounter: st.mission.encounter,
+        unlockAt: st.mission.unlockAt,
         target: st.mission.target,
         divert: !!st.mission.divert,
         converted: (st.mission.converted || []).slice(),
@@ -985,6 +999,8 @@ class WayTowerTravelSequence {
         hp: st.allyAelita.hp,
         alive: !!st.allyAelita.alive,
         corrupt: !!st.allyAelita.corrupt,
+        cooldown: st.allyAelita.cooldown || 0,
+        fireCd: st.allyAelita.fireCd || 0,
       } : null,
     };
   }
@@ -1055,6 +1071,8 @@ class WayTowerTravelSequence {
         hp: saved.ally.hp,
         alive: saved.ally.alive,
         corrupt: saved.ally.corrupt,
+        cooldown: saved.ally.cooldown, fireCd: saved.ally.fireCd,
+        brain: null, aiFlight: null, abilityT: 0,
         inTower: !saved.ally.corrupt,
         towerIndex: 1,
         navRoute: null,
@@ -1072,14 +1090,16 @@ class WayTowerTravelSequence {
       st.mission.converted = (saved.mission.converted || []).slice();
       st.mission.divert = saved.mission.divert;
       st.mission.age = 0;
-      if (saved.freeRoam || saved.deactivated || saved.mission.phase === LY_PHASE.clear) {
+      st.mission.encounter = saved.mission.encounter;
+      st.mission.unlockAt = saved.mission.unlockAt;
+      if (saved.freeRoam || saved.deactivated) {
         st.deactivated = true;
         st.mission.phase = LY_PHASE.clear;
         st.mission.target = 255;
         if (st.towers?.[0]) st.towers[0].activated = false;
         st.monsters = [];
       } else {
-        st.mission.phase = saved.mission.phase === LY_PHASE.possessed ? LY_PHASE.possessed : LY_PHASE.waiting;
+        st.mission.phase = [LY_PHASE.possessed, LY_PHASE.clear].includes(saved.mission.phase) ? saved.mission.phase : LY_PHASE.waiting;
         st.mission.target = saved.mission.phase === LY_PHASE.possessed ? saved.mission.target : 255;
         if (st.isHost && st.mode === 1 && !st.monsters.length && typeof spawnMonstersForWave === "function") {
           spawnMonstersForWave(st, st.wave);

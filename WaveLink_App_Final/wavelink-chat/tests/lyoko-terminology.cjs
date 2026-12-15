@@ -190,6 +190,11 @@ function fixture(mode=1) {
   try{t0.towerType="WAY_TOWER";}catch(_){}
   assert.equal(t0.towerType,"TOWER");
   assert.equal(w0.towerType,"WAY_TOWER");
+  const interfaceMarker={roomName:"08_Celestial_Interface",x:0,y:81.982,z:-79};
+  assert.equal(getTowerType(interfaceMarker),null);
+  assert.equal(towerSmokeHex(interfaceMarker,true),null);
+  assert.equal(towerKindLabel(interfaceMarker),"Celestial Interface");
+  assert.equal(entranceTower({towers:[interfaceMarker]},interfaceMarker),-1);
   assert.equal(towerSmokeHex(t0,true),0xff2a3c);
   assert.equal(towerSmokeHex(t0,false),0x2b8cff);
   assert.equal(towerSmokeHex(w0,false),0x00d4b4);
@@ -212,7 +217,13 @@ function fixture(mode=1) {
   st.elapsed=2.2;
   a.codeTime=1.1;
   assert.equal(resolveTerminalSequence(st,{towerIndex:0,y:LY_INTERIOR_Y}).mode,"CODE_LYOKO");
-  Object.assign(a,{towerIndex:1,corrupt:true,codeTime:0.6});
+  Object.assign(a,{towerIndex:1,corrupt:true,codeTime:0});
+  assert.equal(resolveTerminalSequence(st,{towerIndex:1,y:LY_INTERIOR_Y}).mode,"IDLE","approaching while possessed does not enter a code");
+  a.codeTime=.6;
   assert.equal(resolveTerminalSequence(st,{towerIndex:1,y:LY_INTERIOR_Y}).mode,"CODE_XANA");
+  a.codeTime=0;
+  assert.equal(resolveTerminalSequence(st,{towerIndex:1,y:LY_INTERIOR_Y}).mode,"IDLE","interrupting code clears the terminal");
+  Object.assign(a,{towerIndex:0,corrupt:false,codeTime:0});
+  assert.equal(resolveTerminalSequence(st,{towerIndex:0,y:LY_INTERIOR_Y}).chars,1,"a new tower visit starts a fresh greeting");
 }
 console.log("Lyoko terminology, HUD transitions and result compatibility passed.");
