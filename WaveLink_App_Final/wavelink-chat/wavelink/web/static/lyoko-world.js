@@ -24,6 +24,12 @@ function isWayTowerSite(st, index = 0) {
   return !!(st && st.sector < 4 && !st.carthage && getTowerType(st.towers?.[index]) === LY_TOWER_TYPES.WAY_TOWER);
 }
 
+// Only the host's accepted Keep Exploring choice unlocks sector changes.
+// Waiting/quiet missions and a just-finished defeat are not Free-Roam.
+function canTravelBetweenLyokoSectors(st) {
+  return !!(st?.mode===1 && st.freeRoam && !st.matchOver);
+}
+
 function makeTowerSite(site, towerType = LY_TOWER_TYPES.TOWER, activated = false) {
   const fixedType = towerType === LY_TOWER_TYPES.WAY_TOWER ? LY_TOWER_TYPES.WAY_TOWER : LY_TOWER_TYPES.TOWER;
   const out = { x: site.x, y: site.y, z: site.z, activated: !!activated };
@@ -194,7 +200,10 @@ async function openLyokoWorld(st, room, sector=st.sector) {
     for (const obj of [map,tower,chamber]) disposeLyokoObject(obj);
     return;
   }
-  if(changing) (st.wayTravel?.changingWorld ? st.wayTravel : st.travel).replaceWorld(sector);
+  if(changing) {
+    storeLocalVehicleParking(st);
+    (st.wayTravel?.changingWorld ? st.wayTravel : st.travel).replaceWorld(sector);
+  }
   const base=st.disposables?.length||0;
   st.towerSolid=towerSolid; st.carthageSolid=carthageSolid;
   st.sectorInfo = LY_SECTORS[st.sector];
@@ -312,6 +321,7 @@ async function openLyokoWorld(st, room, sector=st.sector) {
   if (st.wayTravel?.changingWorld) st.wayTravel.onWorldRebuilt();
   else st.travel?.mount(sync?.mission?.travel);
   if (!st.wayTravel?.changingWorld) st.wayTravel?.mount(sync?.mission?.travel);
+  if(!changing) restoreLocalVehicleParking(st,st.warriors[st.meSeat]);
   st.worldReady=true;
   // The Carthage AI navigator (~0.3 s to build) is prepared while the team virtualizes,
   // rather than the first time an AI warrior needs a route.
@@ -838,7 +848,7 @@ function towerInteraction(st,w) {
     if (!upper && isWayTowerSite(st,w.towerIndex)) {
       if (r < 1.35) return "ascend";
       if (w.z > 3.3) return "exit";
-      if (!w.corrupt && !w.ai && st.wayTravel) return "wayTravel";
+      if (!w.corrupt && !w.ai && st.wayTravel && canTravelBetweenLyokoSectors(st)) return "wayTravel";
     }
     if (r < 1.9) return upper ? "descend" : "ascend";
     if (!upper && w.z>3.3) return "exit";
@@ -896,6 +906,7 @@ function handleTowerInteraction(st,w) {
       const site=st.towers[siteIndex];
       const keepVehicle=isWayTowerSite(st,siteIndex);
       const isManta=keepVehicle && w.vehicleT>0 && w.vehicleKind===4;
+      if (!keepVehicle && w.vehicleT) dismountWarrior(st);
       w.inTower=action==="enter";
       w.x=w.inTower?0:site.x; w.z=w.inTower?(isManta?3.2:4.5):site.z+(isManta?7.2:5.9);
       w.y=w.inTower?LY_INTERIOR_Y:(groundHeightAt(st,w.x,site.y+.8,w.z,0)??site.y);

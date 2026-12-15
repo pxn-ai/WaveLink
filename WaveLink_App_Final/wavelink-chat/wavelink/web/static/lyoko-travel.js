@@ -56,6 +56,7 @@ class Sector5TravelSequence {
 
   receive(s,force=false) {
     if(!s || (!force && (this.ownsClock || s.serial<this.serial))) return;
+    if(!canTravelBetweenLyokoSectors(this.st) && ["SCIPIO","TUNNEL_OPENING","TUNNEL_EXIT","SURFACE_ARRIVAL"].includes(s.state)) return;
     if(String(s.state||"").startsWith("WAY_TOWER_")) {
       this.serial=Math.max(this.serial,s.serial||0);
       this.state="SURFACE";
@@ -118,14 +119,15 @@ class Sector5TravelSequence {
   }
   action(w) {
     if(this.st.mode!==1 || this.locked || !w || w.inTower || w.carthageTrip || !w.alive || w.gone) return "";
-    if(this.st.sector!==4) return this.atEdge(w)?"scipio":"";
+    const mayTravel=canTravelBetweenLyokoSectors(this.st);
+    if(this.st.sector!==4) return mayTravel && this.atEdge(w)?"scipio":"";
     if(this.onCar(w)) return this.canAscend?"ascent":"liftLocked";
-    if(this.onDeck(w)) return "extract";
+    if(mayTravel && this.onDeck(w)) return "extract";
     return "";
   }
   request(kind,target=0) {
     const st=this.st,w=st.warriors[st.meSeat];
-    if(st.spec || !w?.alive || this.locked) return;
+    if(st.spec || !w?.alive || this.locked || (kind!==S5_TRIP.lift && !canTravelBetweenLyokoSectors(st))) return;
     this.menu(false);
     if(this.ownsClock) this.accept(w,w,kind,target);
     else queueEv(st,{k:"sector_trip",by:w.seat,tgt:255,v1:kind,v2:target,a:w.x,b:w.y,c:w.z});
@@ -135,14 +137,14 @@ class Sector5TravelSequence {
     if(st.mode!==1 || !this.ownsClock || this.locked || st.matchOver || !w?.alive || w.gone || !p ||
        w.inTower || w.carthageTrip || missionControlsWarrior(st,w) ||
        (p!==w && (p.char_id!==w.charId || !(p.flags&FLAG_ALIVE) || (p.flags&FLAG_INTERIOR)))) return;
-    if(kind===S5_TRIP.enter && this.state==="SURFACE" && this.atEdge(p) &&
+    if(kind===S5_TRIP.enter && canTravelBetweenLyokoSectors(st) && this.state==="SURFACE" && this.atEdge(p) &&
        !missionEntities(st).some(a=>a.corrupt || missionControlsWarrior(st,a))) {
       this.origin=[p.x,p.y,p.z];
       this.started=false;
       this.enter("SCIPIO",4);
     } else if(kind===S5_TRIP.lift && st.carthage && this.canAscend && this.onCar(p) && st.carthage.lift.maxY===38) {
       this.enter("ELEVATOR_ASCENT");
-    } else if(kind===S5_TRIP.exit && st.carthage && this.onDeck(p) && S5_TUNNELS[target]) {
+    } else if(kind===S5_TRIP.exit && canTravelBetweenLyokoSectors(st) && st.carthage && this.onDeck(p) && S5_TUNNELS[target]) {
       this.enter("TUNNEL_OPENING",target);
     }
   }
@@ -219,7 +221,7 @@ class Sector5TravelSequence {
 
   async changeWorld(sector,packet) {
     const st=this.st;
-    if(this.loading || sector===st.sector) return;
+    if(this.loading || sector===st.sector || !canTravelBetweenLyokoSectors(st)) return;
     this.loading=true;
     st.worldReady=false;
     st.pendingMonSync=packet||null;
@@ -297,29 +299,25 @@ class Sector5TravelSequence {
     el.className="ly-transit";
     el.innerHTML='<div class="ly-warp"></div><div class="ly-flight" hidden aria-live="polite"></div>'+
       '<div class="ly-exits" hidden role="dialog" aria-label="Data Tunnel destination">'+
-      '<h3>Choose a Data Tunnel</h3><p>Extracting now ends the unfinished objective for everyone.</p>'+
+      '<h3>Choose a Data Tunnel</h3>'+
       ["＋X","−X","＋Y","−Y"].map((axis,i)=>
         '<button type="button" data-way="'+i+'"><b>'+(i+1)+'</b>'+LY_SECTORS[i].name+'<small>'+axis+'</small></button>').join("")+
-      '<button type="button" data-finish hidden>End mission</button><button type="button" data-close>Cancel</button></div>';
+      '<button type="button" data-close>Cancel</button></div>';
     st.dom.roomEl.append(el);
     this.warp=el.children[0];this.label=el.children[1];this.panel=el.children[2];
     this.panel.onclick=e=>{
       const b=e.target.closest("button");
       if(!b) return;
       if(b.hasAttribute("data-way")) this.request(S5_TRIP.exit,+b.dataset.way);
-      else if(b.hasAttribute("data-finish") && st.isHost && st.sector5?.status==="VICTORY") {
-        this.menu(false);
-        finishMatch(st,"Lyoko Warriors",st.sector5.reason);
-      } else this.menu(false);
+      else this.menu(false);
     };
   }
 
   menu(show) {
     if(!this.panel) return;
+    show=show && canTravelBetweenLyokoSectors(this.st);
     this.panel.hidden=!show;
     if(show) {
-      this.panel.querySelector("p").hidden=this.st.sector5?.status!=="ACTIVE";
-      this.panel.querySelector("[data-finish]").hidden=!this.st.isHost||this.st.sector5?.status!=="VICTORY";
       if(document.pointerLockElement===this.st.cv) document.exitPointerLock?.();
       LYOKO.clearInputs();
     }
@@ -367,12 +365,14 @@ class Sector5TravelSequence {
     if(stage==="TRANSPORTER") {
       if(st.carthage) this.enter("TRANSPORTER_IN");
       else {
+        if(!canTravelBetweenLyokoSectors(st)) return false;
         const w=st.warriors[st.meSeat];
+        if(!w?.alive) return false;
         this.origin=[w.x,w.y,w.z];
         this.enter("SCIPIO",4);
       }
     } else if(st.carthage && stage==="ELEVATOR") this.enter("ELEVATOR_ASCENT");
-    else if(st.carthage && stage==="TUNNEL") this.enter("TUNNEL_OPENING",target);
+    else if(st.carthage && stage==="TUNNEL" && canTravelBetweenLyokoSectors(st)) this.enter("TUNNEL_OPENING",target);
     else return false;
     return true;
   }

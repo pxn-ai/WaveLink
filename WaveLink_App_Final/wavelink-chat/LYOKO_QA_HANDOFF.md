@@ -58,3 +58,18 @@ Both user Markdown specs were reread. Baseline still `7edfa461206818397bcdefc22f
 - Commands: activate radio Conda, export `PYTHONPATH=.`, `PYTHONDONTWRITEBYTECODE=1` and `LYOKO_BROWSER_ANGLE=metal`, then run the scripts above from this checkout. `node --check` passed on the Lyoko JS, all nine browser workload Python files parsed, and `git diff --check` passed. Live captures: `build/lyoko-control-playtest/`; previous staged captures: `build/lyoko-qa-20261215/`.
 
 - `LYOKO_KEY_EXTRACT=1 python tests/lyoko-carthage-controls-browser.py` also passed: virtualized into Ice, pressed F on an actual edge to call SCIPIO, navigated the Key mission, rode the elevator, opened the Data Tunnel selector with F, and chose Mountain. Mountain loaded a live surface objective, not Free-Roam. Capture: `build/lyoko-control-playtest/scipio-key-mountain.png`.
+
+## Follow-up: Co-op travel lock, Carthage enemies, parked vehicles (Dec 15)
+
+Baseline for this follow-up: `9912ee49c6b7a10d152b1b60046c0a3a73ea2b40` on `lyoko`. The latest user instruction takes precedence over the original travel specification: **inter-sector travel is unlocked only after a Co-op win and the host choosing Keep Exploring**. Applies to Way Tower hops, SCIPIO and outgoing Carthage Data Tunnels. Rematch relocks them. Direct Carthage virtualize, normal intra-sector transfers, entering/exiting Way Tower chambers and active Carthage Key/elevator/interface interactions are unchanged. Do not infer a win from the quiet mission's `clear` state or from having pressed the Key.
+
+Travel code: shared gate in `lyoko-world.js`; applied to UI actions, host local/guest requests, countdown acceptance, preloads/receives and cross-sector debug hooks in `WayTowerTravelSequence.js` and `lyoko-travel.js`. Positional/proximity rules still apply after victory. No wire-format change for travel.
+
+Coverage: `node tests/lyoko-way-tower-travel.cjs` covers locked active and quiet Way Tower rounds, stale travel snapshots, and 60 post-win sector/loadout combinations. `node tests/lyoko-carthage.cjs` exercises active Key and elevator, locked tunnel exit, valid unlocked guest request, SCIPIO, and Free-Roam reconciliation. `LYOKO_BROWSER_ANGLE=metal python tests/lyoko-way-tower-controls-browser.py` and `python tests/lyoko-way-tower-browser.py` passed with the normal Keep Exploring choice after staging the win only, including the hosted two-station ready check and a repeat sector transfer. These replace previous active-travel expectations in the older entries above.
+
+Related handoffs: `LYOKO_CARTHAGE_ENEMY_HANDOFF.md`, `LYOKO_PARKED_VEHICLES_HANDOFF.md`. Use a fresh lobby on a matching build at all stations. No physical radio or phone hardware used; no commit or push.
+
+- `LYOKO_KEY_EXTRACT=1 LYOKO_BROWSER_ANGLE=metal python tests/lyoko-carthage-controls-browser.py` passed: the player reached the Key and Terrace by normal controls, F and the preview both refused pre-win extraction, then an explicitly staged victory and the real Keep Exploring choice opened a normal Data Tunnel to Mountain and normal SCIPIO return to quiet Carthage. Active Key Run itself was not marked victorious by player input in this test.
+
+### Key Run correction, later Dec 15
+The earlier one-at-a-time Key Run reinforcements and immediate terrace Scyphozoa trigger are superseded by full-wave combat and a seeded, download-gated 70% encounter. See `LYOKO_KEY_RUN_HANDOFF.md` for phase rules and exact verification.

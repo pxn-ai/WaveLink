@@ -62,7 +62,15 @@ def run_test(browser, urls, host, guest, rid):
       // Step onto the lower Eye of X.A.N.A. platform to open Destination Selector
       w.x = 0; w.y = LY_INTERIOR_Y; w.z = 1.9;
     }""")
-    a.wait_for_function("() => LYOKO.state.warriors[LYOKO.state.meSeat].inTower && !document.querySelector('.ly-way-panel')?.hidden")
+    a.wait_for_function("() => LYOKO.state.warriors[LYOKO.state.meSeat].inTower")
+    assert a.locator(".ly-way-panel").is_hidden()
+    assert not a.evaluate("window.playWayTowerTravel('ICE')")
+    assert a.evaluate("window.playEnding('CODE_LYOKO')")
+    a.locator("[data-ending=FREE_ROAM]").wait_for(timeout=15000)
+    a.click("[data-ending=FREE_ROAM]")
+    both("LYOKO.state.freeRoam && !LYOKO.state.matchOver")
+    if a.locator(".ly-way-panel").is_hidden(): a.keyboard.press("f")
+    a.locator(".ly-way-panel").wait_for(timeout=5000)
     opts = a.evaluate("""() => [...document.querySelectorAll('.ly-way-panel [data-wt-sector]')].map(b => +b.dataset.wtSector)""")
     assert opts == [1, 2, 3], f"Expected Surface Sectors [1,2,3], got {opts}"
     assert a.evaluate("LYOKO.state.warriors[LYOKO.state.meSeat].vehicleT === 1 && LYOKO.state.warriors[LYOKO.state.meSeat].vehicleHp === 148")

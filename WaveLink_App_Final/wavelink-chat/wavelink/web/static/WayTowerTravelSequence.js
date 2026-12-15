@@ -472,7 +472,7 @@ class WayTowerTravelSequence {
   canUseWayTower(w) {
     const st = this.st;
     if (!st || !w || !w.alive || w.gone || w.corrupt || w.ai) return false;
-    if ((st.mode !== 1 && !st.freeRoam) || st.matchOver || !st.worldReady) return false;
+    if (!canTravelBetweenLyokoSectors(st) || !st.worldReady) return false;
     if (st.sector >= 4 || st.carthage) return false;
     if (this.locked || st.travel?.locked) return false;
     if (!w.inTower || !isWayTowerSite(st, w.towerIndex)) return false;
@@ -530,6 +530,7 @@ class WayTowerTravelSequence {
     const st = this.st;
     const trip = ms?.mission?.travel;
     if (!trip || !String(trip.state || "").startsWith("WAY_TOWER_")) return false;
+    if (!canTravelBetweenLyokoSectors(st)) return true;
     // Consume an obsolete travel snapshot before it can select or load a world.
     if (!restoring && (trip.serial ?? 0) < this.serial) return true;
     if (!st.worldReady) {
@@ -550,7 +551,7 @@ class WayTowerTravelSequence {
   }
 
   receive(s, force = false) {
-    if (!s || !String(s.state || "").startsWith("WAY_TOWER_")) return;
+    if (!s || !canTravelBetweenLyokoSectors(this.st) || !String(s.state || "").startsWith("WAY_TOWER_")) return;
     const externalSerial = Math.max(s.serial || 0, this.serial);
     if (!force && (this.ownsClock || (s.serial ?? 0) < this.serial)) return;
     const changed = force || s.serial !== this.serial || s.state !== this.state || s.targetSector !== this.targetSector;
@@ -690,7 +691,7 @@ class WayTowerTravelSequence {
   request(kind, target = 0) {
     const st = this.st;
     const w = st.warriors?.[st.meSeat];
-    if (st.spec || !w?.alive || this.locked) return;
+    if (st.spec || !w?.alive || this.locked || !canTravelBetweenLyokoSectors(st)) return;
     if (kind === WT_TRIP.select) {
       if (!WT_SURFACE_SECTORS.includes(target) || target === st.sector || !this.canUseWayTower(w)) return;
     }
@@ -701,7 +702,7 @@ class WayTowerTravelSequence {
 
   accept(w, p, kind, target) {
     const st = this.st;
-    if (!this.ownsClock || (st.mode !== 1 && !st.freeRoam) || st.matchOver || st.sector >= 4 || st.carthage) return;
+    if (!this.ownsClock || !canTravelBetweenLyokoSectors(st) || st.sector >= 4 || st.carthage) return;
     if (!w?.alive || w.gone || w.corrupt || !p) return;
 
     if (kind === WT_TRIP.cancel) {
@@ -741,7 +742,7 @@ class WayTowerTravelSequence {
 
   startTravel(target, immediate = false) {
     const st = this.st;
-    if (!this.ownsClock || st.matchOver || st.sector >= 4 || st.carthage || !isWayTowerSite(st, 1)) return false;
+    if (!this.ownsClock || !canTravelBetweenLyokoSectors(st) || st.sector >= 4 || st.carthage || !isWayTowerSite(st, 1)) return false;
     if (!Number.isInteger(target) || !WT_SURFACE_SECTORS.includes(target) || target === st.sector) return false;
     const me = st.warriors?.[st.meSeat];
     if (!me?.alive) return false;
@@ -778,6 +779,10 @@ class WayTowerTravelSequence {
     const t = this.age;
     const host = this.ownsClock;
     if (st.matchOver) return;
+    if (host && this.state === "WAY_TOWER_SELECT" && !canTravelBetweenLyokoSectors(st)) {
+      this.enter("IDLE", null);
+      return;
+    }
 
     if (this.state === "IDLE") {
       if (!st.spec && st.worldReady && !this.loading) {
@@ -1113,7 +1118,7 @@ class WayTowerTravelSequence {
 
   async changeWorld(sector, packet = null) {
     const st = this.st;
-    if (this.loading || sector === st.sector || !WT_SURFACE_SECTORS.includes(sector)) return;
+    if (this.loading || sector === st.sector || !WT_SURFACE_SECTORS.includes(sector) || !canTravelBetweenLyokoSectors(st)) return;
     this.loading = true;
     this.changingWorld = true;
     this.persisted = this.capturePersistenceSnapshot();
@@ -1290,6 +1295,7 @@ class WayTowerTravelSequence {
   menu(show) {
     if (!this.panel) return;
     const st = this.st;
+    show = show && canTravelBetweenLyokoSectors(st);
     if (show) {
       if (st.sector >= 4 || st.carthage) return;
       this.renderMenuButtons();

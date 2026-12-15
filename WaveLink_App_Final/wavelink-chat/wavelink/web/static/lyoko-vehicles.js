@@ -127,3 +127,68 @@ function buildVehicleModel(kind, grad, scale = 1) {
   for (const side of [-1,1]) strut([side*.48,.28,.59],[side*.15,.52,.65],.028,edge);
   return vehicle;
 }
+
+// An owned hull uses the same pickup slot at its spawn, in use, and parked.
+function vehiclePickupSpace(w) { return w?.inTower ? 1+(w.towerIndex||0) : 0; }
+function vehiclePickupNear(pk,w) {
+  return (pk.space||0)===vehiclePickupSpace(w) &&
+    Math.hypot(w.x-pk.x,w.z-pk.z)<1.8 && Math.abs(w.y-pk.y)<1.8;
+}
+function vehicleIsMounted(st,kind) {
+  return st.warriors.some(w=>w.alive && !w.gone && w.vehicleT && OWN_VEHICLE[w.charId]===kind);
+}
+function parkedVehicleVisible(st,pk) { return pk.cd<=0 && !vehicleIsMounted(st,pk.kind); }
+
+function setParkedVehicle(pk,x,y,z,yaw,space,hp,ownerSeat) {
+  Object.assign(pk,{x,y,z,yaw,space,hp,ownerSeat,cd:0,parked:true});
+}
+
+function resetVehiclePickup(st,w) {
+  const pk=st.pickups.find(p=>p.kind===OWN_VEHICLE[w.charId]);
+  if(pk?.home) Object.assign(pk,pk.home,{parked:false,waitForOwnerExit:false,hp:0,space:0,cd:14,ownerSeat:null});
+}
+
+// Reuse the standard 12-byte pickup event: bit 7 marks parking, bits 3–5
+// identify the sector and bit 6 identifies the Way Tower's separate scene.
+function parkedVehicleEvent(st,pk,seat) {
+  const phase=((pk.yaw/(2*Math.PI))%1+1)%1;
+  return {k:"pickup",a:pk.x,b:pk.y,c:pk.z,by:seat,tgt:Math.round(phase*256)&255,
+    v1:128|(pk.space?64:0)|(st.sector<<3)|pk.id,v2:pk.kind};
+}
+function acceptParkedVehicleEvent(st,e,w,data) {
+  const r=data.state;
+  if (!st.worldReady || isTravelLocked(st) || e.by!==data.s || !w || r?.char_id!==w.charId ||
+      OWN_VEHICLE[w.charId]!==e.v2 || (r.flags&FLAG_VEHICLE) || !(r.vehicle_hp>0) ||
+      ((e.v1>>3)&7)!==st.sector || ![e.a,e.b,e.c].every(Number.isFinite)) return false;
+  const pk=st.pickups.find(p=>p.id===(e.v1&7) && p.kind===e.v2);
+  const space=(e.v1&64)?2:0; // the Way Tower is site 1
+  if (!pk || (pk.parked && pk.ownerSeat!==e.by) || (space && !isWayTowerSite(st,1))) return false;
+  setParkedVehicle(pk,e.a,e.b,e.c,e.tgt*2*Math.PI/256,space,r.vehicle_hp,e.by);
+  return true;
+}
+
+// A tab reload keeps the locally owned hull, not a second copy of vehicles
+// owned by peers. Fresh rounds and sector transitions have new pickup slots.
+function vehicleParkingKey(st) { return "lyoko:parked:"+st.rid; }
+function storeLocalVehicleParking(st,pk=null) {
+  try {
+    if(!pk) { sessionStorage.removeItem(vehicleParkingKey(st)); return; }
+    const {x,y,z,yaw,space,hp,kind}=pk;
+    sessionStorage.setItem(vehicleParkingKey(st),JSON.stringify({round:st.round,sector:st.sector,kind,x,y,z,yaw,space,hp}));
+  } catch { /* private browsing, disabled storage, or test harness */ }
+}
+function restoreLocalVehicleParking(st,w) {
+  if(!w || st.spec || w.vehicleT) return;
+  let saved;
+  try { saved=JSON.parse(sessionStorage.getItem(vehicleParkingKey(st))); } catch { return; }
+  if(!saved || saved.round!==st.round || saved.sector!==st.sector ||
+      saved.kind!==OWN_VEHICLE[w.charId] || ![saved.x,saved.y,saved.z,saved.yaw,saved.hp].every(Number.isFinite) ||
+      saved.hp<=0 || saved.hp>VEHICLE_MAX_HP || ![0,2].includes(saved.space) ||
+      (saved.space && !isWayTowerSite(st,1))) return;
+  const pk=st.pickups.find(p=>p.kind===saved.kind);
+  if(!pk) return;
+  setParkedVehicle(pk,saved.x,saved.y,saved.z,saved.yaw,saved.space,saved.hp,w.seat);
+  w.vehicleHp=pk.hp;
+  pk.waitForOwnerExit=vehiclePickupNear(pk,w);
+  pk.nextParkPost=0;
+}

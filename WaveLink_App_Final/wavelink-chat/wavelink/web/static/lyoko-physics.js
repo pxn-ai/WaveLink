@@ -117,13 +117,16 @@ function vehicleBodies(kind,visit) {
 // Rendering, collision, respawns and steering must agree on the parked hull.
 function visitParkedBodies(pk,visit,yaw=pk.yaw ?? Math.atan2(-pk.x,-pk.z)) {
   const cs=Math.cos(yaw),sn=Math.sin(yaw);
-  vehicleBodies(pk.kind,(x,y,z,r,h)=>visit(pk.x+cs*x+sn*z,pk.y+y+.18,pk.z+cs*z-sn*x,r,h));
+  vehicleBodies(pk.kind,(x,y,z,r,h)=>visit(pk.x+cs*x+sn*z,pk.y+y+(pk.parked?0:.18),pk.z+cs*z-sn*x,r,h));
 }
 
 function parkVehicles(st) {
   for(const pk of st.pickups) pk.yaw=Math.atan2(-pk.x,-pk.z);
   const manta=st.pickups.find(pk=>pk.kind===4);
-  if(!manta) return;
+  if(!manta) {
+    for(const pk of st.pickups) if(pk.kind!==3) pk.home={x:pk.x,y:pk.y,z:pk.z,yaw:pk.yaw};
+    return;
+  }
   const obstacles=st.spawnPads.map(p=>({x:p.x,z:p.z,r:.46}));
   for(const pk of st.pickups) if(pk.kind<3) {
     visitParkedBodies(pk,(x,y,z,r)=>obstacles.push({x,z,r}));
@@ -140,6 +143,7 @@ function parkVehicles(st) {
     if(gap>best) {best=gap;manta.yaw=yaw;}
     if(gap>=.12) break;
   }
+  for(const pk of st.pickups) if(pk.kind!==3) pk.home={x:pk.x,y:pk.y,z:pk.z,yaw:pk.yaw};
 }
 
 function bodyHeading(actor) {
@@ -204,12 +208,13 @@ function worldContacts(st,p,r,h,actor) {
       meshContacts(p,r,h,st.towerSolid.coords,st.towerSolid.cells);
       p.x+=site.x;p.y+=site.y;p.z+=site.z;
     }
-    for (const pk of st.pickups || []) {
-      if (pk.kind===3 || pk.cd>0 || (!actor.vehicleT && OWN_VEHICLE[actor.charId]===pk.kind)
-          || st.warriors.some(w=>w.vehicleT && OWN_VEHICLE[w.charId]===pk.kind)
-          || Math.abs(p.x-pk.x)>5+r || Math.abs(p.z-pk.z)>5+r) continue;
-      visitParkedBodies(pk,(x,y,z,pr,ph)=>bodyContact(p,r,h,x,y,z,pr,ph));
-    }
+  }
+  for (const pk of st.pickups || []) {
+    if (pk.kind===3 || pk.cd>0 || (pk.space||0)!==(actor.inTower?1+(actor.towerIndex||0):0) ||
+        (!actor.vehicleT && OWN_VEHICLE[actor.charId]===pk.kind && (pk.ownerSeat==null || actor.seat===pk.ownerSeat)) ||
+        st.warriors.some(w=>w.alive && !w.gone && w.vehicleT && OWN_VEHICLE[w.charId]===pk.kind) ||
+        Math.abs(p.x-pk.x)>5+r || Math.abs(p.z-pk.z)>5+r) continue;
+    visitParkedBodies(pk,(x,y,z,pr,ph)=>bodyContact(p,r,h,x,y,z,pr,ph));
   }
   const collide=other=>{
     if (!other || other===actor || !other.alive || other.gone || !!actor.inTower!==!!other.inTower || (actor.inTower && actor.towerIndex!==other.towerIndex)

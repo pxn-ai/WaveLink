@@ -50,7 +50,7 @@ When a Co-Op match loads into Sector 5's Arena, the host/server rolls **50/50** 
   - Defaults to advancing on and attacking the Core of Lyoko.
   - Whenever a player **interrupts** him (deals damage, blocks his path, or enters close melee/aggro range), William immediately switches aggro to chase and attack that player.
   - Once the interrupting player is devirtualized or disengages beyond leash range for a few seconds, William resumes attacking the Core.
-- **Win / Loss Conditions:** Win by clearing all 3 waves; lose if the Core reaches `0 HP` or the team wipes.
+- **Win / Loss Conditions:** Win by clearing all 3 waves. Defeat requires all three pools to reach zero, in order: outer shield, inner shield, exposed Core. The warriors being devirtualized is not itself a defeat.
 - **HUD:** Wave counter (`Wave X/3`), 3-segment Core Shield/Health bar, and active objective text.
 
 ### Scenario B: Labyrinth Countdown & Key Run (*"The Key"*)
@@ -62,6 +62,7 @@ When a Co-Op match loads into Sector 5's Arena, the host/server rolls **50/50** 
   - Pressing the Key switch stops the countdown, pauses kinetic traps, and unlocks the Exit Elevator.
 - **Phase 2 (`INTERFACE_DOWNLOAD`):**
   - Escort Aelita up `07_Elevator` to `08_Celestial_Interface` and hold/interact to fill download progress (`0 → 100%`, ~15 s) while fighting off Creepers and the **Scyphozoa**.
+  - Scyphozoa can appear only after the Key has been activated and all kinetic traps and their colliders have settled into their locked positions. The existing 70% encounter roll and delayed Interface-download reveal still apply.
   - If the Scyphozoa grapples Aelita, her memory drain bar fills (`0 → 100%`, ~12 s) until teammates break the grapple.
 - **Win / Loss Conditions:** Win when download hits `100%`; lose if the timer hits `0:00` (maze collapses), Aelita is fully drained (`100%`), or the team wipes.
 - **HUD:** Live `MM:SS` countdown timer (Phase 1), Interface download progress bar (Phase 2), and Aelita drain warning bar when grappled.

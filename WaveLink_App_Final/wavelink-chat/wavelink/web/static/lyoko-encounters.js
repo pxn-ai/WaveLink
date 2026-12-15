@@ -355,7 +355,7 @@ function monsterTacticalPosition(st,m,w,d) {
   return floor!=null && Math.abs(floor-monsterFeetY(m))<4?{x,y:floor,z}:null;
 }
 
-function stepMonsterEncounter(st,m,dt) {
+function stepMonsterEncounter(st,m,dt,forcedTarget=null) {
   if(advanceLevitation(m,dt)) {m.cast=null;m.climb=null;return;}
   if(![2,7].includes(m.type) && !m.climb) {
     const feet=monsterFeetY(m),floor=groundHeightAt(st,m.x,feet+1,m.z,.12,true);
@@ -368,8 +368,8 @@ function stepMonsterEncounter(st,m,dt) {
   if(monsterFeetY(m)<=st.killY) {m.alive=false;m.hp=0;removeMonsterModel(st,m);return;}
   const order=st.isHost?m.tactic:null;
   const picked=order?.target;
-  const w=picked?.alive && !picked.corrupt && !picked.gone && !picked.inTower &&
-    !(picked.protectT>0) && picked!==missionCaptive(st)?picked:nearestWarrior(st,m);
+  const w=forcedTarget || (picked?.alive && !picked.corrupt && !picked.gone && !picked.inTower &&
+    !(picked.protectT>0) && picked!==missionCaptive(st)?picked:nearestWarrior(st,m));
   const ms=st.mission;
   const captive=ms && [LY_PHASE.grabbing,LY_PHASE.reaching].includes(ms.phase)?missionCaptive(st):null;
   if(!w || w===captive) {m.cast=null;return;}

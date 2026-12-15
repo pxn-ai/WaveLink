@@ -171,13 +171,23 @@ async function checkSector5Missions() {
   // Known match seeds on opposite sides of the independent 50% draw.
   assert.equal((await state(null,true,1,null,0))[0].sector5.scenario,"KEY_RUN");
   assert.equal((await state(null,true,1,null,1))[0].sector5.scenario,"CORE_DEFENSE");
-  const [s]=await state("CORE_DEFENSE");
+  const [s,corePlayer]=await state("CORE_DEFENSE");
+  corePlayer.hp=500; // Observe several attacks against a live warrior.
   const o=s.sector5;
   assert.deepEqual(o.coreLayers,[1000,1000,500]);
   assert(s.carthage.unlocked.value);
   assert(s.monsters.some(m=>m.s5Role===S5_ROLE.CORE_ATTACKER) &&
     s.monsters.some(m=>m.s5Role===S5_ROLE.PLAYER_HUNTER),"both roles spawn before first combat tick");
-  tick(s,450);
+  const hunters=s.monsters.filter(m=>m.s5Role===S5_ROLE.PLAYER_HUNTER);
+  const hunterStarts=Object.fromEntries(hunters.map(m=>[m.id,{x:m.x,z:m.z}]));
+  assert(hunters.every(m=>groundHeightAt(s,m.x,monsterFeetY(m)+.7,m.z,.12,true)!==null));
+  tick(s,150);
+  assert(hunters.every(m=>Math.hypot(m.x-hunterStarts[m.id].x,m.z-hunterStarts[m.id].z)>2),
+    "Core Defense hunters pursue the still-in-Arena player");
+  assert(hunters.every(m=>s.outEvents.some(e=>e.k==="mon_cast" && e.tgt===m.id && e.v2===corePlayer.seat)),
+    "Both Core Defense hunters cast independently of the Core Attackers");
+  assert(corePlayer.hp<500,"a real hunter projectile can hit in the Arena");
+  tick(s,300);
   assert(o.coreLayers[0]<1000,"attacks actually reach the Core");
   assert(Object.values(s.carthage.traps).every(t=>t.d===0 && Number.isFinite(t.box.minX+t.box.minY+t.box.minZ)));
   o.hitCore(o.coreLayers[0]+60);
@@ -193,7 +203,8 @@ async function checkSector5Missions() {
   peer.sector5.hitCore(500);
   tick(peer,18);
   assert.deepEqual(peer.sector5.snapshot(),synced);
-  const [restored]=await state("KEY_RUN",true,1,snapshot);
+  const [restored,restoredPlayer]=await state("KEY_RUN",true,1,snapshot);
+  restoredPlayer.hp=500;
   assert.deepEqual(restored.sector5.snapshot(),synced);
   assert.equal(restored.monsters.length,4);
   assert(restored.monsters.some(m=>m.s5Role==="CORE_ATTACKER") && restored.monsters.some(m=>m.s5Role==="PLAYER_HUNTER"));
@@ -208,6 +219,25 @@ async function checkSector5Missions() {
     assert.equal(restoredRole.monsters.find(m=>m.id===hunter.id)?.s5Role,S5_ROLE.PLAYER_HUNTER);
     assert.equal(restoredRole.monsters.find(m=>m.id===attacker.id)?.s5Role,S5_ROLE.CORE_ATTACKER);
   }
+  const [coreChase,coreRunner]=await state("CORE_DEFENSE",true,0);
+  coreRunner.hp=500;
+  coreChase.allyAelita={...coreRunner,seat:4,charId:1,ai:true,virtT:60};
+  coreChase.allyAelita.x=0;
+  coreChase.allyAelita.z=1;
+  const chasing=coreChase.monsters.filter(m=>m.s5Role===S5_ROLE.PLAYER_HUNTER);
+  tick(coreChase,45);
+  const [cx,cy,cz]=coreChase.transfers[1];
+  Object.assign(coreRunner,{x:cx,y:cy,z:cz});
+  tick(coreChase,435);
+  assert(chasing.every(m=>m.alive && m.y<-5),"existing Arena hunters follow onto the Core balcony");
+  assert(chasing.some(m=>coreChase.outEvents.some(e=>e.k==="mon_cast" && e.tgt===m.id && e.v2===coreRunner.seat && e.b<-5)),
+    "hunters launch a real attack after following through a chamber change");
+  postLocalState(coreChase);
+  const [resumedChase,resumedRunner]=await state("CORE_DEFENSE",true,0,sent.mon);
+  Object.assign(resumedRunner,{x:cx,y:cy,z:cz,hp:500});
+  tick(resumedChase,240);
+  assert(resumedChase.outEvents.some(e=>e.k==="mon_cast" && isS5HunterId(e.tgt) && e.v2===resumedRunner.seat && e.b<-5),
+    "restored hunters resume player attacks and do not retarget the Core");
   const clear=()=>{
     for(const m of restored.monsters) damageMonster(restored,m,255,false,0);
     restored.sector5.step(dt);
@@ -263,6 +293,51 @@ async function checkSector5Missions() {
   assert(kr.monsters.some(m=>first.some(([id,x,z])=>id===m.id && Math.hypot(x-m.x,z-m.z)>.3)),
     "Arena hunters pursue before the timer");
   assert(kr.outEvents.some(e=>e.k==="mon_cast"),"Arena hunters can attack before the timer");
+  const [keyChase,keyRunner]=await state("KEY_RUN");
+  Object.assign(keyRunner,{x:22,y:26,z:-46,hp:500});
+  const openingIds=new Set(keyChase.monsters.map(m=>m.id));
+  tick(keyChase,525);
+  assert(keyRunner.hp<500 && keyChase.outEvents.some(e=>e.k==="mon_cast" && openingIds.has(e.tgt) && e.b>25),
+    "opening hunters catch and hit the runner on the upper Key Room deck");
+  const [interfaceChase,earlyDefender]=await state("KEY_RUN",true,0);
+  Object.assign(earlyDefender,{x:26,y:26,z:-46});
+  interfaceChase.sector5.activateKey(earlyDefender);
+  Object.assign(earlyDefender,{x:0,y:81.982,z:-74,hp:500});
+  // The Key clears the lower encounter. A missing / lagging Aelita must
+  // not suppress the terrace wave once a defender arrives.
+  const beforeInterface=new Set(interfaceChase.monsters.map(m=>m.id));
+  tick(interfaceChase,105);
+  const reinforcement=interfaceChase.monsters.find(m=>m.y>80 && !beforeInterface.has(m.id));
+  assert(reinforcement?.type===6 && reinforcement.s5Role===S5_ROLE.PLAYER_HUNTER);
+  assert(interfaceChase.outEvents.some(e=>e.k==="mon_cast" && e.tgt===reinforcement.id && e.v2===earlyDefender.seat),
+    "a new terrace Creeper attacks before the rest of the squad reaches the Interface");
+  assert.equal(interfaceChase.sector5.wave,3);
+  const terraceIds=interfaceChase.monsters.filter(m=>m.alive).map(m=>m.id);
+  assert.equal(terraceIds.length,3,"terrace wave spawns together");
+  damageMonster(interfaceChase,reinforcement,255,false,0);
+  tick(interfaceChase,235);
+  assert.deepEqual(interfaceChase.monsters.filter(m=>m.alive).map(m=>m.id),
+    terraceIds.filter(id=>id!==reinforcement.id),"a dead Creeper is not replaced individually");
+
+  const [batch,batchRunner]=await state("KEY_RUN");
+  batchRunner.hp=800;
+  Object.assign(batchRunner,{x:0,y:14,z:-35});
+  const batchIds=batch.monsters.map(m=>m.id);
+  assert.equal(batchIds.length,3);
+  damageMonster(batch,batch.monsters[0],255,false,0);
+  tick(batch,220);
+  assert.equal(batch.sector5.wave,1);
+  assert.deepEqual(batch.monsters.filter(m=>m.alive).map(m=>m.id),batchIds.slice(1));
+  for(const m of batch.monsters) damageMonster(batch,m,255,false,0);
+  tick(batch,30);
+  assert.equal(batch.monsters.filter(m=>m.alive).length,0,"breather after clearing the whole squad");
+  postLocalState(batch);
+  const [resumedBatch,batchReplayRunner]=await state("KEY_RUN",true,1,sent.mon);
+  Object.assign(batchReplayRunner,{x:0,y:14,z:-35,hp:800});
+  tick(resumedBatch,210);
+  assert.equal(resumedBatch.sector5.wave,2,"reload between waves resumes, not respawns wave 1");
+  assert.equal(resumedBatch.monsters.filter(m=>m.alive).length,3);
+  assert(resumedBatch.monsters.every(m=>!batchIds.includes(m.id)));
   Object.assign(krPlayer,{x:28,y:11,z:0});
   tick(kr,2);
   assert(!kr.sector5.timerRunning,"side exit cannot start the +Y gateway countdown");
@@ -282,6 +357,82 @@ async function checkSector5Missions() {
   assert.equal(sent.fin.sector5.status,"DEFEAT");
   assert.match(sent.fin.reason,/destroyed/);
 
+  // Even a ready download at the reveal threshold cannot summon the
+  // Scyphozoa on the Key press or while moving plates return to their lock.
+  const [lockRun,lockAelita]=await state("KEY_RUN",true,1,null,10);
+  const lockKey=lockRun.sector5;
+  Object.assign(lockAelita,{x:0,y:14,z:-35,hp:500});
+  tick(lockRun,31);
+  assert(lockKey.timerRunning && !lockRun.carthage.trapsLocked);
+  assert(Object.values(lockRun.carthage.traps).some(t=>Math.abs(t.d-t.offsets[0])>.05));
+  Object.assign(lockAelita,{x:26,y:26,z:-46});
+  interact(lockRun,lockAelita);
+  assert(lockKey.downloading && !lockKey.timerRunning && !lockRun.carthage.trapsLocked);
+  Object.assign(lockAelita,{x:0,y:81.982,z:-74});
+  lockKey.downloadProgress=keyRunScyReveal(lockRun.seed)+.1;
+  LYOKO.keys.add("f");
+  tick(lockRun,4);
+  assert.equal(lockKey.wave,3);
+  assert(!lockRun.carthage.trapsLocked);
+  assert.equal(lockRun.mission.phase,LY_PHASE.waiting);
+  assert(!lockRun.mission.arrived);
+  tick(lockRun,22);
+  LYOKO.keys.delete("f");
+  assert(lockRun.carthage.trapsLocked);
+  assert.equal(lockRun.mission.phase,LY_PHASE.stalking);
+  console.log("Key Run waits for every trap and collider to park before Scyphozoa reveals");
+  // Latest Core Defense rule: a wiped roster cannot bypass the shields.
+  // Let every actual attack/cast/projectile play, without assigning shield LP.
+  const [unattended,lastWarrior]=await state("CORE_DEFENSE");
+  Object.assign(lastWarrior,{alive:false,hp:0});
+  const protectedCore=unattended.sector5;
+  protectedCore.finish(false,"Premature defeat");
+  assert.equal(protectedCore.status,"ACTIVE","No positive-LP defeat even if an ending is requested");
+  tick(unattended,1);
+  assert(!unattended.matchOver && lastWarrior.alive===false);
+  assert.deepEqual(protectedCore.coreLayers,[1000,1000,500]);
+  let outerChanged,outerGone,innerGone;
+  for(let i=0;i<6000 && !unattended.matchOver;i++) {
+    tick(unattended,1);
+    const [outer,inner,heart]=protectedCore.coreLayers;
+    if(outer>0) assert(inner===1000 && heart===500,"outer drains before inner");
+    if(inner>0) assert.equal(heart,500,"inner drains before exposed Core");
+    if(outer<1000 && outer>0 && !outerChanged) outerChanged=protectedCore.snapshot();
+    if(outer===0 && inner>0 && !outerGone) outerGone=protectedCore.snapshot();
+    if(inner===0 && heart>0 && !innerGone) innerGone=protectedCore.snapshot();
+    if(outer+inner+heart>0) assert.equal(protectedCore.status,"ACTIVE");
+  }
+  assert(outerChanged && outerGone && innerGone,"all three visible stages occurred");
+  assert(unattended.outEvents.some(e=>e.k==="mon_cast" && e.v2===255),"real Core-targeted cast");
+  assert.deepEqual(protectedCore.coreLayers,[0,0,0]);
+  assert.equal(protectedCore.status,"DEFEAT");
+  assert.equal(sent.fin.ending,"ENDING_S5_CORE_LOSS");
+  assert.deepEqual(sent.fin.sector5.coreLayers,[0,0,0],"final host payload contains actual zero LP");
+  const [coreObserver]=await state("CORE_DEFENSE",false);
+  for(const [stage,radius] of [[outerChanged,6.8],[outerGone,5.5],[innerGone,2.2]]) {
+    coreObserver.sector5.restore(stage);
+    assert.equal(coreObserver.carthage.coreRadius,radius);
+    assert.deepEqual(coreObserver.sector5.snapshot(),stage);
+  }
+  coreObserver.sector5.restore(sent.fin.sector5);
+  assert.equal(coreObserver.sector5.status,"DEFEAT");
+  assert.deepEqual(coreObserver.sector5.coreLayers,[0,0,0]);
+
+  const [huntersOnly,eliminated]=await state("CORE_DEFENSE");
+  Object.assign(eliminated,{alive:false,hp:0});
+  for(const m of huntersOnly.monsters) if(m.s5Role===S5_ROLE.CORE_ATTACKER)
+    damageMonster(huntersOnly,m,255,false,0);
+  tick(huntersOnly,240);
+  assert.equal(huntersOnly.sector5.wave,1,"does not skip the still-active hunters' wave");
+  assert.equal(huntersOnly.monsters.filter(m=>m.alive && m.s5Role===S5_ROLE.CORE_ATTACKER).length,1);
+  assert(huntersOnly.sector5.coreLayers[0]<1000 && !huntersOnly.matchOver,"support Creeper resumes actual damage instead of softlocking");
+
+  const [keyWipe,lastKeyWarrior]=await state("KEY_RUN");
+  Object.assign(lastKeyWarrior,{alive:false,hp:0});
+  tick(keyWipe,1);
+  assert.equal(keyWipe.sector5.status,"DEFEAT","Key Run retains its team-wipe condition");
+  assert.match(sent.fin.reason,/devirtualized/);
+
   const [maze,a]=await state();
   const key=maze.sector5;
   tick(maze,30);
@@ -300,10 +451,18 @@ async function checkSector5Missions() {
   assert(Object.values(maze.carthage.traps).every(t=>!t.d));
   Object.assign(a,{x:0,y:81.982,z:-74});
   assert.equal(towerInteraction(maze,a),"download");
+  a.hp=800;
+  tick(maze,240);
+  assert.equal(key.downloadProgress,0);
+  assert.equal(maze.mission.phase,LY_PHASE.waiting,"waiting on the terrace never triggers Scyphozoa");
   LYOKO.keys.add("f");
   tick(maze,30);
   assert(maze.monsters.some(m=>m.type===6));
+  assert.equal(maze.mission.phase,LY_PHASE.waiting,"download gets a head start");
+  key.downloadProgress=keyRunScyReveal(maze.seed)-.2;
+  tick(maze,2);
   assert(maze.mission.phase===LY_PHASE.stalking);
+  assert(key.downloadProgress>=40 && key.downloadProgress<66);
   // Interrupt approaching grapples, exactly as a defender's hit does.
   const rescue=()=>missionShotContact(maze,{space:0,rad:.15,vx:0,vz:-1,x:maze.mission.sx,y:maze.mission.sy,z:maze.mission.sz},
     {x:maze.mission.sx,y:maze.mission.sy,z:maze.mission.sz+.2});
@@ -325,26 +484,31 @@ async function checkSector5Missions() {
 
   const [loss,captive]=await state();
   Object.assign(captive,{x:26,y:26,z:-46});interact(loss,captive);
-  Object.assign(captive,{x:0,y:81.982,z:-74});
-  tick(loss,200);
+  Object.assign(captive,{x:0,y:81.982,z:-74,hp:800});
+  loss.sector5.downloadProgress=keyRunScyReveal(loss.seed)-.1;
+  LYOKO.keys.add("f");
+  tick(loss,240);
+  LYOKO.keys.delete("f");
   assert.equal(loss.mission.phase,LY_PHASE.grabbing);
   while(loss.sector5.aelitaDrain<98 && !loss.matchOver) tick(loss,3);
   assert(!loss.matchOver && loss.mission.age>11.7);
   tick(loss,15);
   assert.equal(loss.sector5.aelitaDrain,100);
   assert.match(sent.fin.reason,/drained/);
+  const [quiet,quietAelita]=await state("KEY_RUN",true,1,null,0);
+  assert(!quiet.mission.encounter);
+  Object.assign(quietAelita,{x:26,y:26,z:-46});interact(quiet,quietAelita);
+  Object.assign(quietAelita,{x:0,y:81.982,z:-74,hp:800});
+  LYOKO.keys.add("f");
+  tick(quiet,470);
+  LYOKO.keys.delete("f");
+  assert.equal(quiet.sector5.status,"VICTORY");
+  assert.equal(quiet.mission.phase,LY_PHASE.waiting,"quiet seed wins without any Scyphozoa");
   const [timeout,runner]=await state();
   timeout.sector5.timerSeconds=.1;
   Object.assign(runner,{x:0,y:14,z:-35});
   tick(timeout,3);
   assert.match(sent.fin.reason,/collapsed/);
-  for(const scenario of ["CORE_DEFENSE","KEY_RUN"]) {
-    const [wipe,last]=await state(scenario);
-    last.alive=false;
-    tick(wipe,1);
-    assert.match(sent.fin.reason,/All warriors/);
-    assert.equal(wipe.sector5.status,"DEFEAT");
-  }
   // Run the same two-player requests a peer posts to the host. A local
   // override must never change the host's scenario or advance a peer clock.
   const [network,host]=await state("KEY_RUN");
@@ -617,6 +781,16 @@ async function checkTravel() {
   await advance(4.8);
   Object.assign(w,{x:0,y:81.982,z:-70});
   Object.assign(guest,{x:0,y:81.982,z:-70});
+  assert.equal(tr.action(w),"","no Data Tunnel action during an active Key Run");
+  const before=peer.outEvents.length;
+  peer.travel.request(S5_TRIP.exit,2);
+  assert.equal(peer.outEvents.length,before,"guest does not transmit before victory");
+  const bridged={x:0,y:81.982,z:-70,flags:FLAG_ALIVE,char_id:w.charId};
+  tr.accept(w,bridged,S5_TRIP.exit,2);
+  assert.equal(tr.state,"TERRACE","host denies a valid-position guest request before victory");
+  assert.equal(tr.debug("TUNNEL",2),false);
+  s.freeRoam=peer.freeRoam=true;
+  s.deactivated=peer.deactivated=true;
   peer.travel.request(S5_TRIP.exit,2);
   const ev=peer.outEvents.at(-1);
   assert.equal(ev.k,"sector_trip");
@@ -635,7 +809,7 @@ async function checkTravel() {
   assert.equal(tr.state,"TUNNEL_EXIT");
   assert(guest.z< -110 && Math.abs(guest.z-w.z)<.01,"Blender +Y maps to Three -Z");
   document.createElement=()=>({getContext:()=>({beginPath(){},moveTo(){},lineTo(){},closePath(){},fill(){}})});
-  const packet=()=>({t:Math.round(s.elapsed*1000),wave:1,mission:missionSnapshot(s),mons:[]});
+  const packet=()=>({t:Math.round(s.elapsed*1000),wave:1,flags:16,mission:missionSnapshot(s),mons:[]});
   const lastFlight=packet();
   s.teamScore=235;
   await advance(3.6);
@@ -654,13 +828,26 @@ async function checkTravel() {
   assert.equal(guest.y,w.y);
   assert.equal(guest.z,w.z);
   LYOKO.state=s;
-  assert(tr.debug("TRANSPORTER"));
+  const edge=s.transfers.flatMap(([x,y,z])=>[
+    [x+2.6,y,z],[x-2.6,y,z],[x,y,z+2.6],[x,y,z-2.6]
+  ]).map(([x,y,z])=>({x,y:surfaceHeight(s.terrain,x,y+1,z),z})).find(e=>e.y!=null && tr.atEdge(e));
+  assert(edge);
+  Object.assign(w,edge);
+  s.freeRoam=false;
+  assert.equal(tr.action(w),"");
+  tr.accept(w,w,S5_TRIP.enter,0);
+  assert.equal(tr.state,"SURFACE");
+  assert.equal(tr.debug("TRANSPORTER"),false);
+  s.freeRoam=true;
+  assert.equal(tr.action(w),"scipio");
+  tr.accept(w,w,S5_TRIP.enter,0);
+  assert.equal(tr.state,"SCIPIO");
   await advance(1.6);
   assert.equal(s.sector,4);
   LYOKO.state=peer;
   await LYOKO.applyMonSync(packet());
   assert.equal(peer.travel.state,"TRANSPORTER_IN");
-  assert.equal(peer.sector5.scenario,s.sector5.scenario);
+  assert(!peer.sector5 && !s.sector5,"same victorious Free-Roam retained into Carthage");
   assert(!peer.travel.started && peer.carthage && !peer.terrain);
   console.log("Travel gate, objective, boarding, descent, guest requests and synchronized Ice flight passed");
   // Free-Roam restores the current world but does not create a Sector 5

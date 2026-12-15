@@ -233,7 +233,15 @@ function pressInteract(st, w) {
     // Lower Eye of X.A.N.A. platform auto-opens selector & offers only the 3 other Surface Sectors
     Object.assign(me, { x: 0, y: LY_INTERIOR_Y, z: 2.0 });
     st.wayTravel.tick();
-    assert.equal(st.wayTravel.panel.hidden, false, `${label} stepping onto Eye platform auto-opens selector`);
+    st.wayTravel.menu(false);
+    assert.equal(st.wayTravel.canUseWayTower(me), false);
+    assert.equal(towerInteraction(st,me),"","Way Tower is a shelter before victory");
+    st.wayTravel.request(WT_TRIP.select,2);
+    assert.equal(st.wayTravel.state,"IDLE");
+    assert.equal(window.playWayTowerTravel("ICE"),false);
+    st.freeRoam=true;st.deactivated=true;
+    st.wayTravel.tick();
+    assert.equal(st.wayTravel.panel.hidden, false, `${label} stepping onto Eye platform auto-opens selector after victory`);
     assert.match(st.wayTravel.panel.innerHTML, /Desert/);
     assert.match(st.wayTravel.panel.innerHTML, /Ice/);
     assert.match(st.wayTravel.panel.innerHTML, /Mountain/);
@@ -326,8 +334,8 @@ function pressInteract(st, w) {
 
   // 4. Co-Op Multi-Player Ready Check (3s countdown) + Host -> Replica Synchronization
   {
-    const hostSt = await createState({ sector: 1, mode: 1, seats: [0, 3], host: true, freeRoam: false });
-    const guestSt = await createState({ sector: 1, mode: 1, seats: [0, 3], host: false, freeRoam: false });
+    const hostSt = await createState({ sector: 1, mode: 1, seats: [0, 3], host: true, freeRoam: true });
+    const guestSt = await createState({ sector: 1, mode: 1, seats: [0, 3], host: false, freeRoam: true });
 
     const hw0 = hostSt.warriors[0];
     const hw1 = hostSt.warriors[1];
@@ -346,7 +354,7 @@ function pressInteract(st, w) {
 
     // Broadcast WAY_TOWER_SELECT to guest
     const snapSelect = {
-      t: 2000, wave: 2, tower_pct: 88, team_score: 300, flags: 0, mons: [],
+      t: 2000, wave: 2, tower_pct: 88, team_score: 300, flags: 16, mons: [],
       mission: missionSnapshot(hostSt),
     };
     assert.equal(snapSelect.mission.travel.state, "WAY_TOWER_SELECT");
@@ -364,7 +372,7 @@ function pressInteract(st, w) {
     LYOKO.state = guestSt;
     guestSt.elapsed += 3.1;
     LYOKO.applyMonSync({
-      t: 5100, wave: 2, tower_pct: 88, team_score: 300, flags: 0, mons: [],
+      t: 5100, wave: 2, tower_pct: 88, team_score: 300, flags: 16, mons: [],
       mission: missionSnapshot(hostSt),
     });
     assert.equal(guestSt.wayTravel.state, "WAY_TOWER_DROP");
@@ -380,7 +388,7 @@ function pressInteract(st, w) {
 
     LYOKO.state = guestSt;
     LYOKO.applyMonSync({
-      t: 6700, wave: 2, tower_pct: 88, team_score: 300, flags: 0, mons: [],
+      t: 6700, wave: 2, tower_pct: 88, team_score: 300, flags: 16, mons: [],
       mission: missionSnapshot(hostSt),
     });
     while (guestSt.wayTravel.loading) await new Promise((r) => setTimeout(r, 10));
@@ -394,7 +402,7 @@ function pressInteract(st, w) {
 
     LYOKO.state = guestSt;
     LYOKO.applyMonSync({
-      t: 9300, wave: 2, tower_pct: 88, team_score: 300, flags: 0, mons: [],
+      t: 9300, wave: 2, tower_pct: 88, team_score: 300, flags: 16, mons: [],
       mission: missionSnapshot(hostSt),
     });
     assert.equal(guestSt.wayTravel.state, "WAY_TOWER_ARRIVE");
@@ -411,7 +419,7 @@ function pressInteract(st, w) {
     LYOKO.state = guestSt;
     guestSt.elapsed += 2.0;
     LYOKO.applyMonSync({
-      t: 11200, wave: 2, tower_pct: 88, team_score: 300, flags: 0, mons: [],
+      t: 11200, wave: 2, tower_pct: 88, team_score: 300, flags: 16, mons: [],
       mission: missionSnapshot(hostSt),
     });
     assert.equal(guestSt.wayTravel.state, "IDLE", "Guest settles cleanly on host SURFACE transition");
@@ -430,28 +438,23 @@ function pressInteract(st, w) {
     LYOKO.state = st;
     Object.assign(st.mission,{phase:LY_PHASE.clear,encounter:false,unlockAt:25});
     Object.assign(st.allyAelita,{cooldown:18,fireCd:.3});
-    assert(window.playWayTowerTravel("ICE"));
-    st.elapsed += 1.6;st.wayTravel.tick();
-    while(st.wayTravel.loading) await new Promise(r=>setTimeout(r,10));
-    assert.equal(st.sector,2);
+    const oldTravel={state:"WAY_TOWER_STREAM",world:1,targetSector:2,serial:50,age:1200,origin:[0,220,0]};
+    assert.equal(st.wayTravel.onMonSync({mission:{travel:oldTravel}}),true);
+    st.wayTravel.receive(oldTravel,true);
+    assert.equal(st.wayTravel.state,"IDLE","an old active-trip snapshot cannot reopen travel");
+    assert.equal(window.playWayTowerTravel("ICE"),false);
+    assert.equal(st.sector,1);
     assert.equal(st.mission.phase,LY_PHASE.clear);
-    assert.equal(st.mission.encounter,false);
     assert.equal(st.deactivated,false);
-    assert.equal(st.freeRoam,false);
-    assert.equal(st.allyAelita.cooldown,18);
-    assert.equal(st.allyAelita.fireCd,.3);
     assert(isTowerActivated(st,st.towers[0]),"quiet roll retains the activated red normal Tower");
-    st.elapsed+=2.6;st.wayTravel.tick();
-    st.elapsed+=1.9;st.wayTravel.tick();
-    assert.equal(st.wayTravel.state,"IDLE");
   }
 
   // Each of the 12 directed pairs, using all five warrior loadouts both
-  // before and after a mission finish. Aelita is the on-foot case.
+  // after a mission finish. Aelita is the on-foot case.
   for(const from of WT_SURFACE_SECTORS) for(const dest of WT_SURFACE_SECTORS) {
     if(from===dest) continue;
     for(const charId of [0,1,2,3,4]) {
-      const freeRoam=(from+dest+charId)%2===0;
+      const freeRoam=true;
       const st=await createState({sector:from,seats:[charId],freeRoam});
       const w=st.warriors[0],kind=OWN_VEHICLE[charId],tower=st.towers[1];
       const hasMount=kind!=null;
