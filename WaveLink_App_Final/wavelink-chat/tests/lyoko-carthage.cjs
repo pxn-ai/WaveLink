@@ -35,6 +35,10 @@ async function runner(index,startAt=0,unlocked=false) {
   s.carthage.unlocked.value=unlocked;
   s.elapsed=startAt;
   const isInterface=index==="interface";
+  if(isInterface && !unlocked) {
+    s.sector5.timerRunning=true;
+    s.sector5.trapTime=t=>t;
+  }
   const done=()=>isInterface ? atCelestialInterface(s,w) : (w.inTower&&w.towerIndex===index);
   for(let i=0;i<60*62&&!done();i++) {
     s.elapsed+=1/60;
@@ -154,6 +158,16 @@ async function checkSector5Missions() {
       stepModeRules(st,dt);
     }
   }
+  // The lift is directly west but cannot be reached by crossing the void.
+  // Guide the player to the accessible corner first.
+  const [keyGuide,guideWalker]=await state("KEY_RUN");
+  Object.assign(guideWalker,{x:11,y:26,z:-46,alive:true});
+  keyGuide.sector5.phase="INTERFACE_DOWNLOAD";
+  const next=keyGuide.sector5.destination(guideWalker);
+  assert.equal(next.label,"Ascend to Interface");
+  assert.equal(next.x,11);
+  assert.equal(next.z,-52);
+  assert(next.range>30 && next.near<3);
   // Known match seeds on opposite sides of the independent 50% draw.
   assert.equal((await state(null,true,1,null,0))[0].sector5.scenario,"KEY_RUN");
   assert.equal((await state(null,true,1,null,1))[0].sector5.scenario,"CORE_DEFENSE");
@@ -161,6 +175,8 @@ async function checkSector5Missions() {
   const o=s.sector5;
   assert.deepEqual(o.coreLayers,[1000,1000,500]);
   assert(s.carthage.unlocked.value);
+  assert(s.monsters.some(m=>m.s5Role===S5_ROLE.CORE_ATTACKER) &&
+    s.monsters.some(m=>m.s5Role===S5_ROLE.PLAYER_HUNTER),"both roles spawn before first combat tick");
   tick(s,450);
   assert(o.coreLayers[0]<1000,"attacks actually reach the Core");
   assert(Object.values(s.carthage.traps).every(t=>t.d===0 && Number.isFinite(t.box.minX+t.box.minY+t.box.minZ)));
@@ -181,6 +197,17 @@ async function checkSector5Missions() {
   assert.deepEqual(restored.sector5.snapshot(),synced);
   assert.equal(restored.monsters.length,4);
   assert(restored.monsters.some(m=>m.s5Role==="CORE_ATTACKER") && restored.monsters.some(m=>m.s5Role==="PLAYER_HUNTER"));
+  // Once a hunter crosses the transfer pad, its type and altitude can be
+  // identical to a Core Attacker. Preserve the role in the existing packet ID.
+  const hunter=o.spawn(6,4,-32,17,S5_ROLE.PLAYER_HUNTER);
+  const attacker=s.monsters.find(m=>m.type===6 && m.s5Role===S5_ROLE.CORE_ATTACKER);
+  assert(hunter && attacker && isS5HunterId(hunter.id) && !isS5HunterId(attacker.id));
+  postLocalState(s);
+  for (const host of [false,true]) {
+    const [restoredRole]=await state("KEY_RUN",host,1,sent.mon);
+    assert.equal(restoredRole.monsters.find(m=>m.id===hunter.id)?.s5Role,S5_ROLE.PLAYER_HUNTER);
+    assert.equal(restoredRole.monsters.find(m=>m.id===attacker.id)?.s5Role,S5_ROLE.CORE_ATTACKER);
+  }
   const clear=()=>{
     for(const m of restored.monsters) damageMonster(restored,m,255,false,0);
     restored.sector5.step(dt);
@@ -196,6 +223,18 @@ async function checkSector5Missions() {
   for(let k=0;k<2;k++) { for(const m of wmState.monsters) damageMonster(wmState,m,255,false,0); wmState.sector5.step(dt); }
   const wm=wmState.monsters.find(m=>m.type===8);
   assert(wm && wm.wmState==="ATTACK_CORE");
+  const initialBoss={x:wm.x,y:wm.y,z:wm.z};
+  Object.assign(wm,{x:0,y:-32,z:24});
+  Object.assign(defender,{x:0,y:-32,z:14,alive:true,gone:false});
+  assert(aiDist(wm,defender)>S5_WM_AGGRO_RANGE);
+  assert.equal(wmState.sector5.findWilliamInterruption(wm),defender,"blocking Core approach outside melee range");
+  Object.assign(defender,{x:6,y:-32,z:24});
+  assert.equal(wmState.sector5.findWilliamInterruption(wm),defender,"close side approach interrupts William");
+  let wall={kind:"wall",minX:2,maxX:3,minY:-33,maxY:-28,minZ:22,maxZ:26};
+  wmState.colliders.push(wall);
+  assert.equal(wmState.sector5.findWilliamInterruption(wm),null,"thick wall blocks proximity-only aggro");
+  wmState.colliders.pop();
+  Object.assign(wm,initialBoss);
   Object.assign(defender,{x:0,y:-32,z:19,alive:true,gone:false});
   damageMonster(wmState,wm,10,false,defender.seat);
   tick(wmState,2);
@@ -216,8 +255,21 @@ async function checkSector5Missions() {
 
   // KEY_RUN opens with active hunters inside Arena before crossing gateway or starting timer
   const [kr,krPlayer]=await state("KEY_RUN");
+  const first=kr.monsters.map(m=>[m.id,m.x,m.z]);
   assert(!kr.sector5.timerRunning && kr.monsters.some(m=>m.alive && m.s5Role==="PLAYER_HUNTER"));
   assert(krPlayer.x!==undefined);
+  tick(kr,81);
+  assert(!kr.sector5.timerRunning && kr.mission.phase===LY_PHASE.waiting);
+  assert(kr.monsters.some(m=>first.some(([id,x,z])=>id===m.id && Math.hypot(x-m.x,z-m.z)>.3)),
+    "Arena hunters pursue before the timer");
+  assert(kr.outEvents.some(e=>e.k==="mon_cast"),"Arena hunters can attack before the timer");
+  Object.assign(krPlayer,{x:28,y:11,z:0});
+  tick(kr,2);
+  assert(!kr.sector5.timerRunning,"side exit cannot start the +Y gateway countdown");
+  Object.assign(krPlayer,{x:0,y:24,z:-9});
+  tick(kr,2);
+  assert(!kr.sector5.timerRunning,"climbing over the Arena cannot start the countdown");
+  assert(Object.values(kr.carthage.traps).every(t=>t.d===t.offsets[0]),"traps stay parked before the gateway");
   tick(restored,90);
   assert(restored.sector5.coreLayers[1]<940);
   clear();
@@ -338,6 +390,24 @@ async function checkSector5Missions() {
   applyEntityDefeat(observer,observer.allyAelita,3,254);
   applyMissionSnapshot(observer,missionSnapshot(takeover));
   assert(observer.allyAelita?.alive && !observer.allyAelita.gone);
+  const [rideEscort,driver]=await state("KEY_RUN",true,0);
+  Object.assign(driver,{x:26,y:26,z:-46});interact(rideEscort,driver);
+  const rider=rideEscort.allyAelita;
+  Object.assign(driver,{x:0,y:6,z:9,vehicleT:1,vehicleKind:0,vehicleHp:150});
+  Object.assign(rider,{x:1.2,y:6,z:8,grounded:true,abilityT:0,cooldown:10});
+  assert(rideRequest(rideEscort,driver,LY_RIDE.offer,driver.charId));
+  rideEscort.sector5.stepEscort(rider,dt);
+  assert.equal(rideEscort.ride?.stage,"boarding","Key Run AI boards a worthwhile offer before routing");
+  assert(!rider.aiFlight,"wings are not triggered instead of an offered ride");
+  const cooldownAfterBoarding=rider.cooldown;
+  rideEscort.sector5.stepEscort(rider,dt);
+  assert(cooldownAfterBoarding>rider.cooldown,"AI cooldown continues through boarding");
+  rideDismount(rideEscort,"fixture");
+  rider.carthageTrip={};
+  const cooldownBeforeTransfer=rider.cooldown;
+  rideEscort.sector5.stepEscort(rider,dt);
+  delete rider.carthageTrip;
+  assert(cooldownBeforeTransfer>rider.cooldown,"AI cooldown continues through transfers");
   const [escort,player]=await state("KEY_RUN",true,0);
   Object.assign(player,{x:26,y:26,z:-46});interact(escort,player);
   tick(escort,45*30);
@@ -375,6 +445,9 @@ async function test() {
   assert.equal(groundHeightAt(s,0,6,15,.1,true),6);
   assert.equal(groundHeightAt(s,0,11,-28.2,.1,true),10.12);
   checkSolids(s,w);
+  // Isolate the trap collision cycle from the (separately tested) mission clock.
+  s.sector5.timerRunning=true;
+  s.sector5.trapTime=t=>t;
   checkTraps(s,w);
   checkCrushClearance(s,w);
   const bridge=()=>groundHeightAt(s,0,14,-39.8,.1,true);
@@ -457,6 +530,8 @@ async function test() {
   await runner("interface",1,true);
   for(const phase of [0,1,2,2.5,3,4]) await runner("interface",phase);
   const [danger,victim]=await state();
+  danger.sector5.timerRunning=true;
+  danger.sector5.trapTime=t=>t;
   Object.assign(victim,{x:2.6,y:14,z:-48,hp:25,protectT:0,virtT:0});
   for(let f=1;f<=150;f++) {
     danger.elapsed=f/60;
@@ -588,5 +663,34 @@ async function checkTravel() {
   assert.equal(peer.sector5.scenario,s.sector5.scenario);
   assert(!peer.travel.started && peer.carthage && !peer.terrain);
   console.log("Travel gate, objective, boarding, descent, guest requests and synchronized Ice flight passed");
+  // Free-Roam restores the current world but does not create a Sector 5
+  // objective manager. The normal action, not just the debug hook, must
+  // still open the tunnel destination selector.
+  const [explore, explorer]=await state();
+  Object.assign(explore,{freeRoam:true,deactivated:true,sector5:null,monsters:[]});
+  explore.mission.phase=LY_PHASE.clear;
+  explore.carthage.unlocked.value=true;
+  const travel=explore.travel;
+  travel.enter("ARENA_GATE_OPEN",null,2);
+  Object.assign(explorer,{x:0,y:38,z:-48,virtT:0});
+  interact(explore,explorer);
+  assert.equal(travel.state,"ELEVATOR_ASCENT");
+  explore.elapsed=travel.start+4.8;
+  await travel.tick();
+  assert.equal(travel.state,"TERRACE");
+  Object.assign(explorer,{x:0,y:81.982,z:-70});
+  let opened=false;
+  travel.menu=open=>{if(open) opened=true;};
+  assert.equal(towerInteraction(explore,explorer),"extract","Free-Roam deck exposes the tunnel action");
+  interact(explore,explorer);
+  assert(opened,"normal F opens the Free-Roam tunnel menu");
+  travel.request(S5_TRIP.exit,2);
+  explore.elapsed=travel.start+2.1; await travel.tick();
+  explore.elapsed=travel.start+3.6; await travel.tick();
+  assert.equal(explore.sector,2);
+  assert(explore.freeRoam && explore.deactivated && !explore.sector5 && !explore.monsters.length);
+  assert.equal(explore.mission.phase,LY_PHASE.clear);
+  console.log("Free-Roam elevator, normal F tunnel selector, and quiet surface arrival passed");
+
 }
 test().then(checkTravel).catch(e=>{console.error(e);process.exitCode=1;});

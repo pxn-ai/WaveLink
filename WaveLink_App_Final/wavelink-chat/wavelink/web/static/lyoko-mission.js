@@ -915,8 +915,11 @@ function aiDecide(st,w,b,now) {
     .sort((a,z)=>aiDist(w,a)-aiDist(w,z))[0];
   if(w.inTower && aelita) {
     if (!w.corrupt && isWayTowerSite(st, w.towerIndex)) {
+      // Stay for a pending group jump, but not indefinitely after a quiet
+      // unlock or an encounter starts while the team waits on this platform.
       const outside = st.warriors.some(a => a.alive && !a.corrupt && !a.gone && !a.inTower);
-      set(outside ? "exitWayTower" : "wait", null);
+      const shouldExit = !st.wayTravel?.active && (outside || objective);
+      set(shouldExit ? "exitWayTower" : "wait", null);
     } else set("terminal");
     return;
   }

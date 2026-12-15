@@ -425,6 +425,73 @@ function pressInteract(st, w) {
     assert.equal(guestSt.sector,3);
   }
 
+  {
+    const st = await createState({ sector: 1, mode: 1, seats: [0] });
+    LYOKO.state = st;
+    Object.assign(st.mission,{phase:LY_PHASE.clear,encounter:false,unlockAt:25});
+    Object.assign(st.allyAelita,{cooldown:18,fireCd:.3});
+    assert(window.playWayTowerTravel("ICE"));
+    st.elapsed += 1.6;st.wayTravel.tick();
+    while(st.wayTravel.loading) await new Promise(r=>setTimeout(r,10));
+    assert.equal(st.sector,2);
+    assert.equal(st.mission.phase,LY_PHASE.clear);
+    assert.equal(st.mission.encounter,false);
+    assert.equal(st.deactivated,false);
+    assert.equal(st.freeRoam,false);
+    assert.equal(st.allyAelita.cooldown,18);
+    assert.equal(st.allyAelita.fireCd,.3);
+    assert(isTowerActivated(st,st.towers[0]),"quiet roll retains the activated red normal Tower");
+    st.elapsed+=2.6;st.wayTravel.tick();
+    st.elapsed+=1.9;st.wayTravel.tick();
+    assert.equal(st.wayTravel.state,"IDLE");
+  }
+
+  // Each of the 12 directed pairs, using all five warrior loadouts both
+  // before and after a mission finish. Aelita is the on-foot case.
+  for(const from of WT_SURFACE_SECTORS) for(const dest of WT_SURFACE_SECTORS) {
+    if(from===dest) continue;
+    for(const charId of [0,1,2,3,4]) {
+      const freeRoam=(from+dest+charId)%2===0;
+      const st=await createState({sector:from,seats:[charId],freeRoam});
+      const w=st.warriors[0],kind=OWN_VEHICLE[charId],tower=st.towers[1];
+      const hasMount=kind!=null;
+      Object.assign(w,{x:tower.x,y:tower.y,z:tower.z+4.4,hp:63,
+        vehicleT:Number(hasMount),vehicleKind:kind,vehicleHp:hasMount?119:0});
+      // F goes down and up before the simulation gets to its input pass.
+      st.wayTravel.menu(false);st.travel.menu(false);
+      assert.equal(LYOKO.onKey({key:"f",repeat:false}),true);
+      LYOKO.keys.delete("f");
+      handleTowerInteraction(st,w);
+      assert(w.inTower && w.towerIndex===1,"one short tap enters");
+      handleTowerInteraction(st,w);
+      assert(w.inTower,"consumed tap never toggles the door on a second frame");
+      Object.assign(w,{x:0,y:LY_INTERIOR_Y,z:2});
+      st.wayTravel.request(WT_TRIP.select,dest);
+      assert.equal(st.wayTravel.state,"WAY_TOWER_DROP");
+      st.elapsed+=1.6;st.wayTravel.tick();
+      assert.equal(st.wayTravel.state,"WAY_TOWER_STREAM");
+      while(st.wayTravel.loading) await new Promise(r=>setTimeout(r,5));
+      assert.equal(st.sector,dest);
+      st.elapsed+=2.6;st.wayTravel.tick();
+      st.elapsed+=1.9;st.wayTravel.tick();
+      assert.equal(st.wayTravel.state,"IDLE");
+      assert(w.inTower && w.towerIndex===1 && w.hp===63);
+      assert.equal(w.vehicleT,Number(hasMount));
+      assert.equal(w.vehicleHp,hasMount?119:0);
+      assert.equal(st.freeRoam,freeRoam);
+      Object.assign(w,{z:4.2});
+      pressInteract(st,w);
+      assert(!w.inTower,"arrival exit restores normal controls");
+      assert(Number.isFinite(w.x+w.y+w.z));
+    }
+  }
+  console.log("PASS all 12 directed surfaces × five warrior loadouts (60 travel cases)");
+
+  assert(!wtApertureOpen("WAY_TOWER_DROP",0.2),"takeoff starts on intact platform");
+  assert(wtApertureOpen("WAY_TOWER_DROP",0.74),"descent opens the opaque platform");
+  assert(wtApertureOpen("WAY_TOWER_ARRIVE",0.79),"emergence opens the opaque platform");
+  assert(!wtApertureOpen("WAY_TOWER_ARRIVE",1.3) && !wtApertureOpen("IDLE",20),
+    "platform visibly closes for touchdown and ordinary walking");
   console.log("PASS Way Tower eligibility, mounted vehicle transit, 3-stage animation, state persistence, and Co-Op sync");
 })().catch((err) => {
   console.error(err);

@@ -159,12 +159,14 @@ function updateCarthage(st,seconds) {
     for(const trap of Object.values(c.traps)) trap.parkFrom=trap.d||0;
   }
   c.time=seconds;
-  const frame=(t*24)%120;
+  const timed=st.sector5, trapsMoving=timed?!!timed.timerRunning:true;
+  const trapClock=timed && trapsMoving?timed.trapTime(seconds):t;
+  const frame=(trapClock*24)%120;
   const i=Math.floor(frame);
   for(const trap of Object.values(c.traps)) {
     const {lo,hi,axis,box,offsets}=trap;
     const d=c.unlocked.value ? lerp(trap.parkFrom??offsets[0],offsets[0],carthageEase((seconds-c.keyAt)/.65))
-      : lerp(offsets[i],offsets[(i+1)%120],frame-i);
+      : trapsMoving?lerp(offsets[i],offsets[(i+1)%120],frame-i):offsets[0];
     trap.delta=trap.d==null?0:d-trap.d;
     trap.d=d;
     for(const {obj,base} of trap.parts) obj.position.setComponent(axis,base.getComponent(axis)+d);
@@ -175,7 +177,7 @@ function updateCarthage(st,seconds) {
   if(st.warriors && !st.travel?.locked) {
     const actors=missionEntities(st);
     updateCarthageTrips(st,actors);
-    if(!st.matchOver && !c.unlocked.value) carthageTrapHits(st,actors);
+    if(!st.matchOver && !c.unlocked.value && trapsMoving) carthageTrapHits(st,actors);
     if(c.pads) animateCarthageEffects(st);
   }
 }

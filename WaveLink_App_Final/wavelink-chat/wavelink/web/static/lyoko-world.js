@@ -10,7 +10,13 @@ const LY_TOWER_SMOKE = Object.freeze({
   WAY_TOWER: 0x00d4b4,
 });
 
+function isCelestialTowerMarker(site) {
+  return !!(site && (site.kind==="CELESTIAL_INTERFACE" || site.isCelestialInterface ||
+    site.roomName==="08_Celestial_Interface" || site.name==="08_Celestial_Interface"));
+}
+
 function getTowerType(site) {
+  if(isCelestialTowerMarker(site)) return null;
   return site?.towerType === LY_TOWER_TYPES.WAY_TOWER ? LY_TOWER_TYPES.WAY_TOWER : LY_TOWER_TYPES.TOWER;
 }
 
@@ -31,13 +37,14 @@ function makeTowerSite(site, towerType = LY_TOWER_TYPES.TOWER, activated = false
 }
 
 function isTowerActivated(st, site, index = 0) {
-  if (!st || !site) return false;
+  if (!st || !site || isCelestialTowerMarker(site)) return false;
   if (st.carthage) return !!site.activated;
   if (typeof site.activated === "boolean") return site.activated && !st.deactivated && !st.freeRoam;
   return st.mode === 1 && index === 0 && !st.deactivated && !st.freeRoam;
 }
 
 function towerSmokeHex(site, activated = false) {
+  if (isCelestialTowerMarker(site)) return null;
   if (activated) return LY_TOWER_SMOKE.ACTIVATED;
   return getTowerType(site) === LY_TOWER_TYPES.WAY_TOWER
     ? LY_TOWER_SMOKE.WAY_TOWER
@@ -45,6 +52,7 @@ function towerSmokeHex(site, activated = false) {
 }
 
 function towerKindLabel(site) {
+  if (isCelestialTowerMarker(site)) return "Celestial Interface";
   return getTowerType(site) === LY_TOWER_TYPES.WAY_TOWER ? "Way Tower" : "Tower";
 }
 
@@ -53,7 +61,7 @@ function syncTowerSmokeColors(st) {
   for (let i = 0; i < st.towerArt.length; i++) {
     const art = st.towerArt[i];
     const site = art?.site || st.towers?.[i];
-    if (!art?.auraMat?.uniforms?.uColor?.value || !site) continue;
+    if (!art?.auraMat?.uniforms?.uColor?.value || !site || isCelestialTowerMarker(site)) continue;
     const active = isTowerActivated(st, site, i);
     site.activated = active;
     art.auraMat.uniforms.uColor.value.setHex(towerSmokeHex(site, active));
@@ -531,7 +539,8 @@ function drawTowerTerminalScreen(c, mode = "IDLE", chars = 99, cursorOn = false)
   c.fillRect(0, 0, 512, 384);
 
   if (mode === "IDLE") {
-    drawXanaEyeEmblem(c, 256, 184, cursorOn ? 1.12 : .94);
+    drawXanaEyeEmblem(c, 256, 192);
+    return;
   } else if (mode === "HI_AELITA") {
     const full = "Hi Aelita";
     const shown = full.slice(0, Math.max(0, chars)) + (chars < full.length && cursorOn ? "_" : "");
@@ -658,6 +667,14 @@ function buildLyokoTowerInterior(st, walls) {
     if(y) {
       disk.material.transparent=true; disk.material.depthWrite=false; disk.renderOrder=1;
       st.upperDisk=disk;
+    } else {
+      // The ordinary platform stays solid; the Way Tower cinematic
+      // swaps in an open annulus as the squad crosses the floor plane.
+      st.lowerDisk=disk;
+      st.lowerTravelDisk=new T.Mesh(new T.RingGeometry(5.85,6.6,112),surface);
+      st.lowerTravelDisk.rotation.x=-Math.PI/2;
+      st.lowerTravelDisk.visible=false;
+      room.add(st.lowerTravelDisk);
     }
   }
   const rays=new T.Mesh(new T.CylinderGeometry(1.6,1.6,LY_LIFT_HEIGHT,48,1,true),
@@ -713,34 +730,40 @@ function resolveTerminalSequence(st, focus) {
   const held = here ? coder.codeTime || (focus?.towerIndex ? st.mission?.code : st.towerHold) || 0 : 0;
   const endingCode = st.ending?.result?.ending || (st.deactivated ? "ENDING_CODE_LYOKO" : "");
   const elapsed = st.elapsed || 0;
+  // One interior mesh is reused by both tower instances; don't carry a
+  // greeting or a partial code into another tower, role, or operator session.
+  const index=focus?.towerIndex || 0;
+  if(disp.operator!==coder || disp.tower!==index || disp.possessed!==!!coder?.corrupt) {
+    Object.assign(disp,{operator:coder,tower:index,possessed:!!coder?.corrupt,greetAt:null,codeAt:null});
+  }
 
   let mode = "IDLE", chars = 0;
   if (endingCode === "ENDING_CODE_XANA") {
     mode = "CODE_XANA"; chars = 8;
   } else if (endingCode === "ENDING_CODE_LYOKO") {
     mode = "CODE_LYOKO"; chars = 9;
-  } else if (here && coder.corrupt && (held > 0 || nearConsole)) {
-    if (!disp.codeAt) disp.codeAt = elapsed;
+  } else if (nearConsole && coder.corrupt && held > 0) {
+    if (disp.codeAt==null) disp.codeAt = elapsed;
     const t = Math.max(held, elapsed - disp.codeAt);
     mode = "CODE_XANA";
     chars = Math.min(8, Math.floor(t * 14) + 1);
-  } else if (here && !coder.corrupt && (held > 0 || nearConsole)) {
-    if (!disp.greetAt) disp.greetAt = elapsed;
+  } else if (nearConsole && !coder.corrupt) {
+    if (disp.greetAt==null) disp.greetAt = elapsed;
     const greetElapsed = Math.max(0, elapsed - disp.greetAt);
     const enterCode = held > 0 && (greetElapsed >= .75 || held >= .75);
     if (!enterCode) {
-      disp.codeAt = 0;
+      disp.codeAt = null;
       mode = "HI_AELITA";
       chars = Math.min(9, Math.floor(greetElapsed * 18) + 1);
     } else {
-      if (!disp.codeAt) disp.codeAt = elapsed;
+      if (disp.codeAt==null) disp.codeAt = elapsed;
       const codeElapsed = Math.max(held - .75, elapsed - disp.codeAt);
       mode = "CODE_LYOKO";
       chars = Math.min(9, Math.floor(codeElapsed * 12) + 1);
     }
   } else {
-    disp.greetAt = 0;
-    disp.codeAt = 0;
+    disp.greetAt = null;
+    disp.codeAt = null;
   }
   disp.state = mode;
   return { coder, here, held, mode, chars };
@@ -757,7 +780,7 @@ function updateTowerInterior(st,focus) {
   if (ctx && screenTex) {
     const seq=resolveTerminalSequence(st,focus);
     coder=seq.coder;here=seq.here;held=seq.held;
-    const blink=Math.floor((st.elapsed||0)*3)%2;
+    const blink=seq.mode==="IDLE"?0:Math.floor((st.elapsed||0)*3)%2;
     const key=`${seq.mode}:${seq.chars}:${blink}`;
     if (key!==disp.lastKey) {
       disp.lastKey=key;
@@ -793,7 +816,7 @@ function updateTowerInterior(st,focus) {
 
 function entranceTower(st,w) {
   return (st.towers||[]).findIndex(site=>{
-    if (!site || site.kind==="CELESTIAL_INTERFACE" || site.isCelestialInterface) return false;
+    if (!site || isCelestialTowerMarker(site)) return false;
     if (st.carthage && typeof atCelestialInterface==="function" && atCelestialInterface(st,site)) return false;
     const dx=w.x-site.x,dz=w.z-site.z;
     const mountedWay = getTowerType(site)===LY_TOWER_TYPES.WAY_TOWER && w.vehicleT>0;
@@ -830,6 +853,9 @@ function towerInteraction(st,w) {
       if(travel==="extract") return travel;
       return carthageLink(st,w)>=0?"transfer":"";
     }
+    // Free-Roam omits the Sector 5 objective manager, not the tunnel exit.
+    // Active Key Run still gets first claim on the download interaction above.
+    if(travel==="extract") return travel;
     if(st.carthage && typeof atCelestialInterface==="function" && atCelestialInterface(st,w)) return "";
     if(st.carthage && !st.carthage.unlocked.value && atCarthageKey(w)) return "key";
     const site=entranceTower(st,w);
@@ -853,13 +879,17 @@ function handleTowerInteraction(st,w) {
   const entrance=action==="enter" ? entranceTower(st,w) : null;
   const link=st.carthage && action==="transfer" ? carthageLink(st,w) : -1;
   const held=LYOKO.keys.has("f") || st.touchBtns.code;
+  // One-shot actions survive a down/up between rendered frames; the two
+  // objectives requiring a hold still use the live input, not this latch.
+  const pressed=st.interactionTap || (held && !st.interactionHeld);
+  st.interactionTap=false;
   if(st.sector5) st.sector5.input(w,held && action==="download");
-  if (w && held && !st.interactionHeld && action && action!=="terminal" && action!=="download") {
+  if (w && pressed && action && action!=="terminal" && action!=="download") {
     if(action==="scipio") st.travel.request(S5_TRIP.enter);
     else if(action==="ascent") st.travel.request(S5_TRIP.lift);
     else if(action==="extract") st.travel.menu(true);
     else if(action==="wayTravel") st.wayTravel?.openSelector(true);
-    else if(action==="liftLocked") return "Elevator locked";
+    else if(action==="liftLocked") {st.interactionHeld=held;return "Elevator locked";}
     else if (action==="enter" || action==="exit") {
       if (action==="enter") w.towerIndex=entrance;
       const siteIndex=w.towerIndex||0;

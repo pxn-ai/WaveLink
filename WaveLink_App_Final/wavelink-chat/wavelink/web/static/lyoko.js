@@ -1218,6 +1218,18 @@ LYOKO.updateRoomMeta = function (room) {
   if (room.results && (!st.matchOver || room.results.ending)) LYOKO.showResults(room.results);
 };
 
+// Shots and voxels borrow from the renderer lifetime pools; a pulse owns only
+// its material. Endings and sector switches bypass the normal expiry step.
+function clearLyokoCombatEffects(st) {
+  for (const shot of st.projectiles || []) shot.mesh?.removeFromParent();
+  for (const voxel of st.voxels || []) voxel.mesh?.removeFromParent();
+  for (const pulse of st.fxPulses || []) {
+    pulse.mesh?.removeFromParent();
+    pulse.mat?.dispose();
+  }
+  Object.assign(st,{projectiles:[],voxels:[],fxPulses:[],pendingCasts:null});
+}
+
 function disposeLyokoObject(root, sharedState) {
   const resources = new Set();
   const bitmaps = new Set();
@@ -1225,6 +1237,7 @@ function disposeLyokoObject(root, sharedState) {
     // Hoverboards and Mantas share the cached vehicle's geometry, material and
     // ImageBitmap across player models, pickups and successive sector maps.
     if (root!==sharedState?.scene && sharedState?.vehicleParts?.has(obj.geometry)) return;
+    if (obj.isInstancedMesh) resources.add(obj); // Instance buffers belong to the object.
     if (obj.geometry && !obj.isSprite) resources.add(obj.geometry);
     if (obj.skeleton) resources.add(obj.skeleton);
     if (!obj.material) return;
@@ -1250,6 +1263,7 @@ LYOKO.unmount = function () {
   st.wayTravel?.dispose();
   window.removeEventListener("resize", onWindowResize);
   window.removeEventListener("blur", onWindowBlur);
+  if(st.onMouseUp) window.removeEventListener("mouseup",st.onMouseUp);
   document.removeEventListener("visibilitychange", onVisChange);
   LYOKO.clearInputs();
   if (document.pointerLockElement === st.cv && document.exitPointerLock) {
@@ -1277,6 +1291,7 @@ LYOKO.clearInputs = function () {
   st.lookTouch.pid = null;
   st.touchBtns.fire = false; st.touchBtns.skill = false;
   st.touchBtns.jump = false; st.touchBtns.code = false; st.touchBtns.down = false;
+  st.interactionTap = false;
   st.draggingLook = false;
   st.mouseFire = false;
   const knob = st.box?.querySelector("#ltKnob");
@@ -1335,9 +1350,8 @@ function wireControls(st) {
       triggerAbility(st);
     }
   });
-  window.addEventListener("mouseup", () => {
-    if (LYOKO.state === st) { st.mouseFire = false; st.draggingLook = false; }
-  });
+  st.onMouseUp=()=>{ st.mouseFire=false; st.draggingLook=false; };
+  window.addEventListener("mouseup",st.onMouseUp);
   cv.addEventListener("mousemove", (e) => {
     if (st.matchOver) return;
     if (st.spec || st.viewSpectate) {
@@ -1469,12 +1483,15 @@ function wireControls(st) {
     el.addEventListener("pointerdown", (e) => {
       e.preventDefault();
       st.touchBtns[key] = true;
+      if(key==="code") st.interactionTap=true;
+      if(e.isTrusted) el.setPointerCapture?.(e.pointerId);
       el.classList.add("active");
       if (onDown) onDown();
     });
     const end = () => { st.touchBtns[key] = false; el.classList.remove("active"); };
     el.addEventListener("pointerup", end);
     el.addEventListener("pointercancel", end);
+    el.addEventListener("lostpointercapture", end);
     el.addEventListener("pointerleave", end);
   };
   bindHold("#ltFire", "fire", () => firePrimary(st));
@@ -1537,6 +1554,7 @@ LYOKO.onKey = function (e) {
   if (["w", "a", "s", "d", " ", "e", "q", "f", "g", "v", "shift", "arrowup", "arrowdown", "arrowleft", "arrowright"].includes(k)) {
     if (LYOKO.keys.has(k)) return true;
     LYOKO.keys.add(k);
+    if (k === "f" && !e.repeat) st.interactionTap=true;
     if (k === " ") triggerJump(st);
     if (k === "e" || k === "q") triggerAbility(st);
     if (k === "g") {
@@ -3235,13 +3253,13 @@ function updateDestinationArrow(st, focusW, aelita) {
   const site = st.sector5 ? st.sector5.destination(focusW) : aelita?.corrupt ? st.towers[1] : st.towers[0];
   if (!site) { el.hidden = true; return; }
   const dx = site.x - focusW.x, dz = site.z - focusW.z, dist = Math.hypot(dx, dz);
-  if (dist < 12) { el.hidden = true; return; }
+  if (dist < (site.near??12)) { el.hidden = true; return; }
   const camYaw = Math.atan2(st.cam.position.x - focusW.x, st.cam.position.z - focusW.z);
   const ang = Math.atan2(dx, dz) - camYaw + Math.PI;
   el.hidden = false;
   el.style.setProperty("--a", `${-ang}rad`);
   el.classList.toggle("clean", !!aelita?.corrupt);
-  st.dom.arrowTxt.textContent = `${site.label || (aelita?.corrupt ? "Inactive Tower" : "X.A.N.A.-activated Tower")} ${Math.round(dist)} m`;
+  st.dom.arrowTxt.textContent = `${site.label || (aelita?.corrupt ? "Inactive Tower" : "X.A.N.A.-activated Tower")} ${Math.round(site.range??dist)} m`;
 }
 
 // ------------------------------------------------------------------ possession choice and spectating

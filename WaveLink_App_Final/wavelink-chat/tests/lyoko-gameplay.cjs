@@ -795,6 +795,47 @@ async function checkWarriorTactics() {
   console.log("PASS loyal cohesion before unlock, ground preference, FOV, local support and shared ability recharge");
 }
 
+async function checkAIWayTowerExit() {
+  const st=await sectorState(0,1,[0],false);
+  st.isHost=true;
+  st.monsters=[];
+  const ally=st.allyAelita, leader=st.warriors[0];
+  Object.assign(leader,{inTower:true,towerIndex:1,x:2.4,y:LY_INTERIOR_Y,z:0});
+  Object.assign(ally,{inTower:true,towerIndex:1,x:0,y:LY_INTERIOR_Y,z:1.7});
+  st.mission.phase=LY_PHASE.waiting;
+  const decide=()=> {
+    const brain={visible:[],mem:new Map(),random:mulberry32(1),profile:LY_AI.profiles.normal};
+    aiDecide(st,ally,brain,st.elapsed);
+    return brain.action;
+  };
+  assert.equal(decide(),"wait","AI waits with a team inside a Way Tower while the objective is locked");
+  st.mission.phase=LY_PHASE.clear;
+  st.wayTravel={active:true};
+  assert.equal(decide(),"wait","AI stays with the team during Way Tower gathering");
+  st.wayTravel.active=false;
+  assert.equal(decide(),"exitWayTower","unlocked normal Tower takes priority even when the human has stayed behind");
+  for(let i=0;i<180 && ally.inTower;i++) {st.elapsed+=1/60;stepWarriorAI(st,ally,1/60);}
+  assert(!ally.inTower,"AI takes the actual lower-platform doorway");
+  assert(Math.abs(ally.z-st.towers[1].z-5.9)<.1);
+  console.log("PASS AI Way Tower gathering and unlocked objective escape");
+}
+
+function checkTransitionDisposal() {
+  let detached=0, pulseDisposals=0, pooledDisposals=0, gone=0;
+  const pooled={dispose(){pooledDisposals++;}};
+  const mesh={removeFromParent(){detached++;},material:pooled};
+  const st={projectiles:[{mesh}],voxels:[{mesh}],fxPulses:[{mesh,mat:{dispose(){pulseDisposals++;}}}],
+     pendingCasts:[{}]};
+  clearLyokoCombatEffects(st);
+  clearLyokoCombatEffects(st);
+  assert.deepEqual([detached,pulseDisposals,pooledDisposals],[3,1,0]);
+  assert(!st.projectiles.length && !st.voxels.length && !st.fxPulses.length && st.pendingCasts===null);
+  const inst={isInstancedMesh:true,geometry:pooled,dispose(){gone++;}};
+  disposeLyokoObject({traverse(use){use(inst);use(inst);}});
+  assert.deepEqual([gone,pooledDisposals],[1,1],"release instance buffers separately from geometry");
+  console.log("PASS transition cleanup releases owned resources without disposing borrowed pools");
+}
+
 async function main() {
   for (let sector = 0; sector < 5; sector++) await checkMap(sector);
   for(let sector=0;sector<5;sector++) await checkDeployment(sector);
@@ -806,6 +847,8 @@ async function main() {
   await checkLifecycle();
   await checkDirector();
   await checkWarriorTactics();
+  await checkAIWayTowerExit();
+  checkTransitionDisposal();
   await checkLayouts();
   const st = await sectorState(4);
   const w = st.warriors[0];

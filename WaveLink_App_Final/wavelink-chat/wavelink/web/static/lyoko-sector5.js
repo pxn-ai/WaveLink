@@ -27,6 +27,21 @@ const S5_WM_AGGRO_RANGE=7.5;
 const S5_WM_BLOCK_DIST=3.2;
 const S5_WM_LEASH_RANGE=16.0;
 const S5_WM_LEASH_GRACE=2.6;
+const S5_KEY_SECONDS=150;
+// Core Defense has only three finite waves. Give hunter identities a scoped
+// band inside the existing uint8 id, so a Creeper retains its assignment after
+// taking a transfer into the Core. No packet bytes or global spawn IDs change.
+const S5_HUNTER_ID_BASE=64, S5_WAVE_ID_WIDTH=10;
+function isS5HunterId(id) {
+  return id>=S5_HUNTER_ID_BASE && id<S5_HUNTER_ID_BASE+3*S5_WAVE_ID_WIDTH;
+}
+
+// A fall or travel to another Arena level is not the +Y gallery crossing.
+// Blender +Y maps to -Z in the game. Beyond this edge lies the Core Zone.
+function hasCrossedKeyGateway(w) {
+  return !!(w?.alive && !w.gone && !w.corrupt && !w.inTower &&
+    w.z<-22.05 && w.y>=5.5 && w.y<=39);
+}
 
 class Sector5CoopManager {
   constructor(st,saved) {
@@ -41,7 +56,7 @@ class Sector5CoopManager {
     this.wave=1;
     this.coreLayers=S5_LAYERS.slice();
     this.timerRunning=false;
-    this.timerSeconds=150;
+    this.timerSeconds=S5_KEY_SECONDS;
     this.downloadProgress=this.aelitaDrain=0;
     this.spawnIn=this.hunterCd=0;
     this.huntersSeeded=false;
@@ -74,7 +89,7 @@ class Sector5CoopManager {
       if(!st.monsters.some(m=>m.alive)) this.spawnKeyRunHunters();
       this.huntersSeeded=true;
       const team=st.warriors.filter(w=>w && !w.gone && w.alive && !w.inTower);
-      if(!this.downloading && team.some(w=>Math.hypot(w.x,w.z)>22.05 || w.y<0 || w.y>22)) this.timerRunning=true;
+      if(!this.downloading && team.some(hasCrossedKeyGateway)) this.timerRunning=true;
     }
   }
 
@@ -85,6 +100,14 @@ class Sector5CoopManager {
   get defense() { return this.scenario==="CORE_DEFENSE"; }
   get downloading() { return this.phase==="INTERFACE_DOWNLOAD"; }
   get radius() { return this.coreLayers[0]>0?6.8:this.coreLayers[1]>0?5.5:2.2; }
+
+  trapTime(seconds) {
+    const n=Math.max(0,S5_KEY_SECONDS-this.timerSeconds);
+    // Interpolate the replicated countdown between updates without ever arming
+    // the trap before the host says the timer started.
+    return !this.timerRunning ? 0 : this.st.isHost ? n :
+      Math.min(S5_KEY_SECONDS,n+Math.max(0,seconds-(this.timerSampleAt??seconds)));
+  }
 
   bindArt() {
     const c=this.st.carthage;
@@ -130,6 +153,7 @@ class Sector5CoopManager {
     }
     for(const key of Object.keys(this.snapshot())) this[key]=s[key];
     this.coreLayers=s.coreLayers.slice();
+    this.timerSampleAt=this.st.elapsed;
     this.st.wave=s.wave;
     this.syncScene();
     this.rebindMonsters();
@@ -143,6 +167,8 @@ class Sector5CoopManager {
         m.wmState??=S5_WM_STATE.ATTACK_CORE;
         m.wmTargetSeat??=null;
         m.wmLeashTimer??=0;
+      } else if(this.defense && isS5HunterId(m.id)) {
+        m.s5Role=S5_ROLE.PLAYER_HUNTER;
       } else if(this.defense && m.y<-5 && (m.type===6 || m.type===7)) {
         m.s5Role=S5_ROLE.CORE_ATTACKER;
         m.s5Post??=m.type===7?{x:m.x,y:-26,z:m.z}:{x:Math.sign(m.x||1)*2.55,y:-32,z:11.4};
@@ -197,9 +223,20 @@ class Sector5CoopManager {
     finishMatch(this.st,won?"Lyoko Warriors":"X.A.N.A.",reason,resolved);
   }
 
+  defenseMonsterId(role) {
+    const st=this.st, dir=directorState(st);
+    const base=(role===S5_ROLE.PLAYER_HUNTER?S5_HUNTER_ID_BASE:1)+
+      (clamp(this.wave,1,3)-1)*S5_WAVE_ID_WIDTH;
+    for(let id=base;id<base+S5_WAVE_ID_WIDTH;id++) {
+      if(!st.monsters.some(m=>m.id===id && m.alive) &&
+        st.elapsed-(dir.recent.get(id)??-Infinity)>=LY_DIRECTOR.idCooloff) return id;
+    }
+    return null;
+  }
+
   spawn(type,x,y,z,role=S5_ROLE.CORE_ATTACKER,post=null) {
     const st=this.st;
-    const id=nextMonsterId(st);
+    const id=this.defense?this.defenseMonsterId(role):nextMonsterId(st);
     if(id==null) return;
     const m=addMonster(st,{id,type,x,y,z,fresh:true,yaw:Math.atan2(-x,-z)});
     if(!m) return null;
@@ -280,7 +317,7 @@ class Sector5CoopManager {
 
   findWilliamInterruption(m) {
     const st=this.st;
-    const valid=w=>!!(w && w.alive && !w.gone && !w.corrupt);
+    const valid=w=>!!(w && w.alive && !w.gone && !w.corrupt && !w.inTower && !w.carthageTrip);
     if(m.wmInterruptedBy!=null && (st.elapsed-(m.wmInterruptedAt??-Infinity))<3.0) {
       const atk=missionActor(st,m.wmInterruptedBy);
       m.wmInterruptedBy=null;
@@ -300,7 +337,10 @@ class Sector5CoopManager {
         const t=clamp(((w.x-m.x)*vx+(w.z-m.z)*vz)/segLen2,0,1);
         blocked=Math.hypot(w.x-(m.x+vx*t),w.z-(m.z+vz*t))<=S5_WM_BLOCK_DIST;
       }
-      if((d<=S5_WM_AGGRO_RANGE || blocked) && d<bestD) {best=w;bestD=d;}
+      if((d<=S5_WM_AGGRO_RANGE || blocked) && d<bestD &&
+        !monsterLineBlocked(st,{x:m.x,y:m.y+1.1,z:m.z},{x:w.x,y:w.y+1,z:w.z},true)) {
+        best=w;bestD=d;
+      }
     }
     return best;
   }
@@ -311,7 +351,7 @@ class Sector5CoopManager {
     if(advanceLevitation(m,dt)) {m.cast=null;return;}
     m.wmState??=S5_WM_STATE.ATTACK_CORE;
     m.wmLeashTimer??=0;
-    const valid=w=>!!(w && w.alive && !w.gone && !w.corrupt);
+    const valid=w=>!!(w && w.alive && !w.gone && !w.corrupt && !w.inTower && !w.carthageTrip);
 
     if(st.isHost) {
       const interrupter=this.findWilliamInterruption(m);
@@ -350,9 +390,10 @@ class Sector5CoopManager {
         const aim=m.cast?.aim || tgt;
         m.yaw=lerpAngle(m.yaw,Math.atan2(aim.x-m.x,aim.z-m.z),1-Math.exp(-dt*7));
         if(m.cast) {updateMonsterCast(st,m,dt);return;}
-        if(dist>3.2) advanceGroundMonster(st,m,tgt,LY_MON_DEFS[S5_BOSS].spd,dt);
-        if(st.isHost && dist<=13.5 && (m.fireCd-=dt)<=0) {
+        if(sameChamber && dist>3.2) advanceGroundMonster(st,m,tgt,LY_MON_DEFS[S5_BOSS].spd,dt);
+        if(st.isHost && sameChamber && dist<=13.5 && (m.fireCd-=dt)<=0) {
           const target={x:tgt.x,y:tgt.y+.95,z:tgt.z};
+          if(monsterLineBlocked(st,monsterMuzzle(m),target,true)) return;
           const attack=monsterAttackChoice(st,m,target,dist);
           beginMonsterCast(m,attack,target,tgt.seat);
           queueEv(st,{k:"mon_cast",by:254,tgt:m.id,v1:attack,v2:tgt.seat,a:target.x,b:target.y,c:target.z});
@@ -465,7 +506,9 @@ class Sector5CoopManager {
   }
 
   activateKey(w) {
-    if(!this.st.isHost || this.phase!=="FIND_KEY" || this.status!=="ACTIVE" || this.timerSeconds<=0 || !this.atKey(w)) return;
+    const alive=w?.alive ?? !!(w?.flags&FLAG_ALIVE);
+    if(!this.st.isHost || this.phase!=="FIND_KEY" || this.status!=="ACTIVE" || this.timerSeconds<=0 ||
+       !alive || w.gone || w.corrupt || w.inTower || (w.flags&FLAG_INTERIOR) || w.carthageTrip || !this.atKey(w)) return;
     this.startMatch();
     this.phase="INTERFACE_DOWNLOAD";
     this.timerRunning=false;
@@ -512,9 +555,22 @@ class Sector5CoopManager {
     // Physics caps a frame at 50 ms. Use elapsed time for timed objectives
     // but never award a whole download after a suspended tab resumes.
     const seconds=Math.min(.25,this.realDt??dt);
-    if(!a?.alive || a.gone || a.inTower || a.passengerOf!=null || a.carthageTrip || a.virtT>0) return;
+    if(!a?.alive || a.gone) return;
+    // Key Run owns this AI tick instead of stepWarriorAI. Cooldown keeps
+    // ticking on a vehicle, transfer pad, at the terminal, or while held.
+    if(a.ai) tickWarriorAbility(a,dt);
+    if(a.inTower || a.carthageTrip || a.virtT>0) return;
+    if(a.passengerOf!=null) {
+      const driver=typeof rideDriver==="function"?rideDriver(st):null;
+      if(driver && this.atScreen(a) && Math.hypot(driver.vx||0,driver.vz||0)<3)
+        rideDismount(st,"Celestial Interface");
+      return;
+    }
+    if(a.ai && !missionControlsWarrior(st,a)) {
+      if(typeof rideFirstForLoyalAI==="function" && rideFirstForLoyalAI(st,a,dt)) return;
+      if(typeof rideAirRecovery==="function" && rideAirRecovery(st,a,dt)) return;
+    }
     if(a.ai && !missionControlsWarrior(st,a) && (!this.atScreen(a) || a.aiFlight)) {
-      tickWarriorAbility(a,dt);
       const goal={x:1.35,y:81.982,z:-74.2};
       stepAIRoute(st,a,goal,dt,5,"interface",{allowFlight:true,urgent:true});
     }
@@ -556,6 +612,19 @@ class Sector5CoopManager {
     }
   }
 
+  routeObjective(w,goal) {
+    // A straight compass points through the walls and between stacked floors.
+    // Re-use the surveyed walkway graph and report distance via the route.
+    const last=this.guidance;
+    if(last?.warrior===w && last.label===goal.label &&
+       this.st.elapsed-last.at<.22 && aiDist(last.from,w)<2) return last.result;
+    const route=carthagePath(carthageNav(this.st),w,goal);
+    const next=route?.points.find(p=>p.transfer || aiDist(p,w)>2.3);
+    const result=next && route.length>4 ? {...next,label:goal.label,range:route.length,near:1.5} : goal;
+    this.guidance={warrior:w,label:goal.label,from:actorPosition(w),at:this.st.elapsed,result};
+    return result;
+  }
+
   destination(w) {
     if(!this.scenario || !w) return null;
     if(this.status==="VICTORY") {
@@ -570,8 +639,8 @@ class Sector5CoopManager {
     if(w.y>78) return this.downloading?{...this.screen,label:"Interface"}:pad(5);
     if(this.defense) return w.z< -22?{x:0,z:-21,label:"Arena"}:pad(0);
     if(w.z> -22 && w.y<13) return {x:0,z:-22,label:"Gateway"};
-    if(this.downloading) return pad(4);
-    return {...this.key,label:"Key"};
+    if(this.downloading) return this.routeObjective(w,pad(4));
+    return this.routeObjective(w,{...this.key,label:"Key"});
   }
 
   hud(focus,aelita) {
@@ -678,8 +747,7 @@ class Sector5CoopManager {
     } else if(this.phase==="FIND_KEY") {
       if(!this.huntersSeeded) {this.spawnKeyRunHunters();this.huntersSeeded=true;}
       this.maintainKeyRunHunters(dt);
-      if(!this.timerRunning && team.some(w=>w.alive && !w.inTower &&
-          (Math.hypot(w.x,w.z)>22.05 || w.y<0 || w.y>22))) this.timerRunning=true;
+      if(!this.timerRunning && team.some(hasCrossedKeyGateway)) this.timerRunning=true;
       if(this.timerRunning) {
         this.timerSeconds=Math.max(0,this.timerSeconds-(this.realDt??dt));
         if(this.timerSeconds<1e-7) {
@@ -688,6 +756,9 @@ class Sector5CoopManager {
         }
       }
     } else this.stepEscort(entityByChar(st,1),dt);
-    if(!this.downloading && ai?.alive && !ai.carthageTrip && !(ai.virtT>0)) stepWarriorAI(st,ai,dt);
+    if(!this.downloading && ai?.alive && !(ai.virtT>0)) {
+      if(ai.carthageTrip) tickWarriorAbility(ai,dt);
+      else stepWarriorAI(st,ai,dt);
+    }
   }
 }
