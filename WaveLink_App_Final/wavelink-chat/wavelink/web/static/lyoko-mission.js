@@ -1096,7 +1096,7 @@ function missionSnapshot(st) {
     roster:(r?.seats||[]).map(packRosterSeat),
     ...(st.travel?{travel:st.travel.snapshot()}:{}),
     ...(st.sector5?.scenario?{sector5:st.sector5.snapshot()}:{}),
-    code:Math.round(clamp((aelita?.corrupt && aelita.inTower && aelita.towerIndex===1 ? aelita.codeTime||0 : 0)*10,0,30))};
+    code:Math.round(clamp((aelita?.inTower ? (aelita.towerIndex===1 ? (aelita.corrupt ? aelita.codeTime||0 : 0) : (aelita.codeTime||st.towerHold||0)) : 0)*10,0,30))};
 }
 
 function applyMissionSnapshot(st,s,restoring=false) {

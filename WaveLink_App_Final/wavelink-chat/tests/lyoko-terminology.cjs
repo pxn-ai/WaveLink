@@ -182,4 +182,37 @@ function fixture(mode=1) {
   assert.match(outcome(team,"Aelita entered Code Lyoko in the corrupted tower").detail,/^CODE LYOKO ACCEPTED/);
   assert.match(outcome(enemy,"Corrupted Aelita entered Code XANA").detail,/^CODE XANA ACCEPTED/);
 }
+{
+  // Fix #4: immutable tower classification & exact smoke hex colors
+  const {st,dom,refresh,a}=fixture(1);
+  const t0=makeTowerSite({x:0,y:0,z:0},LY_TOWER_TYPES.TOWER,true);
+  const w0=makeTowerSite({x:20,y:0,z:20},LY_TOWER_TYPES.WAY_TOWER,false);
+  try{t0.towerType="WAY_TOWER";}catch(_){}
+  assert.equal(t0.towerType,"TOWER");
+  assert.equal(w0.towerType,"WAY_TOWER");
+  assert.equal(towerSmokeHex(t0,true),0xff2a3c);
+  assert.equal(towerSmokeHex(t0,false),0x2b8cff);
+  assert.equal(towerSmokeHex(w0,false),0x00d4b4);
+  st.towers=[t0,w0];
+  st.touchBtns={};
+  st.deactivated=true;
+  st.freeRoam=true;
+  Object.assign(a,{x:t0.x,y:t0.y,z:t0.z+2,inTower:false});
+  assert.equal(handleTowerInteraction(st,a),"Enter Tower");
+  Object.assign(a,{x:w0.x,y:w0.y,z:w0.z+2,inTower:false});
+  assert.equal(handleTowerInteraction(st,a),"Enter Way Tower");
+
+  // Fix #5: show-accurate terminal sequence (IDLE Eye -> HI_AELITA -> CODE_LYOKO / CODE_XANA)
+  st.freeRoam=false;st.deactivated=false;
+  st.terminalDisplay={terminal:{position:{x:0,z:0}},progress:{scale:{x:0},position:{x:0},visible:false},time:{value:0},state:"IDLE",greetAt:0,codeAt:0,lastKey:""};
+  st.elapsed=1;
+  assert.equal(resolveTerminalSequence(st,{towerIndex:0,y:LY_INTERIOR_Y}).mode,"IDLE");
+  Object.assign(a,{inTower:true,towerIndex:0,x:0,y:LY_INTERIOR_Y+LY_LIFT_HEIGHT,z:-4.2,corrupt:false,codeTime:0});
+  assert.equal(resolveTerminalSequence(st,{towerIndex:0,y:LY_INTERIOR_Y}).mode,"HI_AELITA");
+  st.elapsed=2.2;
+  a.codeTime=1.1;
+  assert.equal(resolveTerminalSequence(st,{towerIndex:0,y:LY_INTERIOR_Y}).mode,"CODE_LYOKO");
+  Object.assign(a,{towerIndex:1,corrupt:true,codeTime:0.6});
+  assert.equal(resolveTerminalSequence(st,{towerIndex:1,y:LY_INTERIOR_Y}).mode,"CODE_XANA");
+}
 console.log("Lyoko terminology, HUD transitions and result compatibility passed.");

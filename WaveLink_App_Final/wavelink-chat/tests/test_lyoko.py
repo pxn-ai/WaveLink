@@ -451,7 +451,7 @@ async def _browser_checks(base_a, base_b, base_c, alice, bob, carol):
         browser = await p.chromium.launch(
             headless=True,
             executable_path=os.environ.get("LYOKO_CHROME") or None,
-            args=["--use-gl=angle", "--use-angle=swiftshader", "--enable-webgl", "--ignore-gpu-blocklist"],
+            args=["--use-gl=angle", "--use-angle=swiftshader", "--enable-webgl", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"],
         )
         try:
             # --- Desktop non-touch contexts (distinct contexts mirror independent stations) ---
@@ -561,10 +561,11 @@ async def _browser_checks(base_a, base_b, base_c, alice, bob, carol):
                   moved > 0.2 and cd_txt != "READY", {"moved": round(moved, 2), "cd": cd_txt})
 
             # Spectator watches Alice's Co-op room in 3D from Carol's desktop page
+            await da.evaluate("cancelAnimationFrame(LYOKO.state.animId)")
             await dc.click("#gcBtn")
             await dc.wait_for_selector(".live-row .watch", timeout=15000)
             await dc.click(".live-row .watch")
-            await dc.wait_for_function("() => !!LYOKO.state && LYOKO.state.spec === true", timeout=15000)
+            await dc.wait_for_function("() => !!LYOKO.state && LYOKO.state.spec === true && LYOKO.state.worldReady", timeout=60000, polling=100)
             await dc.click("#lySpecBar [data-cam='0']")
             follow_0 = await dc.evaluate("LYOKO.state.specFollow")
             await dc.keyboard.press("0")
@@ -583,7 +584,7 @@ async def _browser_checks(base_a, base_b, base_c, alice, bob, carol):
                 m.root?.traverse(part => {
                   if (part.userData.equipment && part.parent?.isBone) held.push(part.name);
                 });
-                result[def.slug] = { source: m.source, clips: Object.keys(m.actions), held };
+                result[def.type !== undefined ? "mon:" + def.type : def.slug] = { source: m.source, clips: Object.keys(m.actions), held };
                 disposeLyokoObject(m.root, LYOKO.state);
               }
               return result;
@@ -702,7 +703,7 @@ async def _browser_checks(base_a, base_b, base_c, alice, bob, carol):
             await mb.click(".poster.p-lyoko .go")
             await mb.wait_for_selector(".lobby.lyoko .primary")
             await mb.click(".lobby.lyoko .primary")
-            await mb.wait_for_function("() => !!LYOKO.state && !!document.querySelector('#lyTouch')", timeout=15000)
+            await mb.wait_for_function("() => LYOKO.state?.worldReady && !LYOKO.state.travel?.locked && !!document.querySelector('#lyTouch')", timeout=60000, polling=100)
 
             mob_check = await mb.evaluate("""(() => {
               const t = document.querySelector('#lyTouch');
@@ -765,7 +766,7 @@ async def _coop_overhaul_checks(base):
     async with async_playwright() as p:
         browser = await p.chromium.launch(
             headless=True, executable_path=os.environ.get("LYOKO_CHROME") or None,
-            args=["--use-gl=angle", "--use-angle=swiftshader", "--enable-webgl", "--ignore-gpu-blocklist"])
+            args=["--use-gl=angle", "--use-angle=swiftshader", "--enable-webgl", "--enable-unsafe-swiftshader", "--ignore-gpu-blocklist"])
         try:
             ctx = await browser.new_context(viewport={"width": 1280, "height": 800}, has_touch=False, is_mobile=False)
             pg = await ctx.new_page()

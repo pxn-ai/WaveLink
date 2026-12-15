@@ -4,6 +4,29 @@ const S5_CORE={x:0,y:-28,z:0};
 const S5_LAYERS=[1000,1000,500];
 const S5_BOSS=8;
 const S5_SCENARIOS=["CORE_DEFENSE","KEY_RUN"];
+const S5_ROLE=Object.freeze({
+  CORE_ATTACKER:"CORE_ATTACKER",
+  PLAYER_HUNTER:"PLAYER_HUNTER",
+  WILLIAM_BOSS:"WILLIAM_BOSS",
+});
+const S5_WM_STATE=Object.freeze({
+  ATTACK_CORE:"ATTACK_CORE",
+  CHASE_PLAYER:"CHASE_PLAYER",
+  RETURN_TO_CORE:"RETURN_TO_CORE",
+});
+const S5_ENDINGS=Object.freeze({
+  CORE_WIN:"ENDING_S5_CORE_WIN",
+  KEY_WIN:"ENDING_S5_KEY_WIN",
+  CORE_LOSS:"ENDING_S5_CORE_LOSS",
+  MAZE_LOSS:"ENDING_S5_MAZE_LOSS",
+  DRAIN_LOSS:"ENDING_S5_DRAIN_LOSS",
+});
+const S5_WM_CORE_POST={x:0,y:-32,z:11.4};
+const S5_WM_FIRE_RANGE=14.5;
+const S5_WM_AGGRO_RANGE=7.5;
+const S5_WM_BLOCK_DIST=3.2;
+const S5_WM_LEASH_RANGE=16.0;
+const S5_WM_LEASH_GRACE=2.6;
 
 class Sector5CoopManager {
   constructor(st,saved) {
@@ -20,7 +43,9 @@ class Sector5CoopManager {
     this.timerRunning=false;
     this.timerSeconds=150;
     this.downloadProgress=this.aelitaDrain=0;
-    this.spawnIn=0;
+    this.spawnIn=this.hunterCd=0;
+    this.huntersSeeded=false;
+    this.waveSpawned=0;
     if(st.webgl) this.bindArt();
     if(saved) this.restore(saved,true);
     else if(st.isHost && !st.spec) {
@@ -31,7 +56,10 @@ class Sector5CoopManager {
       this.phase=this.defense?"DEFEND":"FIND_KEY";
       st.wave=1;
       this.syncScene();
-      if(this.defense && !st.travel) this.spawnWave();
+      if(!st.travel) {
+        if(this.defense) this.spawnWave();
+        else {this.spawnKeyRunHunters();this.huntersSeeded=true;}
+      }
     }
   }
 
@@ -41,7 +69,13 @@ class Sector5CoopManager {
     if(st.travel) st.travel.started=true;
     if(this.defense) {
       if(!st.monsters.some(m=>m.alive)) this.spawnWave();
-    } else if(!this.downloading) this.timerRunning=true;
+    } else {
+      // Spawn opening arena hunters before crossing the gateway or starting the timer.
+      if(!st.monsters.some(m=>m.alive)) this.spawnKeyRunHunters();
+      this.huntersSeeded=true;
+      const team=st.warriors.filter(w=>w && !w.gone && w.alive && !w.inTower);
+      if(!this.downloading && team.some(w=>Math.hypot(w.x,w.z)>22.05 || w.y<0 || w.y>22)) this.timerRunning=true;
+    }
   }
 
   get reason() {
@@ -98,6 +132,26 @@ class Sector5CoopManager {
     this.coreLayers=s.coreLayers.slice();
     this.st.wave=s.wave;
     this.syncScene();
+    this.rebindMonsters();
+  }
+
+  rebindMonsters() {
+    for(const m of this.st.monsters||[]) {
+      if(!m?.alive || m.s5Role) continue;
+      if(m.type===S5_BOSS) {
+        m.s5Role=S5_ROLE.WILLIAM_BOSS;
+        m.wmState??=S5_WM_STATE.ATTACK_CORE;
+        m.wmTargetSeat??=null;
+        m.wmLeashTimer??=0;
+      } else if(this.defense && m.y<-5 && (m.type===6 || m.type===7)) {
+        m.s5Role=S5_ROLE.CORE_ATTACKER;
+        m.s5Post??=m.type===7?{x:m.x,y:-26,z:m.z}:{x:Math.sign(m.x||1)*2.55,y:-32,z:11.4};
+      } else {
+        m.s5Role=S5_ROLE.PLAYER_HUNTER;
+      }
+    }
+    if(!this.defense && (this.st.monsters||[]).some(m=>m.alive)) this.huntersSeeded=true;
+    if(this.defense && (this.st.monsters||[]).some(m=>m.alive)) this.waveSpawned=this.wave;
   }
 
   syncScene() {
@@ -123,61 +177,279 @@ class Sector5CoopManager {
       this.flash(i);
     }
     this.syncScene();
-    if(!this.coreLayers[2]) this.finish(false,"The Core of Lyoko was destroyed.");
+    if(!this.coreLayers[2]) this.finish(false,"The Core of Lyoko was destroyed.",S5_ENDINGS.CORE_LOSS);
   }
 
-  finish(won,reason) {
+  resolveEnding(won,reason="") {
+    if(won) return this.defense ? S5_ENDINGS.CORE_WIN : S5_ENDINGS.KEY_WIN;
+    if(this.defense) return S5_ENDINGS.CORE_LOSS;
+    const text=String(reason).toLowerCase();
+    if((this.timerSeconds<=0 && this.aelitaDrain<100) || text.includes("time") || text.includes("maze"))
+      return S5_ENDINGS.MAZE_LOSS;
+    return S5_ENDINGS.DRAIN_LOSS;
+  }
+
+  finish(won,reason,ending=null) {
     if(!this.st.isHost || this.status!=="ACTIVE" || this.st.matchOver) return;
     this.status=won?"VICTORY":"DEFEAT";
     this.timerRunning=false;
-    if(won && this.st.travel) {
-      // Keep the team in the live room until they choose a tunnel or end it.
-      for(const m of this.st.monsters) if(m.alive) {m.alive=false;removeMonsterModel(this.st,m);}
-      Object.assign(this.st.mission,{phase:LY_PHASE.waiting,target:255,age:0});
-      return;
-    }
-    finishMatch(this.st,won?"Lyoko Warriors":"X.A.N.A.",reason);
+    const resolved=ending || this.resolveEnding(won,reason);
+    finishMatch(this.st,won?"Lyoko Warriors":"X.A.N.A.",reason,resolved);
   }
 
-  spawn(type,x,y,z) {
+  spawn(type,x,y,z,role=S5_ROLE.CORE_ATTACKER,post=null) {
     const st=this.st;
     const id=nextMonsterId(st);
     if(id==null) return;
     const m=addMonster(st,{id,type,x,y,z,fresh:true,yaw:Math.atan2(-x,-z)});
+    if(!m) return null;
+    m.s5Role=role;
+    if(post) m.s5Post={...post};
+    if(type===S5_BOSS || role===S5_ROLE.WILLIAM_BOSS) {
+      m.s5Role=S5_ROLE.WILLIAM_BOSS;
+      m.wmState=S5_WM_STATE.ATTACK_CORE;
+      m.wmTargetSeat=null;
+      m.wmLeashTimer=0;
+      m.wmInterruptedBy=null;
+      m.wmInterruptedAt=-Infinity;
+      m.wmCooldownSeat=null;
+      m.wmCooldownUntil=-Infinity;
+    }
     directorState(st).recent.set(id,st.elapsed);
     return m;
+  }
+
+  spawnKeyRunHunters(count=3) {
+    const st=this.st;
+    st.monsters=st.monsters.filter(m=>m.alive);
+    const living=st.warriors.filter(w=>w?.alive && !w.gone && !w.corrupt);
+    const inArena=!living.length || living.some(w=>w.y>=0 && w.y<22 && Math.hypot(w.x,w.z)<=22.5);
+    const spots=inArena
+      ? [[-9,6,-5,0],[9,6,-5,1],[10,6,-12,6]]
+      : [[-14,13.94,-46,0],[14,13.94,-46,6],[18,26,-42,1],[0,81.982,-64,6]];
+    let needed=Math.max(0,count-st.monsters.length);
+    for(const [x,y,z,type] of spots) {
+      if(needed<=0) break;
+      this.spawn(type,x,y,z,S5_ROLE.PLAYER_HUNTER);
+      needed--;
+    }
+  }
+
+  maintainKeyRunHunters(dt) {
+    if(this.defense || this.phase!=="FIND_KEY" || this.status!=="ACTIVE") return;
+    const alive=this.st.monsters.filter(m=>m.alive).length;
+    const want=this.timerRunning?3:2;
+    if(alive>=want) {this.hunterCd=0;return;}
+    if((this.hunterCd=(this.hunterCd||0)-dt)<=0) {
+      this.spawnKeyRunHunters(want);
+      this.hunterCd=6.5;
+    }
   }
 
   spawnWave() {
     const st=this.st;
     st.monsters=st.monsters.filter(m=>m.alive);
-    // The Creepers occupy the lip of the actual entry balcony. Leave its centre
-    // and the transfer pad at Z=21 accessible to arriving players.
-    for(const side of [-1,1]) this.spawn(6,side*2.55,-32,11.65);
-    const lead=this.spawn(this.wave===3?S5_BOSS:6,0,-32,13.4);
-    if(this.wave>=2) for(const side of [-1,1]) this.spawn(7,side*10,-26,7.5);
-    if(this.wave===3 && lead) lead.fireCd=1.4;
-    if(this.wave===1) for(const m of st.monsters) m.fireCd+=6;
+    this.waveSpawned=this.wave;
+    // Keep transfer pad [0,-32,21] clear while advancing Core Attackers into range.
+    for(const side of [-1,1]) {
+      const m=this.spawn(6,side*2.6,-32,15.2,S5_ROLE.CORE_ATTACKER,{x:side*2.55,y:-32,z:11.4});
+      if(m && this.wave===1) m.fireCd+=(st.travel && !st.travel.started?7.5:4.5);
+    }
+    if(this.wave>=2) {
+      for(const side of [-1,1]) this.spawn(7,side*10,-26,7.5,S5_ROLE.CORE_ATTACKER,{x:side*10,y:-26,z:7.5});
+    }
+    if(this.wave===3) {
+      const wm=this.spawn(S5_BOSS,0,-32,16.0,S5_ROLE.WILLIAM_BOSS,S5_WM_CORE_POST);
+      if(wm) wm.fireCd=1.4;
+    }
+    // Dual-role pressure: spawn active Player Hunters from match start.
+    const team=st.warriors.filter(w=>w?.alive && !w.gone && !w.corrupt);
+    const inCore=team.some(w=>w.y<-5);
+    const hunterSpots=inCore
+      ? [[-6,-32,17.5,0],[6,-32,17.5,6]]
+      : [[-4,13.94,-36,0],[4,13.94,-36,0]];
+    for(const [x,y,z,type] of hunterSpots) this.spawn(type,x,y,z,S5_ROLE.PLAYER_HUNTER);
   }
 
-  // Reuse the normal telegraph and projectile path. The Core is a dedicated
-  // target (seat 255), so damage is only scored if the shot reaches the shell.
-  stepAttacker(m,dt) {
+  onMonsterDamaged(m,bySeat) {
+    if(!this.st.isHost || !m?.alive || (m.type!==S5_BOSS && m.s5Role!==S5_ROLE.WILLIAM_BOSS)) return;
+    if(bySeat==null || bySeat<0 || bySeat>4) return;
+    m.wmInterruptedBy=bySeat;
+    m.wmInterruptedAt=this.st.elapsed;
+  }
+
+  findWilliamInterruption(m) {
+    const st=this.st;
+    const valid=w=>!!(w && w.alive && !w.gone && !w.corrupt);
+    if(m.wmInterruptedBy!=null && (st.elapsed-(m.wmInterruptedAt??-Infinity))<3.0) {
+      const atk=missionActor(st,m.wmInterruptedBy);
+      m.wmInterruptedBy=null;
+      if(valid(atk) && Math.abs(atk.y-m.y)<12) return atk;
+    }
+    if(m.wmState===S5_WM_STATE.CHASE_PLAYER) return null;
+    const candidates=[...st.warriors,st.allyAelita].filter(valid);
+    let best=null,bestD=Infinity;
+    const vx=S5_WM_CORE_POST.x-m.x, vz=S5_WM_CORE_POST.z-m.z;
+    const segLen2=vx*vx+vz*vz;
+    for(const w of candidates) {
+      if(Math.abs(w.y-m.y)>6) continue;
+      if(m.wmCooldownSeat===w.seat && st.elapsed<(m.wmCooldownUntil||0)) continue;
+      const d=aiDist(m,w);
+      let blocked=false;
+      if(segLen2>1.44) {
+        const t=clamp(((w.x-m.x)*vx+(w.z-m.z)*vz)/segLen2,0,1);
+        blocked=Math.hypot(w.x-(m.x+vx*t),w.z-(m.z+vz*t))<=S5_WM_BLOCK_DIST;
+      }
+      if((d<=S5_WM_AGGRO_RANGE || blocked) && d<bestD) {best=w;bestD=d;}
+    }
+    return best;
+  }
+
+  stepPossessedWilliam(m,dt) {
+    const st=this.st;
+    if(m.staggerT>0) {m.staggerT-=dt;return;}
+    if(advanceLevitation(m,dt)) {m.cast=null;return;}
+    m.wmState??=S5_WM_STATE.ATTACK_CORE;
+    m.wmLeashTimer??=0;
+    const valid=w=>!!(w && w.alive && !w.gone && !w.corrupt);
+
+    if(st.isHost) {
+      const interrupter=this.findWilliamInterruption(m);
+      if(interrupter && (m.wmState!==S5_WM_STATE.CHASE_PLAYER || m.wmTargetSeat!==interrupter.seat)) {
+        m.wmState=S5_WM_STATE.CHASE_PLAYER;
+        m.wmTargetSeat=interrupter.seat;
+        m.wmLeashTimer=0;
+        if(m.cast && m.cast.seat===255) {m.cast=null;m.fireCd=Math.min(m.fireCd||0,.35);}
+      }
+    }
+
+    if(m.wmState===S5_WM_STATE.CHASE_PLAYER) {
+      const tgt=missionActor(st,m.wmTargetSeat);
+      const validTgt=valid(tgt);
+      const dist=validTgt?aiDist(m,tgt):Infinity;
+      const sameChamber=validTgt && Math.abs(m.y-tgt.y)<10;
+      let reset=false;
+      if(!validTgt) reset=true;
+      else if(!sameChamber || dist>S5_WM_LEASH_RANGE) {
+        m.wmLeashTimer+=dt;
+        if(m.wmLeashTimer>=S5_WM_LEASH_GRACE) {
+          m.wmCooldownSeat=tgt.seat;
+          m.wmCooldownUntil=st.elapsed+1.5;
+          reset=true;
+        }
+      } else {
+        m.wmLeashTimer=0;
+      }
+      if(reset) {
+        m.wmTargetSeat=null;
+        m.wmLeashTimer=0;
+        m.wmState=Math.hypot(m.x-S5_WM_CORE_POST.x,m.z-S5_WM_CORE_POST.z)<=2.4 && m.y<-5
+          ? S5_WM_STATE.ATTACK_CORE : S5_WM_STATE.RETURN_TO_CORE;
+        if(m.cast && m.cast.seat!==255) m.cast=null;
+      } else if(tgt) {
+        const aim=m.cast?.aim || tgt;
+        m.yaw=lerpAngle(m.yaw,Math.atan2(aim.x-m.x,aim.z-m.z),1-Math.exp(-dt*7));
+        if(m.cast) {updateMonsterCast(st,m,dt);return;}
+        if(dist>3.2) advanceGroundMonster(st,m,tgt,LY_MON_DEFS[S5_BOSS].spd,dt);
+        if(st.isHost && dist<=13.5 && (m.fireCd-=dt)<=0) {
+          const target={x:tgt.x,y:tgt.y+.95,z:tgt.z};
+          const attack=monsterAttackChoice(st,m,target,dist);
+          beginMonsterCast(m,attack,target,tgt.seat);
+          queueEv(st,{k:"mon_cast",by:254,tgt:m.id,v1:attack,v2:tgt.seat,a:target.x,b:target.y,c:target.z});
+        }
+        return;
+      }
+    }
+
+    const dPost=Math.hypot(m.x-S5_WM_CORE_POST.x,m.z-S5_WM_CORE_POST.z);
+    const inCoreRange=m.y<-5 && Math.hypot(m.x,m.z)<=S5_WM_FIRE_RANGE;
+    if(m.wmState===S5_WM_STATE.RETURN_TO_CORE) {
+      if(inCoreRange && dPost<=2.4) {
+        m.wmState=S5_WM_STATE.ATTACK_CORE;
+      } else {
+        m.yaw=lerpAngle(m.yaw,Math.atan2(S5_WM_CORE_POST.x-m.x,S5_WM_CORE_POST.z-m.z),1-Math.exp(-dt*6));
+        if(m.cast) {updateMonsterCast(st,m,dt);return;}
+        advanceGroundMonster(st,m,S5_WM_CORE_POST,LY_MON_DEFS[S5_BOSS].spd*1.08,dt);
+        return;
+      }
+    }
+
+    if(dPost>1.8 && Math.hypot(m.x,m.z)>12.0) advanceGroundMonster(st,m,S5_WM_CORE_POST,LY_MON_DEFS[S5_BOSS].spd*.9,dt);
+    const aim=m.cast?.aim||S5_CORE;
+    m.yaw=lerpAngle(m.yaw,Math.atan2(aim.x-m.x,aim.z-m.z),1-Math.exp(-dt*6));
+    if(m.cast) {updateMonsterCast(st,m,dt);return;}
+    if(!st.isHost || !inCoreRange || (m.fireCd-=dt)>0) return;
+    const attack=monsterAttackChoice(st,m,S5_CORE,12);
+    beginMonsterCast(m,attack,S5_CORE,255);
+    queueEv(st,{k:"mon_cast",by:254,tgt:m.id,v1:attack,v2:255,a:S5_CORE.x,b:S5_CORE.y,c:S5_CORE.z});
+  }
+
+  stepCoreAttacker(m,dt) {
     const st=this.st;
     if(m.staggerT>0) {m.staggerT-=dt;return;}
     if(advanceLevitation(m,dt)) {m.cast=null;return;}
     if(m.type===7) m.y=-26+Math.sin(st.elapsed*1.4+m.id)*1.2;
+    const post=m.s5Post || {x:Math.sign(m.x||1)*2.55,y:m.y,z:11.4};
+    if(m.type!==7 && Math.hypot(m.x-post.x,m.z-post.z)>1.35) {
+      advanceGroundMonster(st,m,post,LY_MON_DEFS[m.type]?.spd||3.8,dt);
+    }
     const aim=m.cast?.aim||S5_CORE;
     m.yaw=lerpAngle(m.yaw,Math.atan2(aim.x-m.x,aim.z-m.z),1-Math.exp(-dt*6));
     if(m.cast) {updateMonsterCast(st,m,dt);return;}
     if(!st.isHost || (m.fireCd-=dt)>0) return;
     const opponent=nearestWarrior(st,m);
-    const harass=m.type!==S5_BOSS && (m.cycle||0)%3===2 && opponent && aiDist(m,opponent)<16;
+    const harass=(m.cycle||0)%3===2 && opponent && aiDist(m,opponent)<11;
     const target=harass?{x:opponent.x,y:opponent.y+.9,z:opponent.z}:S5_CORE;
     const seat=harass?opponent.seat:255;
     const attack=monsterAttackChoice(st,m,target,12);
     beginMonsterCast(m,attack,target,seat);
     queueEv(st,{k:"mon_cast",by:254,tgt:m.id,v1:attack,v2:seat,a:target.x,b:target.y,c:target.z});
+  }
+
+  stepCarthageHunter(m,dt) {
+    const st=this.st;
+    const tgt=nearestWarrior(st,m);
+    if(!tgt) return stepMonsterEncounter(st,m,dt);
+    if(m.type!==7 && Math.abs(m.y-tgt.y)>9) {
+      if(m.cast) {updateMonsterCast(st,m,dt);return;}
+      const graph=typeof carthageNav==="function"?carthageNav(st):null;
+      const route=graph && typeof carthagePath==="function"?carthagePath(graph,m,tgt):null;
+      const wp=route?.points?.[0];
+      if(wp) {
+        m.s5Relocate=0;
+        if(wp.transfer && Math.hypot(m.x-wp.x,m.z-wp.z)<2.2) {
+          m.x=wp.transfer.x;m.y=wp.transfer.y;m.z=wp.transfer.z;m.vy=0;
+        } else {
+          advanceGroundMonster(st,m,wp,LY_MON_DEFS[m.type]?.spd||4,dt);
+          m.yaw=lerpAngle(m.yaw,Math.atan2(wp.x-m.x,wp.z-m.z),1-Math.exp(-dt*6));
+        }
+        return;
+      }
+      // Cross disconnected Sector 5 chambers cleanly when no bridge path exists.
+      m.s5Relocate=(m.s5Relocate||0)+dt;
+      if(st.isHost && m.s5Relocate>3.2) {
+        m.s5Relocate=0;
+        if(tgt.y<-5) {m.x=Math.sign(m.x||1)*4.5;m.y=-32;m.z=17.5;}
+        else if(tgt.y>60) {m.x=Math.sign(m.x||1)*5;m.y=81.982;m.z=-64;}
+        else if(tgt.y>20) {m.x=20;m.y=26;m.z=-42;}
+        else if(tgt.z<-22) {m.x=Math.sign(m.x||1)*10;m.y=13.94;m.z=-46;}
+        else {m.x=Math.sign(m.x||1)*7.5;m.y=6;m.z=-4;}
+        m.vy=0;
+      }
+      return;
+    }
+    m.s5Relocate=0;
+    return stepMonsterEncounter(st,m,dt);
+  }
+
+  stepAttacker(m,dt) { return this.stepMonster(m,dt); }
+
+  stepMonster(m,dt) {
+    if(!m?.alive) return;
+    if(!m.s5Role) this.rebindMonsters();
+    if(m.type===S5_BOSS || m.s5Role===S5_ROLE.WILLIAM_BOSS) return this.stepPossessedWilliam(m,dt);
+    if(m.s5Role===S5_ROLE.CORE_ATTACKER) return this.stepCoreAttacker(m,dt);
+    return this.stepCarthageHunter(m,dt);
   }
 
   coreContact(p,start) {
@@ -197,6 +469,11 @@ class Sector5CoopManager {
     this.startMatch();
     this.phase="INTERFACE_DOWNLOAD";
     this.timerRunning=false;
+    for(const m of this.st.monsters) {
+      if(m.alive && m.y<60) {m.alive=false;removeMonsterModel(this.st,m);}
+    }
+    this.st.monsters=this.st.monsters.filter(m=>m.alive);
+    this.spawnIn=0;
     this.syncScene();
     this.st.mission.age=0;
   }
@@ -389,21 +666,25 @@ class Sector5CoopManager {
         this.reviveAt=null;
       }
     }
-    if(st.travel && !st.travel.started && !this.downloading) return;
+    if(st.travel?.locked && !this.downloading) return;
     if(this.defense) {
-      if(!st.monsters.some(m=>m.alive)) {
-        if(this.wave===3) {this.finish(true,"All three waves cleared. Core secured.");return;}
+      if(!this.waveSpawned) {
+        this.spawnWave();
+      } else if(!st.monsters.some(m=>m.alive)) {
+        if(this.wave===3) {this.finish(true,"All three waves cleared. Core secured.",S5_ENDINGS.CORE_WIN);return;}
         st.wave=++this.wave;
         this.spawnWave();
       }
     } else if(this.phase==="FIND_KEY") {
+      if(!this.huntersSeeded) {this.spawnKeyRunHunters();this.huntersSeeded=true;}
+      this.maintainKeyRunHunters(dt);
       if(!this.timerRunning && team.some(w=>w.alive && !w.inTower &&
           (Math.hypot(w.x,w.z)>22.05 || w.y<0 || w.y>22))) this.timerRunning=true;
       if(this.timerRunning) {
         this.timerSeconds=Math.max(0,this.timerSeconds-(this.realDt??dt));
         if(this.timerSeconds<1e-7) {
           this.timerSeconds=0;
-          this.finish(false,"Time expired. The maze collapsed.");
+          this.finish(false,"Time expired. The maze collapsed.",S5_ENDINGS.MAZE_LOSS);
         }
       }
     } else this.stepEscort(entityByChar(st,1),dt);

@@ -2250,9 +2250,16 @@ class GameHub:
                 ))
         result = dict(winner=winner, reason=reason, wave=wave, res=clean_res)
         ending = fin.get("ending")
-        if (room.get("o", {}).get("mode") == L.MODE_COOP and room.get("biome") in range(4)
-                and ending in ("ENDING_CODE_LYOKO", "ENDING_CODE_XANA")
-                and winner == ("Lyoko Warriors" if ending == "ENDING_CODE_LYOKO" else "X.A.N.A.")):
+        surface_win = ("ENDING_CODE_LYOKO",)
+        surface_loss = ("ENDING_CODE_XANA",)
+        s5_win = ("ENDING_S5_CORE_WIN", "ENDING_S5_KEY_WIN")
+        s5_loss = ("ENDING_S5_CORE_LOSS", "ENDING_S5_MAZE_LOSS", "ENDING_S5_DRAIN_LOSS")
+        win_endings = surface_win + s5_win
+        biome = room.get("biome")
+        valid_surface = biome in range(4) and ending in surface_win + surface_loss
+        valid_s5 = biome == 4 and ending in s5_win + s5_loss
+        if (room.get("o", {}).get("mode") == L.MODE_COOP and (valid_surface or valid_s5)
+                and winner == ("Lyoko Warriors" if ending in win_endings else "X.A.N.A.")):
             result["ending"] = ending
             if _is_num(fin.get("at")):
                 result["at"] = fin["at"]
@@ -2454,9 +2461,15 @@ class GameHub:
             return self.start_game(rid, rematch=rnd)
         with self.lock:
             room = self._room(rid)
-            required = {"FREE_ROAM": "ENDING_CODE_LYOKO", "LOBBY": "ENDING_CODE_XANA"}
+            win_endings = ("ENDING_CODE_LYOKO", "ENDING_S5_CORE_WIN", "ENDING_S5_KEY_WIN")
+            loss_endings = ("ENDING_CODE_XANA", "ENDING_S5_CORE_LOSS", "ENDING_S5_MAZE_LOSS", "ENDING_S5_DRAIN_LOSS")
+            ending = room["results"].get("ending")
+            allowed = (
+                (action == "FREE_ROAM" and ending in win_endings)
+                or (action == "LOBBY" and ending in loss_endings)
+            )
             if (room["g"] != "lyoko" or room["h"] != self.addr or room["state"] != "over"
-                    or rnd != room["n"] or action not in required or room["results"].get("ending") != required[action]):
+                    or rnd != room["n"] or not allowed):
                 raise ValueError("Only the host can choose the next step for this ending")
             msg = dict(t="lchoice", r=rid, action=action, n=rnd)
             peers = [a for a in self._members(room) if a != self.addr]

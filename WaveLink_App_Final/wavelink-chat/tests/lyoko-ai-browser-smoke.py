@@ -7,7 +7,7 @@ port=m["free_port"]()
 srv=m["serve"](nodes[0],"127.0.0.1",port)
 async def main():
  async with async_playwright() as p:
-  b=await p.chromium.launch(headless=True,executable_path=os.environ.get("LYOKO_CHROME") or None,args=["--use-gl=angle","--use-angle=swiftshader","--enable-webgl","--ignore-gpu-blocklist"])
+  b=await p.chromium.launch(headless=True,executable_path=os.environ.get("LYOKO_CHROME") or None,args=["--use-gl=angle","--use-angle=swiftshader","--enable-webgl","--enable-unsafe-swiftshader","--ignore-gpu-blocklist"])
   try:
    pg=await b.new_page(viewport={"width":1100,"height":690})
    errors=[]

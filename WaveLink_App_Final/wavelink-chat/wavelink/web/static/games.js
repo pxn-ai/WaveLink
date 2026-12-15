@@ -238,7 +238,8 @@ GC.renderHome = function () {
   const n = (g) => GC.pick[g].size;
   const lyDisabled = GC.lyokoMode === 0 && n("lyoko") === 0;
   const lyBtnLabel = n("lyoko") ? `Invite ${n("lyoko")} to Lyoko` : (GC.lyokoMode === 1 ? "Solo Co-op" : "Invite");
-  $("#gcBody").innerHTML = `${GC.bar("Game center", "", true)}
+  const body = $("#gcBody");
+  const nextHtml = `${GC.bar("Game center", "", true)}
     <div class="gc-dock">${dock}${liveSec}</div>
     <div class="gc-home">
       <section class="poster p-uno">
@@ -281,7 +282,13 @@ GC.renderHome = function () {
           <span class="hint">${GC.lyokoMode === 1 ? "Solo or 1 to 3 stations" : "Pick 1 to 3 stations"}</span></div>
       </section>
     </div>`;
-  const body = $("#gcBody");
+  const keyHtml = nextHtml.replace(/livedot on/g, "livedot");
+  if (body.querySelector(".gc-home") && GC._homeHtml === keyHtml) {
+    body.querySelector(".gc-radiobtn .livedot")?.classList.toggle("on", !!$("#liveDot")?.classList.contains("on"));
+    return;
+  }
+  GC._homeHtml = keyHtml;
+  body.innerHTML = nextHtml;
   GC.wire(body);
   body.querySelectorAll(".pick input").forEach((i) => (i.onchange = () => {
     const set = GC.pick[i.dataset.g];
