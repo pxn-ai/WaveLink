@@ -173,11 +173,13 @@ function mountedShotContact(actor,shot,start,stretchX=1,stretchY=1) {
 
 function worldContacts(st,p,r,h,actor) {
   if (actor.inTower) {
-    const d=Math.hypot(p.x,p.z),edge=6.6-r;
-    if (d>edge) {p.x*=edge/d;p.z*=edge/d;}
-    if (p.y<LY_INTERIOR_Y) p.y=LY_INTERIOR_Y;
+    if (!st.wayTravel?.bypassPlatformFloor) {
+      const d=Math.hypot(p.x,p.z),edge=6.6-r;
+      if (d>edge) {p.x*=edge/d;p.z*=edge/d;}
+      if (p.y<LY_INTERIOR_Y) p.y=LY_INTERIOR_Y;
+    }
     if (p.y<LY_INTERIOR_Y+LY_LIFT_HEIGHT && actor.liftTo==null &&
-        p.y+h>LY_INTERIOR_Y+LY_LIFT_HEIGHT-.26) {
+        p.y+h>LY_INTERIOR_Y+LY_LIFT_HEIGHT-.26 && !st.wayTravel?.bypassPlatformFloor) {
       if (p.y>LY_INTERIOR_Y+LY_LIFT_HEIGHT-.25) p.y=LY_INTERIOR_Y+LY_LIFT_HEIGHT;
       else p.y=LY_INTERIOR_Y+LY_LIFT_HEIGHT-.26-h;
     }

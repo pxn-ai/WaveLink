@@ -1291,3 +1291,44 @@
 .ly-ending .ly-modal .sub { margin:10px 0 22px; }
 .ly-ending .acts button { min-height:44px; }
 .ly-ending .acts button:disabled { opacity:.55; cursor:default; }
+
+/* Inter-Sector Way Tower Travel selector, ready countdown & stream transit overlay */
+.ly-way-transit { position:absolute; inset:0; z-index:5; pointer-events:none; }
+.ly-way-flash { position:absolute; inset:0; opacity:0; background:radial-gradient(ellipse at center,#fff 18%,#b8ffff 58%,#00d4b4); }
+.ly-way-vignette { position:absolute; inset:0; opacity:0; background:
+  repeating-radial-gradient(ellipse at center,transparent 0 42%,#00d4b422 52%,#62faff44 75%),
+  radial-gradient(ellipse at center,transparent 48%,#00383a88 100%); }
+.ly-way-pill { position:absolute; bottom:9%; left:50%; transform:translateX(-50%); width:max-content;
+  color:#e8ffff; background:#021c22d9; border-block:1px solid #00d4b4cc; padding:.64em 2.2em;
+  font-size:clamp(11px,1.4vw,17px); letter-spacing:.18em; text-transform:uppercase; }
+.ly-way-pill[hidden], .ly-way-panel[hidden], .ly-way-ready[hidden] { display:none; }
+.is-way-travelling .ly-hud, .is-way-travelling .ly-touch, .is-way-travelling .ly-help { visibility:hidden; }
+.ly-way-panel { position:absolute; top:50%; left:50%; transform:translate(-50%,-50%); pointer-events:auto;
+  padding:20px; width:min(440px,86vw); background:linear-gradient(150deg,#042a30f7,#020f17fa);
+  border:1px solid #00d4b4aa; border-radius:14px; box-shadow:0 16px 46px #01080cb8, 0 0 28px #00d4b428;
+  color:#e8ffff; display:flex; flex-direction:column; gap:10px; max-height:80vh; overflow:auto; }
+.ly-way-panel h3 { margin:0; font-size:18px; letter-spacing:.05em; color:#8effef; }
+.ly-way-panel p { margin:0; line-height:1.4; color:#a8e5df; font-size:13px; }
+.ly-way-panel .wt-grid { display:grid; grid-template-columns:1fr; gap:8px; margin-top:4px; }
+.ly-way-panel .wt-grid button { display:flex; align-items:center; gap:10px; padding:11px 12px;
+  background:#093b42a6; border:1px solid color-mix(in srgb,var(--wt-accent,#00d4b4) 55%,transparent);
+  border-radius:9px; color:#f2ffff; font:inherit; cursor:pointer; text-align:left; }
+.ly-way-panel .wt-grid button:hover, .ly-way-panel .wt-grid button:focus-visible {
+  background:#0d565fd9; outline:1px solid #78fff1; }
+.ly-way-panel .wt-grid b { display:inline-grid; place-items:center; width:24px; height:24px; border-radius:6px;
+  background:#00d4b42b; color:#6effe9; font-size:13px; }
+.ly-way-panel .wt-grid span { font-weight:650; flex:1; }
+.ly-way-panel .wt-grid small { color:var(--wt-accent,#78fff1); font-size:12px; }
+.ly-way-panel .wt-close { padding:10px; border-radius:8px; border:1px solid #4ae8ff55; background:#07242cb0;
+  color:#ccf7f3; font:inherit; cursor:pointer; }
+.ly-way-ready { position:absolute; top:14%; left:50%; transform:translateX(-50%); pointer-events:auto;
+  width:min(380px,86vw); padding:13px 16px; border-radius:12px; background:#031e24e8;
+  border:1px solid #00d4b4b8; box-shadow:0 12px 32px #01090eb5; color:#ecffff; text-align:center; }
+.ly-way-ready .wt-dest { font-weight:700; letter-spacing:.08em; color:#78fff1; font-size:13px; }
+.ly-way-ready .wt-timer { margin:5px 0 9px; font-size:13px; color:#ccf6f0; font-variant-numeric:tabular-nums; }
+.ly-way-ready .wt-bar { height:6px; border-radius:4px; background:#0b3940; overflow:hidden; margin-bottom:10px; }
+.ly-way-ready .wt-fill { display:block; height:100%; width:0; background:linear-gradient(90deg,#00d4b4,#88fff5); transition:width .08s linear; }
+.ly-way-ready .wt-acts { display:flex; gap:8px; justify-content:center; }
+.ly-way-ready button { padding:7px 14px; border-radius:7px; border:1px solid #00d4b488; background:#0a444d;
+  color:#f0ffff; font:inherit; font-size:13px; cursor:pointer; }
+.ly-way-ready button:hover { background:#0e626e; }

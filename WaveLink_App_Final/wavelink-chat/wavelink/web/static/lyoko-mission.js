@@ -635,11 +635,42 @@ function canWalkToCleanTower(st,w) {
   return ok;
 }
 
+function stepExitWayTower(st, w, dt) {
+  if (!w.inTower) return;
+  if (w.y > LY_INTERIOR_Y + 2) {
+    if (Math.hypot(w.x, w.z) > .35 && w.liftTo == null) stepAIWalk(st, w, {x: 0, y: w.y, z: 0}, dt, 3.4);
+    else {
+      w.liftTo = LY_INTERIOR_Y;
+      w.y = Math.max(LY_INTERIOR_Y, w.y - dt * 9);
+      w.vy = -9;
+    }
+    return;
+  }
+  w.liftTo = null; w.vy = 0;
+  if (w.z < 3.6) {
+    stepAIWalk(st, w, {x: 0, y: LY_INTERIOR_Y, z: 4.2}, dt, 3.6);
+    return;
+  }
+  const site = st.towers?.[w.towerIndex || 0];
+  if (!site) return;
+  w.inTower = false;
+  w.x = site.x;
+  w.z = site.z + 5.9;
+  w.y = groundHeightAt(st, w.x, site.y + .8, w.z, 0) ?? site.y;
+  w.vx = w.vy = w.vz = w.aiSpeed = 0;
+  w.yaw = Math.PI;
+  w.navRoute = null;
+}
+
 function stepCodeRunner(st,w,index,dt) {
   if(w.carthageTrip) return;
   const site=st.towers[index];
   if(!site) return;
   const door=towerDoor(site);
+  if (w.inTower && (w.towerIndex || 0) !== index) {
+    stepExitWayTower(st, w, dt);
+    return;
+  }
   if(!w.inTower) {
     if(entranceTower(st,w)===index && Math.hypot(w.x-door.x,w.z-door.z)<1.5 && w.grounded) {
       w.aiSpeed=0;w.vx=w.vz=0;w.yaw=aiTurn(w.yaw,0,dt*7);
@@ -882,7 +913,13 @@ function aiDecide(st,w,b,now) {
     aiDist(w,scy)<10 && aiInView(w,scy) && aiLOS(st,w,scy);
   const health=(st.pickups||[]).filter(p=>p.kind===3 && p.cd<=0 && aiDist(w,p)<18)
     .sort((a,z)=>aiDist(w,a)-aiDist(w,z))[0];
-  if(w.inTower && aelita) {set("terminal");return;}
+  if(w.inTower && aelita) {
+    if (!w.corrupt && isWayTowerSite(st, w.towerIndex)) {
+      const outside = st.warriors.some(a => a.alive && !a.corrupt && !a.gone && !a.inTower);
+      set(outside ? "exitWayTower" : "wait", null);
+    } else set("terminal");
+    return;
+  }
   if(w.frozenT>0) {set("frozen");return;}
   if(b.incoming && now>=b.dodgeAt && b.random()<(b.profile===LY_AI.profiles.easy?.52:.72)) {
     b.dodgeAt=now+.85;
@@ -1000,6 +1037,7 @@ function stepWarriorAI(st,w,dt) {
   if(w.frozenT>0) {w.vx=w.vz=0;return;}
   if(stepAIFlight(st,w,dt)) {aiFire(st,w,b,dt,now);return;}
   if(b.action==="objective" || b.action==="terminal") stepCodeRunner(st,w,w.corrupt?1:0,dt);
+  else if(b.action==="exitWayTower") stepExitWayTower(st,w,dt);
   else if(b.goal && !(w.frozenT>0)) {
     const speed=b.speed*(w.charId===3&&w.abilityT>0?1.8:w.charId===4&&w.abilityT>0?1.5:w.vehicleT?1.5:1);
     stepAIRoute(st,w,b.goal,dt,speed,b.action,{allowFlight:b.flight,escape:b.flight});
@@ -1094,14 +1132,20 @@ function missionSnapshot(st) {
     ax:ally?.x||0,ay:ally?.y||0,az:ally?.z||0,ahp:ally?.hp||0,aflags:flags(ally),
     used:(r?.used??0)|(ally?0x80:0)|(st.carthage?.unlocked.value?0x20:0),
     roster:(r?.seats||[]).map(packRosterSeat),
-    ...(st.travel?{travel:st.travel.snapshot()}:{}),
+    ...(st.wayTravel?.active?{travel:st.wayTravel.snapshot()}:st.travel?{travel:st.travel.snapshot()}:{}),
     ...(st.sector5?.scenario?{sector5:st.sector5.snapshot()}:{}),
     code:Math.round(clamp((aelita?.inTower ? (aelita.towerIndex===1 ? (aelita.corrupt ? aelita.codeTime||0 : 0) : (aelita.codeTime||st.towerHold||0)) : 0)*10,0,30))};
 }
 
 function applyMissionSnapshot(st,s,restoring=false) {
   const m=st.mission;if(!m || !s) return;
-  if(s.travel) st.travel?.receive(s.travel);
+  if(s.travel) {
+    if (String(s.travel.state || "").startsWith("WAY_TOWER_")) st.wayTravel?.receive(s.travel, restoring);
+    else {
+      st.wayTravel?.onSurfaceSync?.(s.travel);
+      st.travel?.receive(s.travel, restoring);
+    }
+  }
   if(st.sector5 && s.sector5) st.sector5.restore(s.sector5,restoring);
   else if(st.carthage && (s.used&0x20)) st.carthage.unlocked.value=true;
   const target=s.target ?? s.seat ?? 255;

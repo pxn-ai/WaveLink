@@ -2403,7 +2403,7 @@ class GameHub:
                             return s["phase"], s["status"], s["timerRunning"], s["coreLayers"]
                     def travel_key(ms):
                         trip = ms.get("mission", {}).get("travel")
-                        return (trip["serial"], trip["started"]) if trip else None
+                        return (trip["state"], trip["targetSector"], trip["serial"], trip["started"]) if trip else None
                     if (key(prev_ms) != key(clean_ms) or sector5_key(prev_ms) != sector5_key(clean_ms)
                             or travel_key(prev_ms) != travel_key(clean_ms)):
                         rt["mon_force"] = True

@@ -56,6 +56,12 @@ class Sector5TravelSequence {
 
   receive(s,force=false) {
     if(!s || (!force && (this.ownsClock || s.serial<this.serial))) return;
+    if(String(s.state||"").startsWith("WAY_TOWER_")) {
+      this.serial=Math.max(this.serial,s.serial||0);
+      this.state="SURFACE";
+      this.targetSector=null;
+      return;
+    }
     if(s.world!==this.st.sector) return;
     const changed=force || s.serial!==this.serial || s.state!==this.state;
     this.started=s.started;
