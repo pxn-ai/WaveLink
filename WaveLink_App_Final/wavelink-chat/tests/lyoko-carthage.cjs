@@ -896,5 +896,38 @@ async function checkTravel() {
   assert.equal(explore.mission.phase,LY_PHASE.clear);
   console.log("Free-Roam elevator, normal F tunnel selector, and quiet surface arrival passed");
 
+  const pads=[{x:0,y:9,z:0,yaw:.6},{x:-16,y:14,z:4,yaw:.6},{x:11,y:11,z:-12,yaw:-1},
+    {x:13,y:13,z:10,yaw:0},{x:-20,y:12,z:10,yaw:2}];
+  const gate=s5SkyGate({spawnPads:pads});
+  for(const [seat,pad] of pads.entries()) {
+    const start=s5SkyApproach(pad,gate,0,seat),end=s5SkyApproach(pad,gate,1.65,seat);
+    assert(Math.hypot(start.x-gate.x,start.y-gate.y,start.z-gate.z)<2,"every seat emerges through the same portal");
+    assert.deepEqual([end.x,end.y,end.z,end.grounded],[pad.x,pad.y,pad.z,true]);
+  }
+  const [aborted, survivor]=await state();
+  const [reader, readerSurvivor]=await state("KEY_RUN",false);
+  for(const a of [aborted,reader]) {
+    Object.assign(a,{freeRoam:true,deactivated:true,sector5:null});
+    a.travel.enter("TUNNEL_EXIT",0);
+  }
+  const beforeAbort=aborted.travel.snapshot();
+  const down={...survivor,seat:1,charId:0,alive:false,flags:0,escapePassenger:{},escapeMountOffset:{}};
+  aborted.warriors.push(down);
+  const launch=aborted.travel.serial;
+  const open=openLyokoWorld;
+  openLyokoWorld=async()=>{throw Error("Injected destination-load failure");};
+  LYOKO.state=aborted;
+  try {await aborted.travel.changeWorld(0);}
+  finally {openLyokoWorld=open;}
+  assert.equal(aborted.travel.state,"TERRACE");
+  assert(aborted.travel.serial>launch && aborted.worldReady && !aborted.travel.locked);
+  assert.equal(survivor.y,S5_ESCAPE_DECK);
+  assert(!down.alive && !(down.flags&FLAG_ALIVE) && !down.escapePassenger && !down.escapeMountOffset);
+  reader.travel.receive(aborted.travel.snapshot());
+  reader.travel.receive(beforeAbort);
+  assert.equal(reader.travel.state,"TERRACE");
+  assert.equal(readerSurvivor.y,S5_ESCAPE_DECK);
+  console.log("Shared sky aperture, exact five pads, and failed-load host/guest rollback passed");
+
 }
 test().then(checkTravel).catch(e=>{console.error(e);process.exitCode=1;});

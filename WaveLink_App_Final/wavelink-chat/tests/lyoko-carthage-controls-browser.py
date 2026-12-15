@@ -67,12 +67,24 @@ def key_run(page):
                   y=h;
                 }
                 const p={...w,x:w.x+dx,y,z:w.z+dz};
-                if(walkable && towerInteraction(s,p)==="scipio") return [p.x,p.z];
+                if(!walkable || towerInteraction(s,p)!=="scipio") continue;
+                // The keyboard driver stops within a tolerance, not exactly at
+                // the query point. Avoid a one-point-wide prompt at the edge.
+                const near=[[-.30,0],[.30,0],[0,-.30],[0,.30]].every(([ox,oz])=>{
+                  const x=p.x+ox,z=p.z+oz,g=surfaceHeight(s.terrain,x,p.y+.7,z);
+                  return g!=null && Math.abs(g-p.y)<.55 &&
+                    towerInteraction(s,{...p,x,y:g,z})==="scipio";
+                });
+                if(near) return [p.x,p.z];
               }
               return null;
             })()""")
-            assert ledge and drive(page,*ledge,tolerance=.65,limit=10), (ledge,snapshot(page))
-        wait(page,"towerInteraction(s,w)==='scipio'",5000)
+            assert ledge and drive(page,*ledge,tolerance=.23,limit=10), (ledge,snapshot(page))
+        try:
+            wait(page,"towerInteraction(s,w)==='scipio'",5000)
+        except Exception:
+            print("SCIPIO return prompt was not in range",snapshot(page),flush=True)
+            raise
         page.screenshot(path=c["ART"] / "key-victory-mountain.png")
         page.keyboard.press("f")
         wait(page,"s.sector===4 && s.worldReady && s.freeRoam && !s.sector5 && !s.travel.locked",30000)

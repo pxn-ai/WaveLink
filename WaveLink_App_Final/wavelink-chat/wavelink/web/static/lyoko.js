@@ -2780,7 +2780,7 @@ function stepVisuals(st, dt) {
       const seat=d && LY_PASSENGER_SOCKETS[OWN_VEHICLE[d.charId]];
       if(!root || !base || !seat) continue;
       const attached=new THREE.Vector3(seat.x,seat.y,seat.z).applyQuaternion(base.quaternion).add(base.position);
-      root.position.lerp(attached,1-ride.blend);
+      root.position.set(ride.from.x,ride.from.y,ride.from.z).lerp(attached,1-ride.blend);
       root.quaternion.slerp(base.quaternion,1-ride.blend);
     }
   }
