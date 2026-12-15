@@ -25,8 +25,8 @@ for (const [sector,slug] of LY_MAP_FILES.entries()) {
     assert.equal(scaled[k].length,original[k].length);
     for(let i=0;i<scaled[k].length;i++) {
       close(scaled[k][i],original[k][i]*factor);
-      // Active warriors are clamped at ±320 horizontally (centimetre wire encoding ±327.67).
-      assert(Math.abs(scaled[k][i])<32000,`${slug} ${k} exceeds ±320 world units`);
+      // The wide-coordinate variant reaches ±819.175; players are clamped at ±800.
+      assert(Math.abs(scaled[k][i])<100*LY_SURFACE_MOVE_LIMIT,`${slug} ${k} exceeds expanded world bounds`);
     }
   }
   const [x,y,z]=old.transfers[0], a={x,y:y+2,z}, b={...a,y:y-2};

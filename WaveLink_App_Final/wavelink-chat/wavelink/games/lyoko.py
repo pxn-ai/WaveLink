@@ -14,6 +14,18 @@ from pathlib import Path
 
 KIND_STATE = 0x20
 KIND_MON_SYNC = 0x21
+# Wide-coordinate variants keep the original byte counts and leave velocities,
+# aim, ride epochs and Sector 5 gameplay in their original units.
+KIND_STATE_WIDE = 0x22
+KIND_MON_SYNC_WIDE = 0x23
+NARROW_POSITION = 100
+WIDE_POSITION = 40  # 2.5 cm, ±819.175 world units
+AXES = ("x", "y", "z")
+EVENT_POSITIONS = frozenset({"devirt", "edevirt", "virt", "pickup", "mon_cast", "sector_trip"})
+
+
+def position_scale(values):
+    return WIDE_POSITION if any(abs(float(x)) > 327.67 for x in values) else NARROW_POSITION
 
 MODES = ("Last Warrior Standing", "X.A.N.A. Co-op")
 MODE_PVP = 0
@@ -187,8 +199,11 @@ def pack_state(
     kills = _u8(st.get("kills", 0))
     deaths = _u8(st.get("deaths", 0))
 
+    pos_scale = position_scale([st.get(k, 0) for k in AXES] + [
+        e.get(k, 0) for e in evs if e.get("k") in EVENT_POSITIONS for k in ("a", "b", "c")
+    ])
     head = HEAD.pack(
-        KIND_STATE,
+        KIND_STATE if pos_scale == NARROW_POSITION else KIND_STATE_WIDE,
         room3[:3].ljust(3, b"\x00"),
         seat & 3,
         seq & 0xFFFF,
@@ -196,9 +211,9 @@ def pack_state(
         char_id,
         min(hp, 255),
         flags,
-        _i16(st.get("x", 0.0)),
-        _i16(st.get("y", 0.0)),
-        _i16(st.get("z", 0.0)),
+        _i16(st.get("x", 0.0), pos_scale),
+        _i16(st.get("y", 0.0), pos_scale),
+        _i16(st.get("z", 0.0), pos_scale),
         _i16(st.get("vx", 0.0)),
         _i16(st.get("vy", 0.0)),
         _i16(st.get("vz", 0.0)),
@@ -211,12 +226,13 @@ def pack_state(
     )
     parts = [head]
     for e in evs:
+        ev_scale = pos_scale if e.get("k") in EVENT_POSITIONS else NARROW_POSITION
         parts.append(EVENT.pack(
             _u8(e.get("seq", 0)),
             _u8(EV_CODES.get(e.get("k"), 0)),
-            _i16(e.get("a", 0.0)),
-            _i16(e.get("b", 0.0)),
-            _i16(e.get("c", 0.0)),
+            _i16(e.get("a", 0.0), ev_scale),
+            _i16(e.get("b", 0.0), ev_scale),
+            _i16(e.get("c", 0.0), ev_scale),
             _u8(e.get("by", seat)),
             _u8(e.get("tgt", 255)),
             _u8(e.get("v1", 0)),
@@ -234,7 +250,7 @@ def pack_state(
 
 def unpack_state(data: bytes):
     """Unpack a broadcast ``KIND_STATE`` datagram, or return ``None`` if invalid."""
-    if len(data) < HEAD.size or data[0] != KIND_STATE:
+    if len(data) < HEAD.size or data[0] not in (KIND_STATE, KIND_STATE_WIDE):
         return None
     (
         _, room3, seat, seq, t_ms,
@@ -242,6 +258,7 @@ def unpack_state(data: bytes):
         x, y, z, vx, vy, vz,
         yaw_u16, pitch_i8, score, kills, deaths, nev,
     ) = HEAD.unpack_from(data, 0)
+    pos_scale = WIDE_POSITION if data[0] == KIND_STATE_WIDE else NARROW_POSITION
     if char_id >= len(CHARS) or nev > MAX_EVENTS:
         return None
     need = HEAD.size + nev * EVENT.size
@@ -255,9 +272,10 @@ def unpack_state(data: bytes):
         off += EVENT.size
         k = EV_NAMES.get(ek)
         if k is not None:
+            ev_scale = pos_scale if k in EVENT_POSITIONS else NARROW_POSITION
             events.append({
                 "seq": es, "k": k,
-                "a": a / 100.0, "b": b / 100.0, "c": c / 100.0,
+                "a": a / ev_scale, "b": b / ev_scale, "c": c / ev_scale,
                 "by": by, "tgt": tgt, "v1": v1, "v2": v2,
             })
     vehicle = {}
@@ -283,7 +301,7 @@ def unpack_state(data: bytes):
         "seq": seq,
         "t": t_ms,
         "state": {
-            "x": x / 100.0, "y": y / 100.0, "z": z / 100.0,
+            "x": x / pos_scale, "y": y / pos_scale, "z": z / pos_scale,
             "vx": vx / 100.0, "vy": vy / 100.0, "vz": vz / 100.0,
             "yaw": round((yaw_u16 / 65535.0) * _TWO_PI, 4),
             "pitch": round((pitch_i8 / 127.0) * _HALF_PI, 4),
@@ -360,24 +378,27 @@ def clean_travel(t):
     serial, age, started, origin = (t.get(k) for k in ("serial", "age", "started", "origin"))
     if (type(serial) is not int or not 0 <= serial <= 65535 or type(started) is not bool
             or type(age) is not int or not 0 <= age < 1 << 32 or not isinstance(origin, (list, tuple))
-            or len(origin) != 3 or any(type(x) not in (int, float) or not -327.68 <= x <= 327.67 for x in origin)):
+            or len(origin) != 3 or any(type(x) not in (int, float) or not -32767 / WIDE_POSITION <= x <= 32767 / WIDE_POSITION for x in origin)):
         return None
+    scale = position_scale(origin)
     return dict(state=state, world=world, targetSector=target, serial=serial, age=age,
-                started=started, origin=[round(x, 2) for x in origin])
+                started=started, origin=[_i16(x, scale) / scale for x in origin])
 
 
 def pack_travel(t):
     target = t["targetSector"]
-    return TRAVEL.pack(0xA5, TRAVEL_STATES.index(t["state"]), t["world"], 255 if target is None else target,
-                       t["started"], t["serial"], t["age"], *(round(x * 100) for x in t["origin"]))
+    scale = position_scale(t["origin"])
+    return TRAVEL.pack(0xA5 if scale == NARROW_POSITION else 0xA6, TRAVEL_STATES.index(t["state"]), t["world"], 255 if target is None else target,
+                       t["started"], t["serial"], t["age"], *(_i16(x, scale) for x in t["origin"]))
 
 
 def unpack_travel(data):
     tag, state, world, target, started, serial, age, *origin = TRAVEL.unpack(data)
-    if tag != 0xA5 or state >= len(TRAVEL_STATES) or started > 1:
+    if tag not in (0xA5, 0xA6) or state >= len(TRAVEL_STATES) or started > 1:
         return None
+    scale = WIDE_POSITION if tag == 0xA6 else NARROW_POSITION
     return clean_travel(dict(state=TRAVEL_STATES[state], world=world, targetSector=None if target == 255 else target,
-                             started=bool(started), serial=serial, age=age, origin=[x/100 for x in origin]))
+                             started=bool(started), serial=serial, age=age, origin=[x/scale for x in origin]))
 
 
 def clean_sector5(raw):
@@ -422,7 +443,7 @@ def unpack_sector5(data):
                               downloadProgress=progress/100, aelitaDrain=drain/100))
 
 
-def clean_mission(raw):
+def clean_mission(raw, scale=None):
     """Validate and normalise a co-op mission snapshot (current or legacy field names)."""
     if not isinstance(raw, dict):
         return None
@@ -433,13 +454,15 @@ def clean_mission(raw):
         if (phase not in MISSION_PHASES or target not in (*range(len(CHARS)), 255)
                 or not isinstance(converted, list) or len(converted) > len(CHARS) - 1):
             return None
+        if scale is None:
+            scale = position_scale([raw[k] for k in MISSION_AXES] + [q[k] for q in converted for k in AXES])
         allies = []
         for q in converted:
             char = int(q["c"] if q.get("c") is not None else q["seat"])
             owner = int(q["o"] if q.get("o") is not None else q.get("seat", NO_CHAR))
             if char not in range(len(CHARS)) or owner not in (0, 1, 2, 3, NO_CHAR) or any(a["c"] == char for a in allies):
                 return None
-            allies.append(dict(c=char, o=owner, hp=_u8(q["hp"]), **{k: _i16(q[k]) / 100 for k in ("x", "y", "z")}))
+            allies.append(dict(c=char, o=owner, hp=_u8(q["hp"]), **{k: _i16(q[k], scale) / scale for k in AXES}))
         roster = raw.get("roster") or []
         if not isinstance(roster, (list, tuple)) or len(roster) > 4:
             return None
@@ -462,19 +485,19 @@ def clean_mission(raw):
         return dict(**extra, phase=phase, target=target, converted=allies, diverted=int(bool(raw.get("diverted", 0))),
                     ahp=min(300, _u16(raw["ahp"])), aflags=_u8(raw["aflags"]), age=_u16(raw["age"]),
                     hp=min(300, _u16(raw["hp"])), flags=_u8(raw["flags"]), used=used & 0xBF,
-                    roster=roster, code=min(30, code), **{k: _i16(raw[k]) / 100 for k in MISSION_AXES})
+                    roster=roster, code=min(30, code), **{k: _i16(raw[k], scale) / scale for k in MISSION_AXES})
     except (ValueError, OverflowError, TypeError, KeyError, AttributeError):
         return None
 
 
-def pack_mission(objective) -> bytes:
+def pack_mission(objective, scale=NARROW_POSITION) -> bytes:
     roster = list(objective["roster"]) + [ROSTER_NONE] * (4 - len(objective["roster"]))
     parts = [MISSION.pack(objective["phase"], objective["target"], len(objective["converted"]), objective["diverted"],
-                          objective["age"], *(_i16(objective[k]) for k in MISSION_AXES), objective["hp"],
+                          objective["age"], *(_i16(objective[k], scale) for k in MISSION_AXES), objective["hp"],
                           objective["flags"], objective["ahp"], objective["aflags"], objective["used"],
                           *roster, objective["code"])]
     for q in objective["converted"]:
-        parts.append(CONVERTED.pack(q["c"] | q["o"] << 3, _i16(q["x"]), _i16(q["y"]), _i16(q["z"]), q["hp"]))
+        parts.append(CONVERTED.pack(q["c"] | q["o"] << 3, _i16(q["x"], scale), _i16(q["y"], scale), _i16(q["z"], scale), q["hp"]))
     if "sector5" in objective:
         parts.append(pack_sector5(objective["sector5"]))
     if "travel" in objective:
@@ -482,7 +505,7 @@ def pack_mission(objective) -> bytes:
     return b"".join(parts)
 
 
-def unpack_mission(data: bytes, off: int):
+def unpack_mission(data: bytes, off: int, scale=NARROW_POSITION):
     """Decode the snapshot at ``off`` (version by length); ``None`` if malformed."""
     rest = len(data) - off
     if rest < 3:
@@ -510,13 +533,13 @@ def unpack_mission(data: bytes, off: int):
         roster = list(roster)
         while roster and roster[-1] == ROSTER_NONE:
             roster.pop()
-        converted = [dict(c=b & 7, o=(b >> 3) & 7, x=x / 100, y=y / 100, z=z / 100, hp=h)
+        converted = [dict(c=b & 7, o=(b >> 3) & 7, x=x / scale, y=y / scale, z=z / scale, hp=h)
                      for b, x, y, z, h in CONVERTED.iter_unpack(data[off + MISSION.size:])]
         raw = dict(phase=phase, target=target, converted=converted, diverted=diverted, age=age, hp=hp, flags=bits,
                    ahp=ahp, aflags=aflags, used=used, roster=roster, code=code)
     elif rest == MISSION_V1.size + n * CONVERTED.size:
         phase, seat, n, diverted, age, *coords, hp, bits, ahp, aflags = MISSION_V1.unpack_from(data, off)
-        converted = [dict(seat=i, x=x / 100, y=y / 100, z=z / 100, hp=h)
+        converted = [dict(seat=i, x=x / scale, y=y / scale, z=z / scale, hp=h)
                      for i, x, y, z, h in CONVERTED.iter_unpack(data[off + MISSION_V1.size:])]
         raw = dict(phase=phase, seat=seat, converted=converted, diverted=diverted, age=age, hp=hp, flags=bits,
                    ahp=ahp, aflags=aflags)
@@ -526,8 +549,8 @@ def unpack_mission(data: bytes, off: int):
         raw["travel"] = travel
     if sector5 is not None:
         raw["sector5"] = sector5
-    raw.update(zip(MISSION_AXES, (v / 100 for v in coords)))
-    return clean_mission(raw)
+    raw.update(zip(MISSION_AXES, (v / scale for v in coords)))
+    return clean_mission(raw, scale)
 
 
 def pack_mon_sync(
@@ -542,8 +565,14 @@ def pack_mon_sync(
 ) -> bytes:
     """Pack a lightweight 1 Hz Co-op X.A.N.A. monster reconciliation packet."""
     recs = tuple(mons)[:MAX_MONS]
+    objective = clean_mission(mission)
+    values = [m.get(k, 0) for m in recs for k in AXES]
+    if objective is not None:
+        values.extend(objective[k] for k in MISSION_AXES)
+        values.extend(q[k] for q in objective["converted"] for k in AXES)
+    pos_scale = position_scale(values)
     parts = [MON_HEAD.pack(
-        KIND_MON_SYNC,
+        KIND_MON_SYNC if pos_scale == NARROW_POSITION else KIND_MON_SYNC_WIDE,
         room3[:3].ljust(3, b"\x00"),
         max(1, min(15, int(wave))),
         max(0, min(100, int(tower_pct))),
@@ -556,22 +585,22 @@ def pack_mon_sync(
         parts.append(MON_REC.pack(
             _u8(m.get("id", 0)),
             max(0, min(len(MONSTERS) - 1, int(m.get("type", 0)))),
-            _i16(m.get("x", 0.0)),
-            _i16(m.get("y", 0.0)),
-            _i16(m.get("z", 0.0)),
+            _i16(m.get("x", 0.0), pos_scale),
+            _i16(m.get("y", 0.0), pos_scale),
+            _i16(m.get("z", 0.0), pos_scale),
             _u8(m.get("hp", 0)),
         ))
-    objective = clean_mission(mission)
     if objective is not None:
-        parts.append(pack_mission(objective))
+        parts.append(pack_mission(objective, pos_scale))
     return b"".join(parts)
 
 
 def unpack_mon_sync(data: bytes):
     """Unpack a Co-op ``KIND_MON_SYNC`` packet, or return ``None`` if invalid."""
-    if len(data) < MON_HEAD.size or data[0] != KIND_MON_SYNC:
+    if len(data) < MON_HEAD.size or data[0] not in (KIND_MON_SYNC, KIND_MON_SYNC_WIDE):
         return None
     _, room3, wave, tower_pct, flags, n_mons, team_score, t_ms = MON_HEAD.unpack_from(data, 0)
+    pos_scale = WIDE_POSITION if data[0] == KIND_MON_SYNC_WIDE else NARROW_POSITION
     end = MON_HEAD.size + n_mons * MON_REC.size
     if n_mons > MAX_MONS or len(data) < end:
         return None
@@ -584,14 +613,14 @@ def unpack_mon_sync(data: bytes):
             mons.append({
                 "id": mid,
                 "type": mtype,
-                "x": x / 100.0,
-                "y": y / 100.0,
-                "z": z / 100.0,
+                "x": x / pos_scale,
+                "y": y / pos_scale,
+                "z": z / pos_scale,
                 "hp": hp,
             })
     extra = {}
     if len(data) > end:
-        objective = unpack_mission(data, end)
+        objective = unpack_mission(data, end, pos_scale)
         if objective is None:
             return None
         extra["mission"] = objective

@@ -847,9 +847,9 @@ class GameHub:
                 self.stats["pongs_rx"] += 1
         elif k == R.KIND_STATE:
             self._on_race_state(src, payload, frame)
-        elif k == L.KIND_STATE:
+        elif k in (L.KIND_STATE, L.KIND_STATE_WIDE):
             self._on_lyoko_state(src, payload, frame)
-        elif k == L.KIND_MON_SYNC:
+        elif k in (L.KIND_MON_SYNC, L.KIND_MON_SYNC_WIDE):
             self._on_lyoko_mon_sync(src, payload)
 
     # ================================================================ hub thread
