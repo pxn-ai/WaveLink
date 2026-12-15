@@ -417,6 +417,12 @@ function pressInteract(st, w) {
     assert.equal(guestSt.wayTravel.state, "IDLE", "Guest settles cleanly on host SURFACE transition");
     assert.equal(guestSt.warriors[1].inTower, true);
     assert.equal(guestSt.warriors[1].towerIndex, 1);
+
+    const sequence=guestSt.wayTravel, seq=sequence.serial;
+    const stale={mission:{travel:{state:"WAY_TOWER_STREAM",world:0,targetSector:2,serial:seq-1,age:200}}};
+    assert.equal(sequence.onMonSync(stale),true,"obsolete travel packet is consumed");
+    assert.equal(sequence.loading,false,"obsolete stream cannot start a fresh world load");
+    assert.equal(guestSt.sector,3);
   }
 
   console.log("PASS Way Tower eligibility, mounted vehicle transit, 3-stage animation, state persistence, and Co-Op sync");

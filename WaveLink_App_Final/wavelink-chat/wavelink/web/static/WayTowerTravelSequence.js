@@ -519,6 +519,8 @@ class WayTowerTravelSequence {
     const st = this.st;
     const trip = ms?.mission?.travel;
     if (!trip || !String(trip.state || "").startsWith("WAY_TOWER_")) return false;
+    // Consume an obsolete travel snapshot before it can select or load a world.
+    if (!restoring && (trip.serial ?? 0) < this.serial) return true;
     if (!st.worldReady) {
       if (!st.pendingMonSync || ms.t >= st.pendingMonSync.t) st.pendingMonSync = ms;
       return true;
@@ -596,6 +598,8 @@ class WayTowerTravelSequence {
           liftTo: null,
           carthageTrip: null,
           passengerOf: null,
+          rideCarrying: null,
+          rideFalling: false,
           levitation: null,
           aiFlight: null,
           navRoute: null,

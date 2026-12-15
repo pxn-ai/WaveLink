@@ -86,7 +86,7 @@ class Sector5TravelSequence {
       if(st.carthage) {st.carthage.rider=null;st.carthage.returnAt=null;}
       for(const w of missionEntities(st)) {
         w.travelFrom=actorPosition(w);
-        Object.assign(w,{carthageTrip:null,passengerOf:null,levitation:null,liftTo:null,aiFlight:null,
+        Object.assign(w,{carthageTrip:null,passengerOf:null,rideCarrying:null,rideFalling:false,levitation:null,liftTo:null,aiFlight:null,
           inTower:false,vx:0,vy:0,vz:0,aiSpeed:0,vehicleT:0,abilityT:0,attackT:0,shieldT:0,navRoute:null});
       }
       const viewer=st.warriors[st.meSeat];
@@ -273,7 +273,7 @@ class Sector5TravelSequence {
       fxPulses:[],voxels:[],pendingCasts:null,wave:1,noticeState:null,actionHint:"",interaction:"",
       camFrom:null,captureView:null,heldCam:0,terminalCam:0,outEvents:[],deactivated:!!st.freeRoam});
     for(const w of st.warriors) {
-      Object.assign(w,{remote:null,vehicleT:0,abilityT:0,vehicleHp:0,capture:null,passengerOf:null,
+      Object.assign(w,{remote:null,vehicleT:0,abilityT:0,vehicleHp:0,capture:null,passengerOf:null,rideCarrying:null,rideFalling:false,
         inTower:false,missionPosition:null,carthageTrip:null,navRoute:null,brain:null,corrupt:false});
     }
     const sec=LY_SECTORS[sector];
