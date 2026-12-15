@@ -27,11 +27,33 @@ const S5_WM_AGGRO_RANGE=7.5;
 const S5_WM_BLOCK_DIST=3.2;
 const S5_WM_LEASH_RANGE=16.0;
 const S5_WM_LEASH_GRACE=2.6;
-const S5_KEY_SECONDS=150;
+const S5_KEY_SECONDS=150, S5_KEY_WAVE_DELAY=6.5;
+// Keep the existing seeded 70% roll. In Key Run time the reveal to real
+// download progress, not arrival at the terrace or a wall-clock wait.
+function keyRunScyReveal(seed) { return 40+25*mulberry32(seed^0x5343594b)(); }
 // Core Defense has only three finite waves. Give hunter identities a scoped
 // band inside the existing uint8 id, so a Creeper retains its assignment after
 // taking a transfer into the Core. No packet bytes or global spawn IDs change.
 const S5_HUNTER_ID_BASE=64, S5_WAVE_ID_WIDTH=10;
+// Surveyed, solid reinforcement entry points. Keep the Arena gateway and
+// Core transfer landing clear, and do not spawn directly on a warrior.
+const S5_HUNTER_ENTRY={
+  arena:[[-9,6,-5],[9,6,-5],[10,6,-12],[-7,6,1],[7,6,1],[5,6,12],[-5,6,12]],
+  core:[[-2,-32,28],[2,-32,28],[-2,-32,13],[2,-32,13]],
+  zone:[[-10,14,-46],[10,14,-46],[0,14,-42],[0,14,-45]],
+  key:[[5,26,-52],[-2,26,-53],[0,26,-59.5],[20,26,-42]],
+  lift:[[5,32,-41],[15,38,-48]],
+  interface:[[-5,81.982,-64],[5,81.982,-64],[-5,81.982,-69],[5,81.982,-69],
+    [-6.5,81.982,-74],[6.5,81.982,-74],[-6.5,81.982,-77],[6.5,81.982,-77]],
+  hangar:[[16,27.812,49],[-16,27.812,49],[16,27.812,31],[-16,27.812,31]],
+};
+function s5HunterRoom(w) {
+  if(w.y<-5) return "core";
+  if(w.y>60) return "interface";
+  if(w.z>27 && w.y>22) return "hangar";
+  if(w.z<-22) return w.y>30?"lift":w.y>21.5?"key":"zone";
+  return "arena";
+}
 function isS5HunterId(id) {
   return id>=S5_HUNTER_ID_BASE && id<S5_HUNTER_ID_BASE+3*S5_WAVE_ID_WIDTH;
 }
@@ -58,8 +80,8 @@ class Sector5CoopManager {
     this.timerRunning=false;
     this.timerSeconds=S5_KEY_SECONDS;
     this.downloadProgress=this.aelitaDrain=0;
-    this.spawnIn=this.hunterCd=0;
-    this.huntersSeeded=false;
+    this.keyWaveDelay=null;
+    this.restoringKeyRun=!!saved;
     this.waveSpawned=0;
     if(st.webgl) this.bindArt();
     if(saved) this.restore(saved,true);
@@ -73,7 +95,7 @@ class Sector5CoopManager {
       this.syncScene();
       if(!st.travel) {
         if(this.defense) this.spawnWave();
-        else {this.spawnKeyRunHunters();this.huntersSeeded=true;}
+        else this.spawnKeyRunWave(1,"arena");
       }
     }
   }
@@ -83,11 +105,9 @@ class Sector5CoopManager {
     if(!st.isHost || !this.scenario || this.status!=="ACTIVE" || st.travel?.started) return;
     if(st.travel) st.travel.started=true;
     if(this.defense) {
-      if(!st.monsters.some(m=>m.alive)) this.spawnWave();
+      if(!this.waveSpawned && !st.monsters.some(m=>m.alive)) this.spawnWave();
     } else {
-      // Spawn opening arena hunters before crossing the gateway or starting the timer.
-      if(!st.monsters.some(m=>m.alive)) this.spawnKeyRunHunters();
-      this.huntersSeeded=true;
+      // The opening squad deploys at the first playable tick, not on the gateway.
       const team=st.warriors.filter(w=>w && !w.gone && w.alive && !w.inTower);
       if(!this.downloading && team.some(hasCrossedKeyGateway)) this.timerRunning=true;
     }
@@ -100,6 +120,7 @@ class Sector5CoopManager {
   get defense() { return this.scenario==="CORE_DEFENSE"; }
   get downloading() { return this.phase==="INTERFACE_DOWNLOAD"; }
   get radius() { return this.coreLayers[0]>0?6.8:this.coreLayers[1]>0?5.5:2.2; }
+  get coreDepleted() { return this.coreLayers.every(hp=>hp===0); }
 
   trapTime(seconds) {
     const n=Math.max(0,S5_KEY_SECONDS-this.timerSeconds);
@@ -176,8 +197,14 @@ class Sector5CoopManager {
         m.s5Role=S5_ROLE.PLAYER_HUNTER;
       }
     }
-    if(!this.defense && (this.st.monsters||[]).some(m=>m.alive)) this.huntersSeeded=true;
     if(this.defense && (this.st.monsters||[]).some(m=>m.alive)) this.waveSpawned=this.wave;
+    // The durable wave number survives a checkpoint with zero survivors.
+    // Only the pre-game transport snapshot can legitimately predate wave 1.
+    if(!this.defense && this.restoringKeyRun && (this.wave>1 || this.downloading ||
+        this.timerRunning || this.st.mission?.age>0 || this.st.monsters.some(m=>m.alive))) {
+      this.waveSpawned=this.wave;
+      this.restoringKeyRun=false;
+    }
   }
 
   syncScene() {
@@ -194,7 +221,7 @@ class Sector5CoopManager {
   }
 
   hitCore(amount) {
-    if(!this.st.isHost || !this.defense || this.status!=="ACTIVE" || !(amount>0)) return;
+    if(!this.st.isHost || !this.defense || this.status!=="ACTIVE" || !Number.isFinite(amount) || !(amount>0)) return;
     for(let i=0;i<3 && amount>0;i++) {
       if(!this.coreLayers[i]) continue;
       const lost=Math.min(this.coreLayers[i],amount);
@@ -203,7 +230,7 @@ class Sector5CoopManager {
       this.flash(i);
     }
     this.syncScene();
-    if(!this.coreLayers[2]) this.finish(false,"The Core of Lyoko was destroyed.",S5_ENDINGS.CORE_LOSS);
+    if(this.coreDepleted) this.finish(false,"The Core of Lyoko was destroyed.",S5_ENDINGS.CORE_LOSS);
   }
 
   resolveEnding(won,reason="") {
@@ -217,6 +244,7 @@ class Sector5CoopManager {
 
   finish(won,reason,ending=null) {
     if(!this.st.isHost || this.status!=="ACTIVE" || this.st.matchOver) return;
+    if(!won && this.defense && !this.coreDepleted) return;
     this.status=won?"VICTORY":"DEFEAT";
     this.timerRunning=false;
     const resolved=ending || this.resolveEnding(won,reason);
@@ -234,9 +262,9 @@ class Sector5CoopManager {
     return null;
   }
 
-  spawn(type,x,y,z,role=S5_ROLE.CORE_ATTACKER,post=null) {
+  spawn(type,x,y,z,role=S5_ROLE.CORE_ATTACKER,post=null,stableId=null) {
     const st=this.st;
-    const id=this.defense?this.defenseMonsterId(role):nextMonsterId(st);
+    const id=stableId??(this.defense?this.defenseMonsterId(role):nextMonsterId(st));
     if(id==null) return;
     const m=addMonster(st,{id,type,x,y,z,fresh:true,yaw:Math.atan2(-x,-z)});
     if(!m) return null;
@@ -256,31 +284,76 @@ class Sector5CoopManager {
     return m;
   }
 
-  spawnKeyRunHunters(count=3) {
-    const st=this.st;
-    st.monsters=st.monsters.filter(m=>m.alive);
-    const living=st.warriors.filter(w=>w?.alive && !w.gone && !w.corrupt);
-    const inArena=!living.length || living.some(w=>w.y>=0 && w.y<22 && Math.hypot(w.x,w.z)<=22.5);
-    const spots=inArena
-      ? [[-9,6,-5,0],[9,6,-5,1],[10,6,-12,6]]
-      : [[-14,13.94,-46,0],[14,13.94,-46,6],[18,26,-42,1],[0,81.982,-64,6]];
-    let needed=Math.max(0,count-st.monsters.length);
-    for(const [x,y,z,type] of spots) {
-      if(needed<=0) break;
-      this.spawn(type,x,y,z,S5_ROLE.PLAYER_HUNTER);
-      needed--;
-    }
+  hunterTarget(m) {
+    // Aelita's AI can linger in the Arena after a human takes a transfer.
+    // Keep hunters pursuing players, using an AI target only if none is available.
+    const team=loyalTargets(this.st).filter(w=>!w.carthageTrip &&
+      !([LY_PHASE.grabbing,LY_PHASE.reaching].includes(this.st.mission?.phase) && w===missionCaptive(this.st)));
+    const humans=team.filter(w=>!w.ai);
+    const room=s5HunterRoom(m);
+    const score=w=>aiDist(m,w)+Math.abs(w.y-m.y)*.5+(s5HunterRoom(w)===room?0:12);
+    return (humans.length?humans:team).reduce((best,w)=>!best || score(w)<score(best)?w:best,null);
   }
 
-  maintainKeyRunHunters(dt) {
-    if(this.defense || this.phase!=="FIND_KEY" || this.status!=="ACTIVE") return;
-    const alive=this.st.monsters.filter(m=>m.alive).length;
-    const want=this.timerRunning?3:2;
-    if(alive>=want) {this.hunterCd=0;return;}
-    if((this.hunterCd=(this.hunterCd||0)-dt)<=0) {
-      this.spawnKeyRunHunters(want);
-      this.hunterCd=6.5;
+  hunterEntry(room,except=null,reserved=[]) {
+    const st=this.st;
+    const team=missionEntities(st).filter(w=>w.alive && !w.gone && !w.inTower);
+    for(const [x,y,z] of S5_HUNTER_ENTRY[room]||[]) {
+      const floor=groundHeightAt(st,x,y+.65,z,.12,true);
+      if(floor===null || Math.abs(y-floor)>.4) continue;
+      // Prefer the approach behind a runner and leave space at the tight Key
+      // corridor. A correction must not materialize a squad in melee range.
+      const clearance=except && !this.defense && room==="key"?10:6;
+      if(team.some(w=>Math.abs(w.y-floor)<3 && Math.hypot(w.x-x,w.z-z)<clearance)) continue;
+      if(except && Math.abs(except.y-floor)<2 && Math.hypot(except.x-x,except.z-z)<2.2) continue;
+      if(reserved.some(p=>Math.abs(p.y-floor)<2 && Math.hypot(p.x-x,p.z-z)<2.2)) continue;
+      if(st.monsters.some(m=>m.alive && Math.abs(m.y-floor)<2 &&
+        Math.hypot(m.x-x,m.z-z)<2.2)) continue;
+      return {x,y:floor,z};
     }
+    return null;
+  }
+
+  spawnKeyRunWave(wave,room) {
+    const st=this.st;
+    if(st.monsters.some(m=>m.alive)) return false;
+    const spots=[];
+    const types=wave===1?[0,1,6]:wave===2?[0,6,6]:[6,6,6];
+    for(let i=0;i<types.length;i++) {
+      const entry=this.hunterEntry(room,null,spots) ||
+        (room!=="interface" && this.hunterEntry("arena",null,spots));
+      if(!entry) return false; // Never trickle out a partially placeable wave.
+      spots.push(entry);
+    }
+    st.monsters=[];
+    spots.forEach(({x,y,z},i)=>{
+      const type=types[i];
+      const m=this.spawn(type,x,y+LY_MON_DEFS[type].yOff,z,S5_ROLE.PLAYER_HUNTER,null,100+wave*10+i);
+      // A wave arrives together, but its first telegraphs need not all fire
+      // on top of one another while a player is approaching the Interface.
+      if(m && wave===3) m.fireCd=1.5+i*2;
+    });
+    this.waveSpawned=this.wave=st.wave=wave;
+    this.restoringKeyRun=false;
+    this.keyWaveDelay=null;
+    st.lastPost=-Infinity;
+    return true;
+  }
+
+  stepKeyRunWaves(dt,team) {
+    if(this.downloading) {
+      // The Key retires the lower encounter. Start one terrace squad when a
+      // defender arrives; do not refill slots as individual Creepers die.
+      if(this.wave<3 && team.some(w=>w.alive && !w.ai && !w.carthageTrip && w.y>80 && w.z<-55))
+        this.spawnKeyRunWave(3,"interface");
+      return;
+    }
+    if(!this.waveSpawned) { this.spawnKeyRunWave(1,"arena");return; }
+    if(!this.timerRunning || this.wave!==1 || this.st.monsters.some(m=>m.alive)) return;
+    this.keyWaveDelay=(this.keyWaveDelay??S5_KEY_WAVE_DELAY)-dt;
+    if(this.keyWaveDelay>0) return;
+    const lead=team.find(w=>w.alive && !w.carthageTrip && hasCrossedKeyGateway(w));
+    this.spawnKeyRunWave(2,lead?s5HunterRoom(lead):"arena");
   }
 
   spawnWave() {
@@ -299,13 +372,15 @@ class Sector5CoopManager {
       const wm=this.spawn(S5_BOSS,0,-32,16.0,S5_ROLE.WILLIAM_BOSS,S5_WM_CORE_POST);
       if(wm) wm.fireCd=1.4;
     }
-    // Dual-role pressure: spawn active Player Hunters from match start.
+    // Deploy both roles together; hunters are on a reachable combat deck,
+    // not on the absent floor to either side of the lower Core Zone bridge.
     const team=st.warriors.filter(w=>w?.alive && !w.gone && !w.corrupt);
-    const inCore=team.some(w=>w.y<-5);
-    const hunterSpots=inCore
-      ? [[-6,-32,17.5,0],[6,-32,17.5,6]]
-      : [[-4,13.94,-36,0],[4,13.94,-36,0]];
-    for(const [x,y,z,type] of hunterSpots) this.spawn(type,x,y,z,S5_ROLE.PLAYER_HUNTER);
+    const lead=team.find(w=>s5HunterRoom(w)==="core") || team[0];
+    const room=lead?s5HunterRoom(lead):"arena";
+    for(let i=0;i<2;i++) {
+      const entry=this.hunterEntry(room) || this.hunterEntry("arena");
+      if(entry) this.spawn(i===1?6:0,entry.x,entry.y,entry.z,S5_ROLE.PLAYER_HUNTER);
+    }
   }
 
   onMonsterDamaged(m,bySeat) {
@@ -439,7 +514,8 @@ class Sector5CoopManager {
     if(m.cast) {updateMonsterCast(st,m,dt);return;}
     if(!st.isHost || (m.fireCd-=dt)>0) return;
     const opponent=nearestWarrior(st,m);
-    const harass=(m.cycle||0)%3===2 && opponent && aiDist(m,opponent)<11;
+    const harass=st.warriors.some(w=>w?.alive && !w.gone) &&
+      (m.cycle||0)%3===2 && opponent && aiDist(m,opponent)<11;
     const target=harass?{x:opponent.x,y:opponent.y+.9,z:opponent.z}:S5_CORE;
     const seat=harass?opponent.seat:255;
     const attack=monsterAttackChoice(st,m,target,12);
@@ -449,38 +525,60 @@ class Sector5CoopManager {
 
   stepCarthageHunter(m,dt) {
     const st=this.st;
-    const tgt=nearestWarrior(st,m);
-    if(!tgt) return stepMonsterEncounter(st,m,dt);
-    if(m.type!==7 && Math.abs(m.y-tgt.y)>9) {
-      if(m.cast) {updateMonsterCast(st,m,dt);return;}
-      const graph=typeof carthageNav==="function"?carthageNav(st):null;
-      const route=graph && typeof carthagePath==="function"?carthagePath(graph,m,tgt):null;
-      const wp=route?.points?.[0];
-      if(wp) {
-        m.s5Relocate=0;
-        if(wp.transfer && Math.hypot(m.x-wp.x,m.z-wp.z)<2.2) {
-          m.x=wp.transfer.x;m.y=wp.transfer.y;m.z=wp.transfer.z;m.vy=0;
-        } else {
-          advanceGroundMonster(st,m,wp,LY_MON_DEFS[m.type]?.spd||4,dt);
-          m.yaw=lerpAngle(m.yaw,Math.atan2(wp.x-m.x,wp.z-m.z),1-Math.exp(-dt*6));
-        }
-        return;
-      }
-      // Cross disconnected Sector 5 chambers cleanly when no bridge path exists.
-      m.s5Relocate=(m.s5Relocate||0)+dt;
-      if(st.isHost && m.s5Relocate>3.2) {
-        m.s5Relocate=0;
-        if(tgt.y<-5) {m.x=Math.sign(m.x||1)*4.5;m.y=-32;m.z=17.5;}
-        else if(tgt.y>60) {m.x=Math.sign(m.x||1)*5;m.y=81.982;m.z=-64;}
-        else if(tgt.y>20) {m.x=20;m.y=26;m.z=-42;}
-        else if(tgt.z<-22) {m.x=Math.sign(m.x||1)*10;m.y=13.94;m.z=-46;}
-        else {m.x=Math.sign(m.x||1)*7.5;m.y=6;m.z=-4;}
-        m.vy=0;
-      }
+    const tgt=this.hunterTarget(m);
+    if(!tgt) { m.cast=null;return; }
+    if(m.cast || m.staggerT>0 || m.levitation)
+      return stepMonsterEncounter(st,m,dt,tgt);
+    const def=LY_MON_DEFS[m.type];
+    const dx=Math.hypot(m.x-tgt.x,m.z-tgt.z);
+    const blocked=monsterLineBlocked(st,monsterMuzzle(m),{x:tgt.x,y:tgt.y+1,z:tgt.z},true);
+    const routeNeeded=s5HunterRoom(m)!==s5HunterRoom(tgt) ||
+      (blocked && (Math.abs(m.y-tgt.y)>2.2 || dx<24));
+    if(!routeNeeded || m.type===7) {
+      m.s5Route=m.s5Progress=null;
+      return stepMonsterEncounter(st,m,dt,tgt);
+    }
+    if(!st.isHost || st.spec) return; // Transfers/reinforcements are host-authoritative.
+    const now=st.elapsed;
+    const last=m.s5Route;
+    if(!last || last.seat!==tgt.seat || now>=last.at+.45 ||
+        Math.hypot(last.x-tgt.x,last.y-tgt.y,last.z-tgt.z)>3) {
+      const graph=carthageNav(st);
+      const route=graph && carthagePath(graph,m,tgt);
+      m.s5Route={seat:tgt.seat,at:now,x:tgt.x,y:tgt.y,z:tgt.z,points:route?.points||[]};
+    }
+    const points=m.s5Route.points;
+    while(points.length>1 && !points[0].transfer &&
+      Math.hypot(points[0].x-m.x,points[0].y-m.y,points[0].z-m.z)<.85) points.shift();
+    const wp=points[0];
+    if(wp?.transfer && Math.abs(wp.y-m.y)<1.6 && Math.hypot(m.x-wp.x,m.z-wp.z)<1.1) {
+      Object.assign(m,wp.transfer,{vx:0,vy:0,vz:0,route:null,s5Route:null,s5Progress:null});
       return;
     }
-    m.s5Relocate=0;
-    return stepMonsterEncounter(st,m,dt);
+    // A shortest-path graph can still attach a ground monster across a ledge,
+    // or hit a solid moving trap. Only a lack of progress triggers a supported
+    // reinforcement entry; a merely distant player does not get a teleport.
+    m.s5Progress??={x:m.x,y:m.y,z:m.z,at:now};
+    if(now-m.s5Progress.at>=3.5) {
+      const p=m.s5Progress;
+      const floor=groundHeightAt(st,m.x,monsterFeetY(m)+.7,m.z,.12,true);
+      const stuck=!wp || floor===null || Math.hypot(m.x-p.x,m.y-p.y,m.z-p.z)<1.25;
+      if(stuck && now>=(this.nextHunterEntry||0)) {
+        const entry=this.hunterEntry(s5HunterRoom(tgt),m);
+        if(entry) {
+          this.nextHunterEntry=now+1.8;
+          Object.assign(m,entry,{y:entry.y+def.yOff,vx:0,vy:0,vz:0,route:null,s5Route:null,lastVisible:null});
+          m.fireCd=Math.max(m.fireCd||0,.8);
+          if(st.scene) spawnFxPulse(st,"scan",m.x,m.y+.4,m.z,0xff3b52,.55);
+        }
+      }
+      m.s5Progress={x:m.x,y:m.y,z:m.z,at:now};
+      if(stuck) return;
+    }
+    if(wp) {
+      advanceGroundMonster(st,m,wp,def.spd,dt);
+      m.yaw=lerpAngle(m.yaw,Math.atan2(wp.x-m.x,wp.z-m.z),1-Math.exp(-dt*6));
+    }
   }
 
   stepAttacker(m,dt) { return this.stepMonster(m,dt); }
@@ -516,7 +614,7 @@ class Sector5CoopManager {
       if(m.alive && m.y<60) {m.alive=false;removeMonsterModel(this.st,m);}
     }
     this.st.monsters=this.st.monsters.filter(m=>m.alive);
-    this.spawnIn=0;
+    this.keyWaveDelay=null;
     this.syncScene();
     this.st.mission.age=0;
   }
@@ -575,21 +673,12 @@ class Sector5CoopManager {
       stepAIRoute(st,a,goal,dt,5,"interface",{allowFlight:true,urgent:true});
     }
     if(!a.alive || a.carthageTrip) return;
-    const onDeck=a.y>80 && a.z< -55;
-    // An AI escort can arrive ahead of a human taking the stairs. Wait for
-    // a defender on the terrace before starting the ambush.
-    if(m.phase===P.waiting && (!onDeck || (a.ai && !st.warriors.some(w=>w.alive && w.y>80 && w.z< -52)))) return;
-    if(onDeck && (this.spawnIn-=dt)<=0) {
-      const live=st.monsters.filter(o=>o.alive);
-      st.monsters=live;
-      if(live.length<3) {
-        const x=live.some(o=>o.x<0)?5.2:-5.2;
-        this.spawn(6,x,81.982,-66);
-      }
-      this.spawnIn=5.5;
-    }
+    const held=st.warriors.some(w=>w?.alive && !w.gone && !missionControlsWarrior(st,w) &&
+      this.atScreen(w) && this.holds.get(w.seat)>st.elapsed);
     if(m.phase===P.waiting) {
-      if(scyEligible(st,a)) beginStalk(st,a);
+      if(this.downloading && !this.timerRunning && st.carthage?.trapsLocked &&
+          m.encounter && this.wave===3 && held && this.atScreen(a) &&
+          this.downloadProgress>=keyRunScyReveal(st.seed) && scyEligible(st,a)) beginStalk(st,a);
     } else if(m.phase===P.grabbing) {
       holdCaptive(st,a,dt);
       this.aelitaDrain=Math.min(100,this.aelitaDrain+seconds*100/12);
@@ -603,8 +692,6 @@ class Sector5CoopManager {
       if(m.age>=LY_COOP.retreat) {m.phase=P.waiting;m.target=255;m.arrived=false;m.divert=false;}
     } else stepScyphozoaHost(st,dt);
     if(missionControlsWarrior(st,a) || !this.atScreen(a)) return;
-    const held=st.warriors.some(w=>w?.alive && !w.gone && !missionControlsWarrior(st,w) &&
-      this.atScreen(w) && this.holds.get(w.seat)>st.elapsed);
     if(held) this.downloadProgress=Math.min(100,this.downloadProgress+seconds*100/15);
     if(this.downloadProgress>=100-1e-7) {
       this.downloadProgress=100;
@@ -679,6 +766,7 @@ class Sector5CoopManager {
       const boss=st.monsters.find(o=>o.type===S5_BOSS && o.alive);
       task=focus?.y<0?(boss?"Defeat Possessed William · "+boss.hp+" LP":"Defend the Core of Lyoko"):
         "Take the left Arena transfer to the Core";
+      if(!st.warriors.some(w=>w?.alive && !w.gone)) task="All warriors down · The Core is still under attack";
       this.coreLayers.forEach((hp,i)=>{
         fill(i,hp,S5_LAYERS[i]);
         if(this.values[i].textContent!==String(hp)) this.values[i].textContent=hp;
@@ -715,7 +803,8 @@ class Sector5CoopManager {
     if(!st.isHost || st.spec || st.matchOver || this.status!=="ACTIVE" || !this.scenario) return;
     rosterHostStep(st);
     const team=st.warriors.filter(w=>w && !w.gone && !["gone","left"].includes(st.room?.st?.[w.addr]));
-    if(!team.some(w=>w.alive)) {this.finish(false,"All warriors were devirtualized.");return;}
+    const hasDefender=team.some(w=>w.alive);
+    if(!hasDefender && !this.defense) {this.finish(false,"All warriors were devirtualized.");return;}
     st.mission.age+=dt;
     if(this.downloading && !st.allyAelita) {
       const human=team.find(w=>w.charId===1);
@@ -743,11 +832,16 @@ class Sector5CoopManager {
         if(this.wave===3) {this.finish(true,"All three waves cleared. Core secured.",S5_ENDINGS.CORE_WIN);return;}
         st.wave=++this.wave;
         this.spawnWave();
+      } else if(!hasDefender && !st.monsters.some(m=>m.alive &&
+          (m.s5Role===S5_ROLE.CORE_ATTACKER || m.s5Role===S5_ROLE.WILLIAM_BOSS))) {
+        // Hunters can wipe the squad after its last Core attacker is defeated.
+        // Keep one actual shooter in that wave so this cannot strand a live
+        // Core in a match with no attackers or defenders.
+        this.spawn(6,-2.6,-32,15.2,S5_ROLE.CORE_ATTACKER,{x:-2.55,y:-32,z:11.4});
       }
     } else if(this.phase==="FIND_KEY") {
-      if(!this.huntersSeeded) {this.spawnKeyRunHunters();this.huntersSeeded=true;}
-      this.maintainKeyRunHunters(dt);
       if(!this.timerRunning && team.some(hasCrossedKeyGateway)) this.timerRunning=true;
+      this.stepKeyRunWaves(dt,team);
       if(this.timerRunning) {
         this.timerSeconds=Math.max(0,this.timerSeconds-(this.realDt??dt));
         if(this.timerSeconds<1e-7) {
@@ -755,7 +849,10 @@ class Sector5CoopManager {
           this.finish(false,"Time expired. The maze collapsed.",S5_ENDINGS.MAZE_LOSS);
         }
       }
-    } else this.stepEscort(entityByChar(st,1),dt);
+    } else {
+      this.stepKeyRunWaves(dt,team);
+      this.stepEscort(entityByChar(st,1),dt);
+    }
     if(!this.downloading && ai?.alive && !(ai.virtT>0)) {
       if(ai.carthageTrip) tickWarriorAbility(ai,dt);
       else stepWarriorAI(st,ai,dt);

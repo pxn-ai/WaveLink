@@ -1,4 +1,4 @@
-"""Play a surface Way Tower trip from a normal spawn with no game-state injection."""
+"""Play a Way Tower trip using normal controls; stage only the victory outcome."""
 import os
 import runpy
 import shutil
@@ -35,6 +35,17 @@ def play(page, root):
     # The wheelbase fits through the Way Tower's lower door; go inside to its selector.
     wait(page,"w.inTower")
     assert drive(page,0,2.3,tolerance=.55,limit=6),snapshot(page)
+    assert page.locator(".ly-way-panel").is_hidden()
+    page.keyboard.press("f")
+    assert page.locator(".ly-way-panel").is_hidden()
+    assert not page.evaluate("window.playWayTowerTravel('ICE')")
+    assert page.evaluate("window.playEnding('CODE_LYOKO')")
+    page.locator("[data-ending=FREE_ROAM]").wait_for(timeout=15000)
+    assert not page.evaluate("canTravelBetweenLyokoSectors(LYOKO.state)")
+    page.locator("[data-ending=FREE_ROAM]").click()
+    wait(page,"s.freeRoam && !s.matchOver")
+    old_hp=observe(page,"w.hp")
+    if page.locator(".ly-way-panel").is_hidden(): page.keyboard.press("f")
     page.locator(".ly-way-panel [data-wt-sector='2']").click(timeout=5000)
     # A solo trip starts immediately; only a multi-station trip asks for confirmation.
     wait(page,"s.wayTravel?.locked",5000)

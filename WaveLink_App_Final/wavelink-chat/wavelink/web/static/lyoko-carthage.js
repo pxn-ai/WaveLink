@@ -174,6 +174,10 @@ function updateCarthage(st,seconds) {
     Object.assign(box,{minX:lo[0]+dx,maxX:hi[0]+dx,minY:lo[1]+dy,maxY:hi[1]+dy,
       minZ:lo[2]+dz,maxZ:hi[2]+dz});
   }
+  // Key activation stops the cycle immediately, but the geometry and
+  // colliders still slide to the parked pose. Expose the settled state.
+  c.trapsLocked=!!c.unlocked.value && Object.values(c.traps).every(trap=>
+    Math.abs(trap.d-trap.offsets[0])<1e-7 && Math.abs(trap.delta)<1e-7);
   if(st.warriors && !st.travel?.locked) {
     const actors=missionEntities(st);
     updateCarthageTrips(st,actors);

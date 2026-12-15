@@ -109,7 +109,7 @@ function checkVehicles(st, w) {
       advance(st, 1);
       const owned = pad.kind === OWN_VEHICLE[id];
       assert.equal(w.vehicleT > 0, owned);
-      assert.equal(pad.cd > 0, owned);
+      assert.equal(parkedVehicleVisible(st,pad), !owned);
       if (!owned) continue;
       st.touchBtns.jump = true;
       advance(st, 70);
@@ -335,12 +335,18 @@ async function checkVehicleShield() {
   assert.equal(w.vehicleHp,150);
   hurtLocalWarrior(st,53,254);
   assert.equal(w.hp,68);assert.equal(w.vehicleHp,97);
-  dismountWarrior(st);pad.cd=0;advance(st,1);
+  // Drive the same hull away from the old spawn slot before dismounting.
+  Object.assign(w,{x:pad.x+4});
+  dismountWarrior(st);advance(st,1);
+  assert(!w.vehicleT && pad.parked && pad.hp===97,"the hull parks without immediately reboarding");
+  w.x=pad.x+3;advance(st,1);
+  Object.assign(w,{x:pad.x,y:pad.y,z:pad.z});advance(st,1);
   assert(w.vehicleT && w.vehicleHp===97,"reboarding retains damage");
   hurtLocalWarrior(st,120,1);
   assert(!w.vehicleT && w.vehicleHp===0 && w.hp===68 && pad.cd>0);
   advance(st,1);hurtLocalWarrior(st,10,254);
   assert.equal(w.hp,58,"next hit damages the dismounted warrior");
+  Object.assign(w,{x:pad.x,y:pad.y,z:pad.z});
   pad.cd=0;advance(st,1);assert.equal(w.vehicleHp,150,"replacement hull is new");
   // Legacy and current reconnects, and a live spectator receiving an HP update.
   await openLyokoWorld(st,{mine:{flags:7,vehicle_hp:43}});

@@ -1578,13 +1578,22 @@ function queueEv(st, ev) {
   if (st.outEvents.length < 16) st.outEvents.push(ev);
 }
 
-function dismountWarrior(st) {
+function dismountWarrior(st, destroyed=false) {
   const w=st.warriors[st.meSeat];
-  if (!w || !w.vehicleT || missionControlsWarrior(st,w)) return;
+  if (!w?.vehicleT || !w.alive || w.carthageTrip || isTravelLocked(st) || missionControlsWarrior(st,w)) return;
   w.vehicleT=0; w.flags &= ~FLAG_VEHICLE;
-  for(const p of st.pickups) {
-    if (p.kind===w.vehicleKind && Math.hypot(w.x-p.x,w.z-p.z)<2) p.cd=Math.max(p.cd,2.5);
+  if (st.isHost && st.ride?.driver===w.charId) rideDismount(st,"driver");
+  if (destroyed || !(w.vehicleHp>0)) {
+    resetVehiclePickup(st,w);
+    return;
   }
+  const pk=st.pickups.find(p=>p.kind===OWN_VEHICLE[w.charId]);
+  if (!pk) return;
+  setParkedVehicle(pk,w.x,w.y,w.z,bodyHeading(w),vehiclePickupSpace(w),w.vehicleHp,w.seat);
+  pk.waitForOwnerExit=true;
+  pk.nextParkPost=st.elapsed+1;
+  storeLocalVehicleParking(st,pk);
+  queueEv(st,parkedVehicleEvent(st,pk,w.seat));
 }
 
 // Virtualizing warriors cannot act; spawn protection also disables attacks.
@@ -2025,6 +2034,7 @@ function stepFrame(st, now) {
 }
 
 function stepLyokoSimulation(st,dt) {
+  for(const pk of st.pickups) if(pk.cd>0) pk.cd=Math.max(0,pk.cd-dt);
   // Movement sweeps subdivide by distance so fast flight cannot skip thin surfaces.
   if (!st.spec && !st.matchOver && st.meSeat !== null) {
     stepLocalPlayer(st, dt);
@@ -2196,17 +2206,25 @@ function stepLocalPlayer(st, dt) {
 
   // Vehicle & Life Recharge Pickups
   for (const pk of st.pickups) {
-    if (pk.cd > 0) { pk.cd = Math.max(0, pk.cd - dt); continue; }
-    if (pk.kind!==3 && (OWN_VEHICLE[me.charId]!==pk.kind ||
-        st.warriors.some(w=>w.vehicleT && OWN_VEHICLE[w.charId]===pk.kind))) continue;
-    if (Math.hypot(me.x - pk.x, me.z - pk.z) < 1.8 && Math.abs(me.y - pk.y) < 1.8) {
-      pk.cd = 14.0;
+    if (pk.cd>0) continue;
+    if (pk.kind!==3 && (OWN_VEHICLE[me.charId]!==pk.kind || vehicleIsMounted(st,pk.kind) ||
+        (pk.ownerSeat!=null && pk.ownerSeat!==me.seat))) continue;
+    const near=vehiclePickupNear(pk,me);
+    if(pk.waitForOwnerExit) {
+      if(!near) pk.waitForOwnerExit=false;
+      continue;
+    }
+    if (near) {
       if (pk.kind === 3) {
+        pk.cd = 14;
         me.hp = Math.min(100, me.hp + 40);
       } else {
-        if (!(me.vehicleHp > 0)) me.vehicleHp = VEHICLE_MAX_HP;
+        me.vehicleHp = pk.hp || VEHICLE_MAX_HP;
         me.vehicleT = 1;
         me.vehicleKind = pk.kind;
+        pk.parked=false;
+        pk.hp=0;
+        storeLocalVehicleParking(st);
         resolveActorMotion(st,me,actorPosition(me));
       }
       lyPlaySfx("pickup");
@@ -2233,7 +2251,7 @@ function devirtualizeWarrior(st, victim, killerSeat) {
   if (!victim.alive) return;
   // The deletion effect starts from the warrior's current appearance and pose.
   startDevirtualization(st, victim, {});
-  if (victim.vehicleT) victim.vehicleHp=0;
+  if (victim.vehicleT) { victim.vehicleHp=0; resetVehiclePickup(st,victim); }
   victim.carthageTrip=null;
   victim.inTower=false; victim.liftTo=null; victim.levitation=null;
   victim.vehicleT=victim.abilityT=victim.shieldT=0;
@@ -2268,8 +2286,7 @@ function hurtLocalWarrior(st, dmg, attackerSeat, projectile) {
   if (me.vehicleT) {
     me.vehicleHp=Math.max(0,(me.vehicleHp ?? VEHICLE_MAX_HP)-dmg);
     if (me.vehicleHp===0) {
-      dismountWarrior(st);
-      for (const pad of st.pickups) if (pad.kind===me.vehicleKind) pad.cd=14;
+      dismountWarrior(st,true);
     }
     lyPlaySfx("hit");
     return false;
@@ -2322,8 +2339,10 @@ function interpolateRemotes(st, dt) {
     w.attackT = r.flags & FLAG_ATTACK ? 1 : 0;
     w.alive = !!(r.flags & FLAG_ALIVE);
     w.vehicleKind=OWN_VEHICLE[w.charId];
+    const wasMounted=w.vehicleT;
     w.vehicleT = (r.flags & FLAG_VEHICLE) && w.vehicleKind != null ? 1 : 0;
     w.vehicleHp = r.vehicle_hp ?? (w.vehicleT ? VEHICLE_MAX_HP : 0);
+    if (wasMounted && !w.vehicleT && !w.vehicleHp && !isTravelLocked(st)) resetVehiclePickup(st,w);
     w.shieldT = (r.flags & FLAG_SHIELD) ? 1 : 0;
     w.abilityT = (r.flags & FLAG_ABILITY) ? 1 : 0;
     w.score = r.score;
@@ -2576,10 +2595,13 @@ function stepVisuals(st, dt) {
   // Update pickup spinners
   for (const pk of st.pickups) {
     if (!pk.mesh) continue;
-    pk.mesh.visible = pk.cd <= 0 && (pk.kind===3 || !st.warriors.some(w=>w.vehicleT && OWN_VEHICLE[w.charId]===pk.kind));
+    const parent=pk.space?st.interior:st.exterior;
+    if(parent && pk.mesh.parent!==parent) parent.add(pk.mesh);
+    pk.mesh.visible = (pk.kind===3 ? pk.cd<=0 : parkedVehicleVisible(st,pk)) &&
+      (!pk.space || vehiclePickupSpace(focus)===pk.space);
     if(pk.kind===3) pk.mesh.rotation.y+=dt*1.8;
     else pk.mesh.rotation.y=pk.yaw;
-    pk.mesh.position.y=pk.y+(pk.kind===3?.9:.18)+Math.sin(st.elapsed*2+pk.id)*.055;
+    pk.mesh.position.set(pk.x, pk.y+(pk.parked?0:(pk.kind===3?.9:.18)+Math.sin(st.elapsed*2+pk.id)*.055), pk.z);
   }
 
   // Every warrior entity (players, replacements, the AI ally and XANA-held warriors)
@@ -3438,6 +3460,13 @@ function drawRadar(st) {
     const x = cx + ms.sx * scale, y = cy + ms.sz * scale;
     c.fillStyle = "#b88bff"; c.beginPath(); c.moveTo(x, y - 5); c.lineTo(x + 4, y); c.lineTo(x, y + 5); c.lineTo(x - 4, y); c.closePath(); c.fill();
   }
+  const focus=cameraWarrior(st);
+  for(const pk of st.pickups) {
+    if(!pk.parked || pk.ownerSeat!==focus?.seat || (pk.space||0)!==vehiclePickupSpace(focus) ||
+        !parkedVehicleVisible(st,pk)) continue;
+    c.strokeStyle="#7cfaf0";
+    c.strokeRect(cx+pk.x*scale-3,cy+pk.z*scale-3,6,6);
+  }
   for (const wr of missionEntities(st)) {
     if (!wr.alive || wr.gone) continue;
     const x = cx + wr.x * scale, y = cy + wr.z * scale;
@@ -3487,6 +3516,12 @@ function draw2DFallback(st) {
   if(m && (m.phase===1 || m.phase===2)) {
     c.fillStyle="#844b92";c.beginPath();c.arc(cx+m.sx*sc,cy+m.sz*sc,5,0,Math.PI*2);c.fill();
   }
+  const pickupSpace=vehiclePickupSpace(cameraWarrior(st));
+  for(const pk of st.pickups) {
+    if(pk.kind===3 || (pk.space||0)!==pickupSpace || !parkedVehicleVisible(st,pk)) continue;
+    c.strokeStyle="#7cfaf0";
+    c.strokeRect(cx+pk.x*sc-4,cy+pk.z*sc-4,8,8);
+  }
   for (const wr of missionEntities(st)) {
     if (!wr.alive || wr.gone) continue;
     c.fillStyle = isPossessed(st,wr)?"#ff2841":LY_CHARS[wr.charId]?.hex || "#fff";
@@ -3503,6 +3538,15 @@ function draw2DFallback(st) {
 function postLocalState(st, finish = null) {
   const me = st.warriors[st.meSeat];
   if (!me || st.spec) return;
+  // A low-rate reminder also lets late spectators learn the location while
+  // the owning station is online, without adding any player-state bytes.
+  if(!isTravelLocked(st) && !me.vehicleT && st.outEvents.length<6) {
+    const pk=st.pickups.find(p=>p.parked && p.ownerSeat===me.seat && p.kind===OWN_VEHICLE[me.charId]);
+    if(pk && st.elapsed>=(pk.nextParkPost??Infinity)) {
+      pk.nextParkPost=st.elapsed+2;
+      queueEv(st,parkedVehicleEvent(st,pk,me.seat));
+    }
+  }
   const payload = {
     r: st.rid, n: st.round,
     s: {
@@ -3595,10 +3639,18 @@ LYOKO.onEvent = function (ev, data) {
           st.pendingCasts.set(e.tgt,{attack:e.v1,seat:e.v2,x:e.a,y:e.b,z:e.c,received:performance.now()});
         }
       } else if (e.k === "pickup") {
+        if(e.by===st.meSeat && !st.spec) continue;
+        if(e.v1&128) {
+          acceptParkedVehicleEvent(st,e,w,data);
+          continue;
+        }
         const pw = st.warriors[e.by];
-        if (e.v2 !== 3 && (!pw || OWN_VEHICLE[pw.charId] !== e.v2)) continue;
-        const pk = st.pickups.find((p) => p.id === e.v1);
-        if (pk && e.by !== st.meSeat) pk.cd = 14.0;
+        if (e.by!==data.s || (e.v2 !== 3 && (!pw || OWN_VEHICLE[pw.charId] !== e.v2))) continue;
+        const pk = st.pickups.find(p=>p.id===e.v1 && p.kind===e.v2);
+        if(pk?.kind===3) pk.cd=14;
+        else if(pk && (data.state?.flags&FLAG_VEHICLE) && (pk.ownerSeat==null || pk.ownerSeat===e.by)) {
+          pk.parked=false;pk.hp=0;pk.waitForOwnerExit=false;pk.ownerSeat=e.by;
+        }
       } else if (e.k==="player_hurt" && e.v2===1 && (st.spec || e.tgt!==st.meSeat)) {
         const victim=st.warriors[e.tgt];
         if(victim) victim.frozenT=1.7;

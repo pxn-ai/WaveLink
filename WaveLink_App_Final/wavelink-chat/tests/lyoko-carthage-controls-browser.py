@@ -4,12 +4,14 @@ Uses the actual timer, path, Arena transfers, key and Interface buttons.
 import os
 import runpy
 import shutil
+import time
 
 from playwright.sync_api import sync_playwright
 from lyoko_browser_support import launch, fixed_match_seed
 
 c=runpy.run_path("tests/lyoko-controls-browser.py")
 observe,wait,drive,hold,snapshot,start=(c[n] for n in ("observe","wait","drive","keyhold","snapshot","start_ui"))
+aim=runpy.run_path("tests/lyoko-pvp-controls-browser.py")["aim"]
 KEY_ROUTE=[(0,-24),(0,-35),(0,-47.5),(10,-48),(10,-59),(8,-59.5),(0,-59.5),(-2,-59.5),(-2,-53)]
 LIFT_ROUTE=[(11,-46),(11,-52),(5,-52),(5,-49),(5,-41),(13.5,-41),(15,-48),(0,-48)]
 
@@ -38,35 +40,117 @@ def key_run(page):
     page.screenshot(path=c["ART"] / "key-secured.png")
     print("Key secured by F, traps stopped",snapshot(page),flush=True)
     walk(page,LIFT_ROUTE)
-    wait(page,"s.travel.state==='TERRACE'")
+    wait(page,"s.travel.state==='TERRACE' && s.carthage.trapsLocked")
     if os.getenv("LYOKO_KEY_EXTRACT")=="1":
         assert drive(page,0,-62,tolerance=.85,limit=7)
+        assert observe(page,"towerInteraction(s,w)!=='extract'")
+        page.keyboard.press("f")
+        assert page.locator(".ly-exits").is_hidden()
+        assert not page.evaluate("window.playSector5Stage('TUNNEL',3)")
+        assert page.evaluate("window.playSector5Ending('KEY_WIN')")
+        page.locator("[data-ending=FREE_ROAM]").wait_for(timeout=15000)
+        page.locator("[data-ending=FREE_ROAM]").click()
+        wait(page,"s.freeRoam && !s.matchOver")
         wait(page,"towerInteraction(s,w)==='extract'")
         page.keyboard.press("f")
         page.locator(".ly-exits [data-way='3']").click()
         wait(page,"s.sector===3 && s.worldReady && !s.travel.locked",25000)
-        assert observe(page,"!s.freeRoam && s.towers[0].activated && w.charId===1 && w.alive")
-        page.screenshot(path=c["ART"] / "scipio-key-mountain.png")
-        print("SCIPIO → Key → elevator → Data Tunnel → active Mountain mission",snapshot(page),flush=True)
+        assert observe(page,"s.freeRoam && !s.monsters.length && !s.towers[0].activated && w.charId===1 && w.alive")
+        if not observe(page,"towerInteraction(s,w)==='scipio'"):
+            ledge=observe(page,"""(() => {
+              for(let r=1.5;r<25;r+=1.5) for(let i=0;i<32;i++) {
+                const a=i*Math.PI/16, dx=r*Math.cos(a), dz=r*Math.sin(a);
+                let y=w.y, walkable=true;
+                for(let d=.6;d<=r+.15;d+=.6) {
+                  const t=Math.min(1,d/r),h=surfaceHeight(s.terrain,w.x+dx*t,y+.65,w.z+dz*t);
+                  if(h==null || Math.abs(h-y)>.55) {walkable=false;break;}
+                  y=h;
+                }
+                const p={...w,x:w.x+dx,y,z:w.z+dz};
+                if(walkable && towerInteraction(s,p)==="scipio") return [p.x,p.z];
+              }
+              return null;
+            })()""")
+            assert ledge and drive(page,*ledge,tolerance=.65,limit=10), (ledge,snapshot(page))
+        wait(page,"towerInteraction(s,w)==='scipio'",5000)
+        page.screenshot(path=c["ART"] / "key-victory-mountain.png")
+        page.keyboard.press("f")
+        wait(page,"s.sector===4 && s.worldReady && s.freeRoam && !s.sector5 && !s.travel.locked",30000)
+        print("Data Tunnel rejected before victory; post-win Mountain and SCIPIO round trip passed",snapshot(page),flush=True)
         return
     assert drive(page,0,-75,tolerance=.85,limit=7)
     wait(page,"towerInteraction(s,w)==='download'")
-    hold(page,"f",16.0)
-    value=observe(page,"[s.sector5.downloadProgress,s.sector5.aelitaDrain,s.sector5.status]")
-    print("Download",value,snapshot(page),flush=True)
-    assert value[0]>0
-    page.screenshot(path=c["ART"] / "key-download.png")
-    wait(page,"s.ending?.done && s.matchOver",30000)
-    assert observe(page,"s.sector5.aelitaDrain===100 && s.sector5.status==='DEFEAT'")
-    assert page.locator("#lyResultTitle").inner_text()=="Game Over"
-    page.screenshot(path=c["ART"] / "key-natural-drain-loss.png")
+    wait(page,"s.sector5.wave===3 && s.monsters.filter(m=>m.alive).length===3",6000)
+    assert observe(page,"s.mission.phase===LY_PHASE.waiting && s.sector5.downloadProgress===0")
+    hold(page,"f",2.0)
+    assert observe(page,"s.mission.phase===LY_PHASE.waiting && s.sector5.downloadProgress>0 && s.sector5.downloadProgress<40")
+    # Defend the download as a player would. No enemies or progress are set
+    # by the test, and the observed targets only steer real mouse input.
+    quiet=os.getenv("LYOKO_KEY_QUIET")=="1"
+    page.mouse.click(475,315)
+    page.wait_for_function("() => document.pointerLockElement===LYOKO.state.cv")
+    first_scy=None
+    firing=False
+    page.keyboard.down("f")
+    try:
+        deadline=time.monotonic()+27
+        while time.monotonic()<deadline:
+            phase,progress,over=observe(page,"[s.mission.phase,s.sector5.downloadProgress,s.matchOver]")
+            if phase not in (0,6) and first_scy is None:
+                first_scy=progress
+                assert observe(page,"s.carthage.trapsLocked && !s.sector5.timerRunning")
+                print("Scyphozoa revealed during live download",progress,phase,flush=True)
+            if over: break
+            if first_scy is not None:
+                if firing: page.mouse.up();firing=False
+                page.wait_for_timeout(180)
+                continue
+            target=observe(page,"""(() => {
+              const m=s.monsters.filter(q=>q.alive).sort((a,b)=>aiDist(a,w)-aiDist(b,w))[0];
+              return m ? [m.x,m.y-.45,m.z] : null;
+            })()""")
+            if target is not None:
+                aim(page,target)
+                if not firing:
+                    page.mouse.down()
+                    firing=True
+            elif firing:
+                page.mouse.up()
+                firing=False
+            page.wait_for_timeout(180)
+    finally:
+        if firing: page.mouse.up()
+        page.keyboard.up("f")
+    print("First Scyphozoa progress",first_scy,"download",snapshot(page),flush=True)
+    if not quiet:
+        assert first_scy is not None and 40<=first_scy<67, (first_scy,snapshot(page))
+    else:
+        assert first_scy is None
+    page.screenshot(path=c["ART"] / ("key-quiet-download.png" if quiet else "key-delayed-scyphozoa.png"))
+    try:
+        wait(page,"s.ending?.done && s.matchOver",30000)
+    except Exception:
+        print("Unfinished download",observe(page,"[s.mission.phase,s.mission.age,s.mission.sx,s.mission.sy,s.mission.sz,s.sector5.downloadProgress,s.sector5.aelitaDrain]"),snapshot(page),flush=True)
+        raise
+    if quiet:
+        assert observe(page,"s.sector5.status==='VICTORY' && s.sector5.aelitaDrain===0 && s.mission.phase===LY_PHASE.waiting"),snapshot(page)
+        assert page.locator("#lyResultTitle").inner_text()=="Victory"
+    else:
+        assert observe(page,"s.sector5.status==='VICTORY' || (s.sector5.aelitaDrain===100 && s.sector5.status==='DEFEAT')"),snapshot(page)
+        assert page.locator("#lyResultTitle").inner_text() in ("Game Over","Victory")
     page.click("[data-ending=REMATCH]")
     wait(page,"s?.round===2 && s.worldReady && !s.matchOver && !s.travel?.locked")
     assert observe(page,"s.sector5.phase==='FIND_KEY' && !s.sector5.timerRunning && s.sector5.timerSeconds===150 && s.sector5.downloadProgress===0 && s.sector5.aelitaDrain===0")
-    print("Natural Scyphozoa drain defeat and Rematch reset",snapshot(page),flush=True)
+    print("Natural Key Run result and Rematch reset",snapshot(page),flush=True)
 
 
 def core_defense(page):
+    # The actual opening hunters must cast at the player in the Arena,
+    # rather than merely existing alive below the map.
+    opening=observe(page, "s.monsters.filter(m=>m.s5Role==='PLAYER_HUNTER').map(m=>m.id)")
+    assert len(opening)==2
+    wait(page,"s.monsters.some(m=>m.s5Role==='PLAYER_HUNTER' && m.cast?.seat===w.seat)",7000)
+    print("Opening Arena hunter cast at player",snapshot(page),flush=True)
     # Use the left Arena transfer; real kit comes from the world pickup.
     assert drive(page,-10,-8,tolerance=1.1)
     wait(page,"towerInteraction(s,w)==='transfer'")
@@ -76,7 +160,9 @@ def core_defense(page):
     assert observe(page,"s.sector5.coreLayers[0]>0")
     hit=observe(page,"s.sector5.coreLayers[0]")
     wait(page,f"s.sector5.coreLayers[0]<{hit}",20000)
-    print("Core defended area reached; live monsters dealt shield damage",snapshot(page),flush=True)
+    print("Core arrival",snapshot(page),flush=True)
+    wait(page,"s.monsters.some(m=>m.alive && m.y<-5 && m.cast?.seat===w.seat && "+str(opening)+".includes(m.id))",25000)
+    print("Opening hunter followed to Core and cast; Core Attackers dealt shield damage",snapshot(page),flush=True)
 
 
 if __name__=="__main__":
@@ -93,14 +179,13 @@ if __name__=="__main__":
             page.on("pageerror",lambda e:errors.append(str(e)))
             page.on("console",lambda m:errors.append(m.text) if m.type=="error" else None)
             url=f"http://127.0.0.1:{port}"
-            if os.getenv("LYOKO_KEY_EXTRACT")=="1":
-                with fixed_match_seed(0):
-                    start(page,url,1,2,"KEY_RUN")
-                wait(page,"towerInteraction(s,w)==='scipio'")
-                page.keyboard.press("f")
-                wait(page,"s.sector===4 && s.worldReady && !s.travel.locked && s.sector5?.scenario==='KEY_RUN'",30000)
+            if action=="KEY_RUN":
+                seed=0 if os.getenv("LYOKO_KEY_QUIET")=="1" else 10
+                with fixed_match_seed(seed):
+                    start(page,url,1,4,action)
+                assert observe(page,f"s.seed==={seed} && s.mission.encounter==={str(seed!=0).lower()}")
             else:
-                start(page,url,1 if action=="KEY_RUN" else 0,4,action)
+                start(page,url,1,4,action)
             (key_run if action=="KEY_RUN" else core_defense)(page)
             assert not errors,errors
     finally:

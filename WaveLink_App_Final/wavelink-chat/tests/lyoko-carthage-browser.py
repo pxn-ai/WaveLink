@@ -16,11 +16,35 @@ def check_mission(page, scenario, out):
     assert actual == scenario, actual
     page.screenshot(path=str(out / f"{scenario}_start.png"))
     if scenario == "CORE_DEFENSE":
-        assert page.evaluate("""() => {
+        page.evaluate("""() => {
+          const s=LYOKO.state,w=s.warriors[s.meSeat];
+          devirtualizeWarrior(s,w,254);
+        }""")
+        page.wait_for_function("""() => {
+          const s=LYOKO.state;
+          return !s.warriors[s.meSeat].alive && !s.matchOver && s.sector5.status==="ACTIVE" &&
+            document.querySelector("#lySub").textContent.includes("still under attack");
+        }""", timeout=15000)
+        # Speed up the screenshot fixture by softening only the exposed layer.
+        # Leave its final 1 LP for a live Core Attacker's actual projectile to hit.
+        for layer in range(3):
+            page.evaluate("""i => {
+              const o=LYOKO.state.sector5;
+              if(o.coreLayers.slice(0,i).some(hp=>hp>0)) throw Error("Previous layer still alive");
+              if(o.coreLayers.slice(i+1).some((hp,j)=>hp!==S5_LAYERS[i+1+j])) throw Error("Damage skipped a layer");
+              if(o.coreLayers[i]>1) o.hitCore(o.coreLayers[i]-1);
+            }""", layer)
+            page.wait_for_function("""i => {
+              const s=LYOKO.state,o=s.sector5;
+              return o.coreLayers[i]===0 && !o.meshes[i].visible &&
+                (i===2 ? o.status==="DEFEAT" && o.coreLayers.every(hp=>hp===0) :
+                  !s.matchOver && o.status==="ACTIVE" && o.meshes[i+1].visible &&
+                  !!document.querySelector("#lySector5 .s5-layers [role='progressbar'][aria-valuenow='0']"));
+            }""", arg=layer, timeout=30000)
+        page.evaluate("""() => {
           window._origNow=GC.now;
           window._frameAt=0;
           GC.now=()=>LYOKO.state.room.t0+(LYOKO.state.ending?.result?.at??0)+window._frameAt;
-          return window.playSector5Ending("CORE_LOSS");
         }""")
         page.wait_for_function("() => LYOKO.state.ending?.active && LYOKO.state.ending?.result", timeout=15000)
         for t in (1.2, 3.2, 7.0):
@@ -237,6 +261,9 @@ def check_travel(page, out):
       await frame(4.45);await frame(4.7);
       if(tr.state!=="TERRACE" || w.y!==81.982) throw Error("Hatch");
       Object.assign(w,{x:0,y:81.982,z:-70});
+      if(tr.action(w)==="extract" || window.playSector5Stage("TUNNEL",0)) throw Error("Pre-win exit");
+      // Flight/camera capture only. The controls test uses the real victory choice.
+      Object.assign(s,{freeRoam:true,deactivated:true});
       LYOKO.keys.add("f");handleTowerInteraction(s,w);LYOKO.keys.delete("f");
       if(tr.panel.hidden) throw Error("No destination picker");
     }"""
