@@ -349,9 +349,9 @@ class Sector5TravelSequence {
     if(this.state==="SCIPIO") flash=carthageEase((t-.85)/.45);
     if(this.recall) flash+=1-carthageEase(t/.46);
     if(this.state==="TRANSPORTER_IN") flash=(st.sector===4 && this.serial>1?1-carthageEase(t/.48):0)+
-      .88*Math.exp(-(((t-1.05)/.16)**2))+.36*Math.exp(-(((t-S5_DROP)/.13)**2));
-    if(this.state==="TUNNEL_OPENING") flash=.9*(1-carthageEase(t/.34))+carthageEase((t-1.77)/.23);
-    if(this.state==="TUNNEL_EXIT") flash=1-carthageEase(t/.3)+carthageEase((t-S5_FLIGHT+.48)/.42);
+      .15*Math.exp(-(((t-1.05)/.18)**2))+.19*Math.exp(-(((t-S5_DROP)/.13)**2));
+    if(this.state==="TUNNEL_OPENING") flash=.20*(1-carthageEase(t/.34));
+    if(this.state==="TUNNEL_EXIT") flash=carthageEase((t-S5_FLIGHT+.33)/.3);
     if(this.state==="SURFACE_ARRIVAL") flash=1-carthageEase(t/.65);
     this.flash(this.loading?1:flash);
     if(st.dom.touch && this.wasLocked!==this.locked) LYOKO.syncTouchOverlay();

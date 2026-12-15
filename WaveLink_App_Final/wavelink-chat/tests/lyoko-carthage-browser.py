@@ -6,6 +6,7 @@ import runpy
 import shutil
 
 from playwright.sync_api import sync_playwright
+from lyoko_browser_support import launch
 
 
 def check_mission(page, scenario, out):
@@ -53,6 +54,9 @@ def check_mission(page, scenario, out):
             assert page.evaluate("LYOKO.state.renderer.getContext().getError()===0")
             if t == 3.2:
                 assert page.evaluate("LYOKO.state.carthage.dissolveFront.value>0 && LYOKO.state.carthage.mood.value.x<0.5")
+                assert page.evaluate("""() => {const fx=LYOKO.state.ending.fx;
+                  return !fx.failureHeart.visible && !!fx.coreArcs && fx.wave.material.uniforms.tint.value.getHex()===0xffd594;
+                }""")
                 page.screenshot(path=str(out / "Sector5_Core_Loss.png"), timeout=60000)
         page.wait_for_function("() => LYOKO.state.ending?.done && !LYOKO.state.dom.modal.hidden", timeout=15000)
         assert page.inner_text("#lyResultTitle") == "Game Over"
@@ -275,7 +279,7 @@ def check_travel(page, out):
     capture("Tunnel", 2.46)
     page.evaluate("""async () => {
       const {s,tr,w,frame}=trial;
-      if(tr.state!=="TUNNEL_EXIT" || Math.abs(s.cam.fov-85)>.1 || !(w.x>160)) throw Error("Invalid flight");
+      if(tr.state!=="TUNNEL_EXIT" || Math.abs(s.cam.fov-76)>.1 || !(w.x>160)) throw Error("Invalid flight");
       await frame(3.5);
       if(s.sector!==0 || !s.terrain || s.carthage || tr.state!=="SURFACE_ARRIVAL") throw Error("World handoff");
     }""")
@@ -490,9 +494,7 @@ if __name__ == "__main__":
     srv = m["serve"](nodes[0], "127.0.0.1", port)
     try:
         with sync_playwright() as p:
-            browser = p.chromium.launch(headless=True, executable_path=os.environ.get("LYOKO_CHROME") or None,
-                                        args=["--use-gl=angle","--use-angle=swiftshader","--enable-webgl",
-                                              "--ignore-gpu-blocklist","--enable-unsafe-swiftshader"])
+            browser = launch(p)
             try:
                 check(browser, port)
             finally:

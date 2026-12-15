@@ -32,8 +32,11 @@ class Sector5TravelFX {
   makeOrb() {
     const T=THREE;
     this.orb=this.group(this.root);
+    // EP29: the capsule is a soft, near-white sphere, not a wireframe
+    // reactor. Carthage opens it against a thin vertical pillar of light.
+    this.floor=6;
     const shell=new T.ShaderMaterial({
-      transparent:true,depthWrite:false,uniforms:{phase:{value:0}},
+      transparent:true,depthWrite:true,uniforms:{phase:{value:0}},
       vertexShader:`varying vec3 V,N; void main(){
         vec4 pos=modelViewMatrix*vec4(position,1.);
         V=-pos.xyz; N=normalMatrix*normal;
@@ -43,24 +46,26 @@ class Sector5TravelFX {
       void main(){
         vec3 n=normalize(N);
         float rim=pow(1.-max(dot(normalize(V),n),0.),2.);
-        float sweep=pow(.5+.5*cos(n.y*36.-phase*5.),16.);
-        gl_FragColor=vec4(vec3(.035,.78,1.53)*(1.+3.8*rim+sweep),.14+.78*rim+.07*sweep);
+        float sheen=.5+.5*dot(n,normalize(vec3(-.6,.7,.7)));
+        float seam=1.-smoothstep(.006,.028,abs(n.y-.05*sin(phase)));
+        vec3 pearl=mix(vec3(.19,.32,.64),vec3(.99,1.,1.),.11+.87*pow(sheen,1.44));
+        gl_FragColor=vec4(pearl+rim*.19+seam*.04,.91);
+        #include <colorspace_fragment>
       }`
     });
-    this.shell=this.mesh(this.orb,new T.SphereGeometry(3.32,64,42),shell);
-    this.core=this.mesh(this.orb,new T.SphereGeometry(.49,28,18),this.glow,0,.59,-.72);
-    this.orbits=[];
-    for(let i=0;i<3;i++) {
-      const band=this.group(this.orb);
-      for(let j=0;j<3;j++) {
-        const arc=this.ring(band,3.46+i*.09,.018+i*.005,1.66);
-        arc.rotation.z=j*2*Math.PI/3;
-        const marker=this.box(band,this.glow,0,0,0,.074,.22,.064);
-        marker.position.set(3.46+i*.09,0,0).applyQuaternion(arc.quaternion);
-        marker.rotation.z=arc.rotation.z;
-      }
-      this.orbits.push(band);
-    }
+    const radius=3.32;
+    this.caps=[
+      this.mesh(this.orb,new T.SphereGeometry(radius,48,24,0,2*Math.PI,0,Math.PI/2),shell),
+      this.mesh(this.orb,new T.SphereGeometry(radius,48,24,0,2*Math.PI,Math.PI/2,Math.PI/2),shell)
+    ];
+    this.caps[0].rotation.z=this.caps[1].rotation.z=Math.PI/2;
+    this.beam=this.group(this.root);
+    this.beamMat=new T.MeshBasicMaterial({color:0xf0f8ff,transparent:true,opacity:0,
+      blending:T.AdditiveBlending,depthWrite:false});
+    this.mesh(this.beam,new T.CylinderGeometry(.22,.29,23,16,1,true),this.beamMat,0,11.25,0);
+    this.beamWash=new T.MeshBasicMaterial({color:0x6aafff,transparent:true,opacity:0,
+      blending:T.AdditiveBlending,depthWrite:false,side:T.DoubleSide});
+    this.mesh(this.beam,new T.CylinderGeometry(.47,.80,23,16,1,true),this.beamWash,0,11.3,0);
     this.burst=this.group(this.root);
     this.shards=new T.InstancedMesh(this.unit,this.glow,188);
     this.shards.frustumCulled=false;
@@ -131,38 +136,84 @@ class Sector5TravelFX {
     }
     this.ring(this.iris,7.94,.13);
     this.ring(this.iris,8.49,.055);
-    this.streaks=new T.InstancedMesh(this.unit,this.glow,98);
+    const lane=new T.MeshBasicMaterial({color:0x566bd1,transparent:true,opacity:.75,depthWrite:false,blending:T.AdditiveBlending});
+    this.streaks=new T.InstancedMesh(this.unit,lane,98);
     this.streaks.frustumCulled=false;
     this.tube.add(this.streaks);
     this.checkpoints=[];
+    const checkpointMat=new T.MeshBasicMaterial({color:0x6492fd,transparent:true,opacity:.25,depthWrite:false,blending:T.AdditiveBlending});
+    const dataMat=new T.ShaderMaterial({
+      side:T.BackSide,transparent:true,depthWrite:false,blending:T.AdditiveBlending,
+      uniforms:{time:{value:0},opening:{value:0}},
+      vertexShader:`varying vec2 vUv;void main(){vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
+      fragmentShader:`varying vec2 vUv;uniform float time,opening;void main(){
+        vec2 gp=vec2(vUv.x*33.,vUv.y*94.-time*7.2);
+        vec2 f=abs(fract(gp)-.5);
+        float seed=fract(sin(dot(floor(gp),vec2(63.1,17.81)))*16723.);
+        float edge=max(f.x,f.y),size=.24+.16*seed;
+        float pane=(1.-smoothstep(size,size+.03,edge))*(.14+.52*smoothstep(size-.08,size-.03,edge));
+        float fade=smoothstep(0.,.035,vUv.y)*(1.-smoothstep(.94,1.,vUv.y));
+        float flow=(.47+.42*smoothstep(.34,.81,seed))*(.70+.3*sin(time*2.+vUv.y*16.));
+        gl_FragColor=vec4(vec3(.08,.31,.96),pane*flow*fade*opening);
+      }`
+    });
+    this.tunnelData=this.mesh(this.tube,new T.CylinderGeometry(7.67,7.67,190,40,1,true),
+      dataMat,0,0,208);
+    this.tunnelData.rotation.x=Math.PI/2;
     for(let i=0;i<13;i++) {
-      const ring=this.ring(this.tube,7.88,.043,5.2);
+      const ring=this.ring(this.tube,7.88,.03,5.2,checkpointMat);
       ring.position.z=117+14*i;ring.rotation.z=i*2.4;
       this.checkpoints.push(ring);
     }
+    this.tunnelStar=this.mesh(this.tube,new T.PlaneGeometry(14,14),
+      new T.ShaderMaterial({
+        transparent:true,side:T.DoubleSide,depthWrite:false,blending:T.AdditiveBlending,
+        uniforms:{strength:{value:0}},
+        vertexShader:`varying vec2 vUv;void main(){vUv=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
+        fragmentShader:`varying vec2 vUv;uniform float strength;void main(){
+          vec2 p=vUv-.5;
+          float r=length(p);
+          float bloom=exp(-r*r*36.)*(1.-smoothstep(.35,.5,r));
+          float glint=exp(-r*r*102.)*exp(-min(abs(p.x),abs(p.y))*65.);
+          vec3 rgb=mix(vec3(.37,.20,1.),vec3(1.,.93,.9),glint);
+          gl_FragColor=vec4(rgb,clamp(bloom*.52+glint*.48,0.,1.)*strength);
+        }`
+      }),0,0,305);
   }
 
   update() {
     const s=this.seq,t=s.age,c=this.st.carthage,state=s.state;
     const arrival=state==="TRANSPORTER_IN",pickup=state==="SCIPIO";
-    this.orb.visible=pickup || arrival && t<S5_DROP+.17;
-    this.burst.visible=arrival && t>=S5_DROP && t<S5_DROP+.97;
+    this.orb.visible=pickup || arrival && t<S5_DROP+.47;
+    this.beam.visible=arrival && t>S5_DROP-.29 && t<S5_DROP+.60;
+    this.burst.visible=arrival && t>=S5_DROP && t<S5_DROP+.68;
     if(this.orb.visible) {
       const phase=clamp((t-1.25)/2.2,0,1);
-      if(pickup) this.orb.position.set(s.origin[0],s.origin[1]+1.82,s.origin[2]);
+      if(pickup) this.orb.position.set(s.origin[0],s.origin[1]+1.82+5*carthageEase((t-.96)/.42),s.origin[2]);
       else this.orb.position.set(0,this.floor+1.9+11.75*(1-phase)**2,0);
-      this.shell.material.uniforms.phase.value=t;
-      this.core.scale.setScalar(1+.19*Math.sin(t*9));
-      this.orb.scale.setScalar((.09+.91*carthageEase(t/.88))*(pickup?1:1-carthageEase((t-S5_DROP)/.17)));
-      this.orbits.forEach((o,i)=>o.rotation.set(.75+i*.6,.54*Math.cos(t+i),t*(i%2?1.2:-1.5)+i));
+      const hatch=arrival?carthageEase((t-S5_DROP+.12)/.34):0;
+      this.caps.forEach((cap,i)=>{
+        const side=i===0?-1:1;
+        cap.position.set(side*2.34*hatch,hatch*.35,0);
+        cap.rotation.z=Math.PI/2+side*.32*hatch;
+        cap.material.uniforms.phase.value=t;
+      });
+      const scale=pickup ? .09+.91*carthageEase(t/.88) : 1-carthageEase((t-S5_DROP-.10)/.37);
+      this.orb.scale.setScalar(Math.max(.001,scale));
+    }
+    if(this.beam.visible) {
+      this.beam.position.set(0,this.floor+.035,0);
+      const power=carthageEase((t-S5_DROP+.29)/.25)*(1-carthageEase((t-S5_DROP)/.60));
+      this.beamMat.opacity=.78*power;
+      this.beamWash.opacity=.35*power;
     }
     if(this.burst.visible) {
-      const u=(t-S5_DROP)/.97;
+      const u=clamp((t-S5_DROP)/.68,0,1);
       this.burst.position.set(0,this.floor+1.92,0);
       this.ripple.scale.setScalar(3.2+8*u);
       const m=new THREE.Matrix4();
       for(let i=0;i<this.shards.count;i++) {
-        const a=i*2.39996,r=(1+u*3)*(1.15+(i%17)*.15),size=.087*(1-u);
+        const a=i*2.39996,r=(1+u*3)*(1.15+(i%17)*.15),size=.047*(1-u);
         m.makeScale(size,size*2.1,size).setPosition(Math.cos(a)*r,(i%19)*.19-1.45+u*(i%7)-4*u*u,Math.sin(a)*r);
         this.shards.setMatrixAt(i,m);
       }
@@ -200,6 +251,11 @@ class Sector5TravelFX {
     }
     this.checkpoints.forEach((r,i)=>r.visible=s.opening>(i+.9)/14);
     this.streaks.visible=state==="TUNNEL_EXIT";
+    this.tunnelData.visible=this.streaks.visible;
+    this.tunnelData.material.uniforms.time.value=t;
+    this.tunnelData.material.uniforms.opening.value=carthageEase(t/.31);
+    this.tunnelStar.visible=this.streaks.visible;
+    this.tunnelStar.material.uniforms.strength.value=.8*carthageEase((t-.82)/(S5_FLIGHT-.82));
     if(this.streaks.visible) {
       const m=new THREE.Matrix4();
       for(let i=0;i<this.streaks.count;i++) {
@@ -220,7 +276,7 @@ class Sector5TravelFX {
     switch(s.state) {
       case "SCIPIO": {
         const [x,y,z]=s.origin;
-        p=v(x+6+t*2,y+4+t,z+9);look=v(x,y+1.5,z);
+        p=v(x+6+t*3,y+3.4+t*.8,z+9+t*1.5);look=v(x,y+1.7+3.2*carthageEase((t-.92)/.42),z);
         enter=carthageEase(t/.62);
         break;
       }
@@ -248,7 +304,7 @@ class Sector5TravelFX {
         const side=flying?-.7*Math.sin(u*Math.PI):1.3*(1-carthageEase(t/2));
         p=v(x*(d-7.35)-z*side,1.55+.48*Math.sin(u*Math.PI),z*(d-7.35)+x*side);
         look=v(x*(d+12),-.65,z*(d+12));
-        fov=60+25*carthageEase(u*1.75);
+        fov=60+16*carthageEase(u*1.75);
         break;
       }
       case "SURFACE_ARRIVAL": {

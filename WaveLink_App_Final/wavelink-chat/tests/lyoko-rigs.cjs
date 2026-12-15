@@ -130,6 +130,18 @@ async function checkScyphozoa(st) {
     assert(c.total > 3.6 && c.total < 4.4, c.key + " is about four units long (" + c.total.toFixed(2) + ")");
   }
   assert.deepEqual([...new Set(art.tentacles.map(c => c.role))].sort(), ["arms", "head", "hips", "waist"]);
+  Object.assign(st.mission,{phase:LY_PHASE.reaching,target:1,age:LY_COOP.reachTime*.94,
+    sx:captive.x,sy:captive.y+SCY.holdHeight,sz:captive.z-SCY.holdBack,heading:0});
+  const arm=captive.model.root.getObjectByName("upperArmL");
+  const unposed=arm.quaternion.clone();
+  const initialFeet=captive.y;
+  applyCapturePose(st,captive,1/60);
+  assert(arm.quaternion.angleTo(unposed)>.08 && captureWeight(st,captive)<.5,"late reach braces the shoulders before restraining");
+  assert.equal(captive.y,initialFeet,"the visual grapple does not lift the physics actor");
+  assert(captive.model.poseSamples.some(x=>x.bone===arm && x.rotation.angleTo(unposed)<.001));
+  Object.assign(st.mission,{phase:LY_PHASE.grabbing,age:.32});
+  for(let i=0;i<60;i++) animateScyphozoa(st,1/60);
+  assert(art.flare?.every(r=>r.visible && r.material.opacity>.1),"warm bands around the first contact");
   // Hold geometry exactly as the host places it: behind and above the suspended victim.
   Object.assign(st.mission, {phase: LY_PHASE.grabbing, target: 1, age: 2,
     sx: captive.x, sy: captive.y - LY_COOP.lift + LY_COOP.lift + SCY.holdHeight, sz: captive.z - SCY.holdBack, heading: 0});
@@ -165,6 +177,13 @@ async function checkScyphozoa(st) {
   }
   // Transfer pulses run during the hold.
   assert(art.pulses.some(p => p.sprite.visible), "transfer pulses travel to the head contacts");
+  Object.assign(st.mission,{phase:LY_PHASE.possessed,age:.2});
+  captive.corrupt=true;
+  assert(captureWeight(st,captive)>0 && captureWeight(st,captive)<1);
+  for(let i=0;i<18;i++) animateScyphozoa(st,1/60);
+  assert(art.flare.every(r=>!r.visible) && art.pulses.every(p=>!p.sprite.visible),"transfer effects stop on release");
+  st.mission.age=LY_COOP.release+.01;
+  assert.equal(captureWeight(st,captive),0);
   // Leaving: the body fades out once the mission no longer needs it.
   Object.assign(st.mission, {phase: LY_PHASE.waiting, age: 0});
   for (let i = 0; i < 90; i++) { st.elapsed += 1/60; animateScyphozoa(st, 1/60); }
@@ -201,6 +220,16 @@ async function checkAvatarEffects(st) {
   beginAvatarTransition(st, wa, "devirt");
   for (let i = 0; i < 100; i++) { st.elapsed += 1/60; updateAvatarTransitions(st, 1/60); }
   assert(wa.transition.done && a.fx.uniforms.uLyReveal.value === 0, "deletion completes");
+  // A Key Run drain is not possession. The capture itself never changes the eyes.
+  const frame={...wa,corrupt:false};
+  st.mission={phase:LY_PHASE.grabbing,target:wa.charId,age:6};
+  assert.deepEqual(possessionArtState(st,frame,false),{seal:0,shock:0});
+  frame.corrupt=true;
+  st.mission={phase:LY_PHASE.possessed,target:wa.charId,age:.09};
+  assert(possessionArtState(st,frame,false).shock>.2);
+  assert.deepEqual(possessionArtState(st,frame,true),{seal:1,shock:0},"reduced motion retains the marker without a flash");
+  st.mission.age=.40;
+  assert.deepEqual(possessionArtState(st,frame,false),{seal:1,shock:0});
   // Corruption: only the possessed entity changes.
   wb.corrupt = false; wa.corrupt = true;
   for (let i = 0; i < 150; i++) { st.elapsed += 1/60; updateAvatarTransitions(st, 1/60); }
@@ -209,7 +238,15 @@ async function checkAvatarEffects(st) {
   b.root.traverse(n => { if (n.isMesh) assert(before.some(([m, mat]) => m === n && mat === n.material)); });
   const mats = new Set(); a.root.traverse(n => { if (n.isMesh) [].concat(n.material).forEach(m => mats.add(m)); });
   b.root.traverse(n => { if (n.isMesh) [].concat(n.material).forEach(m => assert(!mats.has(m), "no shared material")); });
+  const eyeMaterial=a.fx.meshes.find(n=>n.material.customProgramCacheKey().includes("eyes")).material;
+  const shader={uniforms:{},vertexShader:"#include <common>\n#include <project_vertex>",
+    fragmentShader:"#include <common>\n#include <clipping_planes_fragment>\n#include <opaque_fragment>"};
+  eyeMaterial.onBeforeCompile(shader);
+  assert.match(shader.vertexShader,/vLyBind = position/);
+  assert.match(shader.fragmentShader,/uLyEyeFit/);
   wa.corrupt = false;
+  updateAvatarTransitions(st,1/60);
+  assert.equal(a.fx.uniforms.uLyPossessionSeal.value,0,"release removes the pupil mark immediately");
   for (let i = 0; i < 120; i++) { st.elapsed += 1/60; updateAvatarTransitions(st, 1/60); }
   assert(a.fx.uniforms.uLyCorrupt.value < .05, "restoration clears the effect");
 }

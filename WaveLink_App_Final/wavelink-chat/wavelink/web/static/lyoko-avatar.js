@@ -13,11 +13,19 @@ const LY_FX = {
   pool: 640,
   glow: 0xb8e9ff, line: 0xdff6ff,
   fragmentColors: [0xf3fcff, 0xb8e9ff, 0x64bdeb],
-  // Corruption status effect (an original treatment, not a costume): desaturate and darken
-  // the warrior's own textures, then add a cold violet rim and faint scan bands.
-  corrupt: {rim: 0xb04cd6, tint: 0x7d6a99, shot: 0x8f2c9e},
+  // Retain the shipped costumes. Possession reads in the eyes first, with
+  // only a restrained residual shadow at normal gameplay camera distance.
+  corrupt: {rim: 0x995366, tint: 0xa49199, shot: 0x8f2c9e},
   corruptProfiles: {0: 1, 1: .7, 2: 1, 3: 1, 4: 1},          // per-character overlay intensity
 };
+
+// Eye positions measured on the shipped 1.8 m bind meshes (+Z is forward).
+// Aelita has separate eye meshes. The other four have baked eyes on their
+// head meshes, so the glyph is masked to each pupil rather than floating in 3D.
+const LY_POSSESSION_EYES=[
+  [.073,1.469,.026], [.082,1.509,.027], [.067,1.554,.021],
+  [.066,1.504,.021], [.067,1.531,.022],
+];
 
 function lyReducedMotion() {
   try {
@@ -31,6 +39,9 @@ uniform float uLyReveal;
 uniform float uLyFrame;
 uniform float uLyEdge;
 uniform float uLyCorrupt;
+uniform float uLyPossessionSeal;
+uniform float uLyPossessionShock;
+uniform vec3 uLyEyeFit;
 uniform float uLyTime;
 uniform float uLyFlash;
 uniform float uLyLine;
@@ -41,6 +52,7 @@ uniform vec3 uLyCenter;
 uniform float uLySpan;
 uniform float uLyCell;
 varying vec3 vLyPos;
+varying vec3 vLyBind;
 float lyHash(vec3 p) { p = fract(p * vec3(.1031, .1030, .0973)); p += dot(p, p.yxz + 33.33); return fract((p.x + p.y) * p.z); }
 float lyOrder() {
   vec3 d = vLyPos - uLyCenter;
@@ -58,6 +70,8 @@ function ensureAvatarFx(st, w) {
   const uniforms = {
     uLyReveal: {value: 1}, uLyFrame: {value: 0}, uLyEdge: {value: .07}, uLyCorrupt: {value: 0},
     uLyTime: {value: 0}, uLyFlash: {value: 0}, uLyLine: {value: 0},
+    uLyPossessionSeal: {value: 0}, uLyPossessionShock: {value: 0},
+    uLyEyeFit: {value: new T.Vector3(...(LY_POSSESSION_EYES[w.charId]||LY_POSSESSION_EYES[0]))},
     uLyGlow: {value: new T.Color(LY_FX.glow)}, uLyRim: {value: new T.Color(LY_FX.corrupt.rim)},
     uLyTint: {value: new T.Color(LY_FX.corrupt.tint)},
     uLyCenter: {value: new T.Vector3(0, 1.1, 0)}, uLySpan: {value: 1.15}, uLyCell: {value: LY_FX.cell},
@@ -72,7 +86,9 @@ function ensureAvatarFx(st, w) {
     const mats = [].concat(n.material);
     if (mats.some(mat => mat.blending === T.AdditiveBlending)) return;
     fx.originals.push({mesh: n, material: n.material});
-    const clones = mats.map(mat => patchAvatarMaterial(mat.clone(), uniforms));
+    const role=n.name.toLowerCase().replace(/[^a-z]/g,"");
+    const eyeMesh=mod.source==="glb" && (w.charId===1 ? ["lefteye","righteye"].includes(role) : role==="headandhair");
+    const clones = mats.map(mat => patchAvatarMaterial(mat.clone(), uniforms, eyeMesh));
     n.material = Array.isArray(n.material) ? clones : clones[0];
     fx.meshes.push(n);
   });
@@ -85,13 +101,13 @@ function isDescendant(node, root) {
   return false;
 }
 
-function patchAvatarMaterial(mat, uniforms) {
+function patchAvatarMaterial(mat, uniforms, eyeMesh=false) {
   const rim = !mat.isMeshBasicMaterial;
   mat.onBeforeCompile = shader => {
     Object.assign(shader.uniforms, uniforms);
     shader.vertexShader = shader.vertexShader
-      .replace("#include <common>", "#include <common>\nuniform mat4 uLyAvatarInv;\nvarying vec3 vLyPos;")
-      .replace("#include <project_vertex>", "#include <project_vertex>\nvLyPos = (uLyAvatarInv * modelMatrix * vec4(transformed, 1.0)).xyz;");
+      .replace("#include <common>", "#include <common>\nuniform mat4 uLyAvatarInv;\nvarying vec3 vLyPos;\nvarying vec3 vLyBind;")
+      .replace("#include <project_vertex>", "#include <project_vertex>\nvLyPos = (uLyAvatarInv * modelMatrix * vec4(transformed, 1.0)).xyz; vLyBind = position;");
     shader.fragmentShader = shader.fragmentShader
       .replace("#include <common>", "#include <common>\n" + LY_FX_PARS)
       .replace("#include <clipping_planes_fragment>", `#include <clipping_planes_fragment>
@@ -102,15 +118,30 @@ function patchAvatarMaterial(mat, uniforms) {
         vec3 lyCol = gl_FragColor.rgb;
         if (uLyCorrupt > .001) {
           float lyG = dot(lyCol, vec3(.299, .587, .114));
-          lyCol = mix(lyCol, vec3(lyG), .42 * uLyCorrupt) * mix(1.0, .7, uLyCorrupt);
-          lyCol = mix(lyCol, lyCol * uLyTint * 1.7, .45 * uLyCorrupt);
-          ${rim ? "float lyF = pow(1.0 - abs(dot(normalize(normal), normalize(vViewPosition))), 2.4); lyCol += uLyRim * lyF * .85 * uLyCorrupt;" : ""}
-          lyCol += uLyRim * .05 * uLyCorrupt * (.5 + .5 * sin(vLyPos.y * 38.0 - uLyTime * 2.6));
+          lyCol = mix(lyCol, vec3(lyG), .15 * uLyCorrupt) * mix(1.0, .84, uLyCorrupt);
+          lyCol = mix(lyCol, lyCol * uLyTint * 1.35, .15 * uLyCorrupt);
+          ${rim ? "float lyF = pow(1.0 - abs(dot(normalize(normal), normalize(vViewPosition))), 2.4); lyCol += uLyRim * lyF * .23 * uLyCorrupt;" : ""}
         }
+        // A short warm sweep at the conversion, not persistent violet neon.
+        lyCol += vec3(.6, .14, .035) * uLyPossessionShock *
+          exp(-38.0 * abs(vLyBind.y - mix(.98, 1.54, 1.0-uLyPossessionShock)));
+        ${eyeMesh ? `
+        if(uLyPossessionSeal>.001 && vLyBind.z>.043) {
+          vec2 mark=(vec2(abs(vLyBind.x),vLyBind.y) - uLyEyeFit.xy)/uLyEyeFit.z;
+          float ry=mark.y*1.13;
+          float ring=1.0-smoothstep(.09,.17,abs(length(vec2(mark.x,ry))-.56));
+          float pupil=1.0-smoothstep(.14,.23,length(mark));
+          float stem=(1.0-smoothstep(.085,.15,abs(mark.x))) * smoothstep(.31,.46,abs(mark.y)) *
+            (1.0-smoothstep(.82,.98,abs(mark.y)));
+          float cross=(1.0-smoothstep(.075,.14,abs(mark.y))) * smoothstep(.46,.52,abs(mark.x)) *
+            (1.0-smoothstep(.78,.95,abs(mark.x)));
+          float eye=max(max(pupil,ring),max(stem,cross));
+          lyCol=mix(lyCol,vec3(.025,.008,.016),eye*uLyPossessionSeal);
+        }` : ""}
         lyCol = mix(lyCol, uLyGlow, lyGlowEdge * .9) + uLyGlow * uLyFlash;
         gl_FragColor.rgb = lyCol;`);
   };
-  mat.customProgramCacheKey = () => "lyfx1" + (rim ? "r" : "b");
+  mat.customProgramCacheKey = () => "lyfx2" + (rim ? "r" : "b") + (eyeMesh ? "eyes" : "body");
   mat.needsUpdate = true;
   return mat;
 }
@@ -308,6 +339,17 @@ function transitionState(tr, t) {
   return {react, reveal: 1 - breakup, frame: 1 - erase, line: Math.min(1, breakup * 2) * (1 - erase), erase, vector, flash: 0};
 }
 
+function possessionArtState(st,w,reduced) {
+  if(!w.corrupt || !w.alive) return {seal:0,shock:0};
+  const m=st.mission;
+  // Replicas can first see the possessed flag well after the transition.
+  // Only run the flash during the actual authoritative release window.
+  const reveal=m?.target===w.charId && (m.phase===LY_PHASE.possessed || m.phase===LY_PHASE.returning)
+    ? Math.max(0,missionAge(st)) : Infinity;
+  return {seal:reduced?1:clamp((reveal-.12)/.21,0,1),
+    shock:reduced?0:clamp(1-reveal/.33,0,1)*clamp(reveal/.07,0,1)};
+}
+
 function updateAvatarTransitions(st, dt) {
   const pool = ensureFragmentPool(st);
   const reduced = lyReducedMotion();
@@ -315,16 +357,20 @@ function updateAvatarTransitions(st, dt) {
   for (const w of missionEntities(st)) {
     const mod = w.model;
     if (!mod?.root) continue;
-    const fx = mod.fx;
+    const fx = mod.fx || (w.corrupt ? ensureAvatarFx(st,w) : null);
     if (fx) {
       fx.uniforms.uLyTime.value = st.elapsed;
       mod.root.updateMatrixWorld(true);
       fx.uniforms.uLyAvatarInv.value.copy(mod.root.matrixWorld).invert();
       // Corruption status effect eases in and out with the authoritative state.
       const want = w.corrupt ? (LY_FX.corruptProfiles[w.charId] ?? 1) : 0;
+      // The pupil mark follows the latched state exactly; the shading can ease out.
+      const {seal,shock}=possessionArtState(st,w,reduced);
+      fx.uniforms.uLyPossessionSeal.value=seal;
+      fx.uniforms.uLyPossessionShock.value=shock;
       const cur = fx.uniforms.uLyCorrupt.value;
-      fx.uniforms.uLyCorrupt.value = cur + (want - cur) * (1 - Math.exp(-dt * (want > cur ? 2.2 : 6)));
-    } else if (w.corrupt) ensureAvatarFx(st, w);
+      fx.uniforms.uLyCorrupt.value = cur + (want - cur) * (1 - Math.exp(-dt * (want > cur ? 4.2 : 6)));
+    }
     const tr = w.transition;
     if (!tr || tr.done) continue;
     const t = st.elapsed - tr.start;

@@ -424,6 +424,7 @@ class LyokoEndingFX {
     this.root=new T.Group();
     st.scene.add(this.root);
     this.sky=st.scene.background.clone();
+    this.deletionSky=new T.Color(0xfff1b5);
     this.fog=st.scene.fog.density;
     this.cam=st.cam.clone();
     this.red=new T.Color(ending.win?0xff2a3c:0xff1e2d);
@@ -438,8 +439,16 @@ class LyokoEndingFX {
     this.glow=makeGlowSprite(ending.win?0xbaffff:0xff1e2d,16);
     this.wave=this.shockwave(ending.win);
     this.root.add(this.glow,this.wave);
+    if(!ending.win) this.wave.material.uniforms.tint.value.setHex(0xffdf87);
     this.column=this.particles(128,ending.win?0x8dfbff:0xff1e2d);
     if(ending.win) {
+      // The show's luminous tower rings read much more clearly than one
+      // exterior blast. Translate that motif to the game's exterior camera.
+      this.signalBands=Array.from({length:3},(_,i)=>{
+        const band=this.ring(i===1?0xf2fcff:0x9edbff);
+        this.root.add(band);
+        return band;
+      });
       for(const c of ending.cast) {
         c.burst=new T.Group();
         c.burst.position.copy(c);
@@ -492,8 +501,10 @@ class LyokoEndingFX {
             if(d<hash-.5) discard;
             vec3 edge=abs(fract(cell)-.5);
             float grid=smoothstep(.43,.5,max(max(edge.x,edge.y),edge.z));
-            vec3 tint=mix(vec3(3.,.014,.06),vec3(.15,2.,3.),grid);
-            outgoingLight=mix(outgoingLight,tint,1.-smoothstep(.4,1.8,d));
+            // EP54: a bright yellow-white erasure boundary retains some
+            // terrain colour at the edge instead of turning the land red.
+            vec3 tint=mix(vec3(1.32,1.03,.25),vec3(2.7,2.15,1.18),grid);
+            outgoingLight=mix(outgoingLight,tint,.86*(1.-smoothstep(.4,1.8,d)));
             #include <opaque_fragment>`);
       };
       return copy;
@@ -590,6 +601,14 @@ class LyokoEndingFX {
     const {cast}=this.end, u=endUnit(t/2.5);
     this.uniforms.uColor.value.copy(this.red).lerp(this.blue,endEase(u));
     this.towerShot(t);
+    this.signalBands.forEach((band,i)=>{
+      const q=endUnit((t-.19-i*.23)/1.52);
+      band.visible=q>0 && q<1;
+      band.position.copy(this.origin);
+      band.position.y+=2+20*endEase(q);
+      band.scale.setScalar(2.3+1.15*Math.sin(q*Math.PI));
+      band.material.opacity=.78*Math.sin(q*Math.PI);
+    });
     this.wave.position.copy(this.glow.position);
     this.wave.scale.setScalar(.2+54*u*u);
     this.wave.material.uniforms.strength.value=1-endEase((u-.63)/.37);
@@ -627,6 +646,7 @@ class LyokoEndingFX {
     this.wave.visible=t>=2.5 && t<6.5;
     if(t<2.5) {
       this.towerShot(t);
+      st.dom.flash.style.opacity=String(.18*Math.exp(-(((t-2.34)/.23)**2)));
       return;
     }
     this.front.value=e.radius;
@@ -637,7 +657,8 @@ class LyokoEndingFX {
     st.towerMesh.grp.visible=!e.vanished(st.towers[0]);
     for(const [obj,,pickup] of this.props)
       if(pickup && e.deleted(obj.position.x,obj.position.z)) obj.visible=false;
-    st.scene.background.copy(this.sky).multiplyScalar(1-.91*endEase(u));
+    st.scene.background.copy(this.sky).lerp(this.deletionSky,.94*endEase(u));
+    st.dom.flash.style.opacity=String(.16*Math.sin(Math.PI*u));
     if(t<6.5) {
       const d=lerp(38,e.range*.58,endEase(u*1.65));
       const target=this.sweep.getPoint(u,this.dummy.position);
@@ -656,7 +677,7 @@ class LyokoEndingFX {
       o.scale.set(.014,.45+1.9*p.u,.014);
     });
     st.seaMat.uniforms.uBloom.value=endEase(f);
-    st.dom.flash.style.opacity=String(endEase((f-.75)/.25));
+    st.dom.flash.style.opacity=String(.12+.88*endEase((f-.71)/.29));
   }
 
   dispose() {
@@ -696,7 +717,8 @@ class CarthageEndingFX {
     this.c=st.carthage;
     this.savedMood=this.c?.mood?.value ? {x:this.c.mood.value.x,y:this.c.mood.value.y,z:this.c.mood.value.z,w:this.c.mood.value.w} : null;
     this.savedRooms=this.c?.cinematicRooms ?? null;
-    this.scyWasVisible=st.scyArt?.root?.visible ?? false;
+    const scy=st.scyArt?.root;
+    this.savedScy=scy?{root:scy,visible:scy.visible,position:scy.position.clone(),rotation:scy.quaternion.clone()}:null;
 
     const proto=LyokoEndingFX.prototype;
     this.wave=proto.shockwave.call(this,ending.win);
@@ -737,11 +759,20 @@ class CarthageEndingFX {
         if(!o.isMesh) return;
         this.savedVis.push([o,o.visible,o.scale.clone()]);
         const part=(o.userData?.part || o.name || "").toLowerCase();
-        if(part.includes("shield") || part.includes("heart") || part.includes("core")) {
+        if(part.includes("shield") || part.includes("heart") || part.includes("nucleus") || part.includes("sector grid")) {
           this.coreMeshes.push(o);
         }
       });
-      this.shards=proto.particles.call(this,180,0xff4630);
+      // EP65's heart blows out orange-white before the blackout. Use a
+      // temporary light shell so the zero-LP gameplay mesh stays destroyed.
+      this.failureHeart=new T.Mesh(new T.SphereGeometry(2.05,32,20),new T.MeshBasicMaterial({
+        color:0xffc86e,transparent:true,opacity:0,depthWrite:false,toneMapped:false
+      }));
+      this.failureHeart.position.copy(this.origin);
+      this.root.add(this.failureHeart);
+      this.coreArcs=this.makeCoreArcs();
+      this.wave.material.uniforms.tint.value.setHex(0xffd594);
+      this.shards=proto.particles.call(this,180,0xffba71);
       this.shards.mesh.position.copy(this.origin);
       // Rising Digital Sea plane dissolving Core chamber from below
       this.seaPlane=new T.Mesh(
@@ -775,9 +806,23 @@ class CarthageEndingFX {
       this.drainRing=proto.ring.call(this,0xff2e84);
       this.drainRing.position.set(this.origin.x,this.origin.y+1.2,this.origin.z);
       this.root.add(this.drainRing);
-      if(st.scyArt?.root) {
-        st.scyArt.root.visible=true;
-        st.scyArt.root.position.set(this.origin.x,this.origin.y+2.8,this.origin.z);
+      const aelita=ending.cast[0]?.w;
+      if(aelita?.model?.root) {
+        const root=aelita.model.root;
+        const deck=groundHeightAt(st,this.origin.x,this.origin.y+.35,this.origin.z,.05,true);
+        this.drainActor={root,position:root.position.clone(),rotation:root.quaternion.clone(),
+          floor:deck??this.origin.y,visible:root.visible};
+      }
+      this.drainBands=[0xffbf77,0xff8799,0xffd08c].map(color=>{
+        const ring=proto.ring.call(this,color);
+        this.root.add(ring);
+        return ring;
+      });
+      if(this.savedScy) {
+        const {root,visible,position}=this.savedScy;
+        root.visible=true;
+        this.drainScyFrom=visible && position.distanceTo(this.origin)<11 ? position.clone() :
+          this.origin.clone().add(new T.Vector3(1.25,3.25,2.1));
       }
     }
   }
@@ -790,6 +835,44 @@ class CarthageEndingFX {
 
   scatter(pool,pose) {
     LyokoEndingFX.prototype.scatter.call(this,pool,pose);
+  }
+
+  makeCoreArcs() {
+    const T=THREE, segments=12, n=10;
+    const positions=new Float32Array(n*segments*6);
+    const geo=new T.BufferGeometry();
+    geo.setAttribute("position",new T.BufferAttribute(positions,3));
+    const arcs=new T.LineSegments(geo,new T.LineBasicMaterial({
+      color:0xffc57f,transparent:true,opacity:0,depthWrite:false,toneMapped:false,blending:T.AdditiveBlending
+    }));
+    arcs.position.copy(this.origin);
+    arcs.frustumCulled=false;
+    this.root.add(arcs);
+    return {arcs,positions,segments,n};
+  }
+
+  poseCoreArcs(t,extent,opacity) {
+    const {arcs,positions,segments,n}=this.coreArcs;
+    arcs.visible=opacity>0.01;
+    arcs.material.opacity=opacity;
+    if(!arcs.visible) return;
+    let at=0;
+    for(let a=0;a<n;a++) {
+      const angle=2*Math.PI*a/n+Math.sin(a*7.2)*.4;
+      const slope=Math.sin(a*8.3)*.68;
+      let x0=0,y0=0,z0=0;
+      for(let j=0;j<=segments;j++) {
+        const q=j/segments,d=extent*q;
+        const wobble=Math.sin(j*11.6+a*3.24+Math.floor(t*22)*2.17)*.9*q;
+        const x=Math.cos(angle)*d-Math.sin(angle)*wobble;
+        const y=slope*d+wobble*.64;
+        const z=Math.sin(angle)*d+Math.cos(angle)*wobble;
+        if(j>0) {positions[at++]=x0;positions[at++]=y0;positions[at++]=z0;
+          positions[at++]=x;positions[at++]=y;positions[at++]=z;}
+        x0=x;y0=y;z0=z;
+      }
+    }
+    arcs.geometry.attributes.position.needsUpdate=true;
   }
 
   setMood(r,g,b,a=0) {
@@ -810,12 +893,17 @@ class CarthageEndingFX {
     } else if(isCore) {
       this.look(this.origin,Math.sin(orbit)*(16+6*endEase(u)),4+5*endEase(u),Math.cos(orbit)*(16+6*endEase(u)),0);
     } else {
-      this.look(this.origin,Math.sin(orbit)*(14+6*endEase(u)),8+6*endEase(u),Math.cos(orbit)*(14+6*endEase(u)),1.5);
+      // Keep the Interface visible from its terrace side, not behind the
+      // hologram or through the hull.
+      const deckAngle=.32+.70*endEase(u);
+      this.look(this.origin,Math.sin(deckAngle)*(11+5*endEase(u)),5.5+3*endEase(u),
+        Math.cos(deckAngle)*(11+5*endEase(u)),1.5);
     }
     this.glow.material.opacity=Math.max(0,1-.65*endUnit((t-2.2)/1.8));
     this.wave.scale.setScalar(.4+(isCore?34:46)*u*u);
     this.wave.material.uniforms.strength.value=1-endEase((u-.55)/.45);
-    this.setMood(1+.35*(1-u),1+.35*(1-u),1+.4*(1-u),0);
+    const pulse=Math.exp(-(((t-.95)/.40)**2));
+    this.setMood(1+.07*pulse,1+.18*pulse,1+.35*pulse,0);
     this.scatter(this.stream,(o,p)=>{
       const f=(p.u+t*.55)%1, r=(isCore?3:5)+p.r*6;
       o.position.set(r*p.x,(f-.2)*14,r*p.z);
@@ -845,25 +933,27 @@ class CarthageEndingFX {
       const pre=endUnit(t/2.25);
       const post=endUnit((t-2.25)/4.1);
       const orbit=.4+.35*t;
-      const shake=t<2.25?Math.sin(t*48)*.25*pre:Math.sin(t*32)*.35*(1-post);
+      const shake=t<2.25?Math.sin(t*36)*.12*pre:Math.sin(t*30)*.22*(1-post);
+      this.failureHeart.visible=t<2.29;
+      this.failureHeart.scale.setScalar(.88+.22*pre+.035*Math.sin(t*31)*pre);
+      this.failureHeart.material.opacity=.38+.60*endEase(pre);
+      this.poseCoreArcs(t, t<2.25 ? 2.3+3.1*endEase(pre) : 6+22*endEase(post),
+        t<2.25 ? .65*pre : .9*(1-endEase(post/.55)));
       this.look({x:this.origin.x+shake,y:this.origin.y+shake*.5,z:this.origin.z},
         Math.sin(orbit)*(15+8*endEase(post)),3+8*endEase(post),Math.cos(orbit)*(15+8*endEase(post)),0);
       if(t<2.25) {
         const alarm=.5+.5*Math.sin(t*20);
-        this.setMood(1.2,.25+.35*(1-pre),.28+.35*(1-pre),.45*alarm);
-        this.glow.material.opacity=.5+.5*pre;
+        this.setMood(.45+.95*pre,.59+.22*pre,.84-.31*pre,.12*alarm*pre);
+        this.glow.material.color.setHex(0xffcf91);
+        this.glow.material.opacity=.28+.67*pre;
         this.wave.visible=false;
         this.shards.mesh.visible=false;
-        for(const o of this.coreMeshes) {
-          const s=1+.18*Math.sin(t*36)*pre;
-          o.scale.setScalar(s);
-        }
       } else {
         // Core shatters; crimson emergency blackout transitions to Digital Sea dissolution.
         this.glow.material.opacity=Math.max(0,1-post*1.4);
         this.wave.visible=post<.7;
         this.wave.scale.setScalar(.5+38*post);
-        this.wave.material.uniforms.strength.value=.95*(1-post/.7);
+        this.wave.material.uniforms.strength.value=Math.max(0,.95*(1-post/.7));
         for(const o of this.coreMeshes) o.visible=false;
         this.shards.mesh.visible=true;
         this.scatter(this.shards,(o,p)=>{
@@ -872,9 +962,9 @@ class CarthageEndingFX {
           o.rotation.set(post*9*p.u,post*6*p.r,post*11*p.v);
           o.scale.set(.25,.35,.22).multiplyScalar(Math.max(.01,1-post*.9));
         });
-        const dark=1-endEase(post/.55);
-        const alarm=post<.45?.45*(.5+.5*Math.sin(t*14)):0;
-        this.setMood(.06+.32*dark,.02+.05*dark,.04+.08*dark,alarm);
+        const dark=1-endEase(post/.62);
+        const alarm=post<.38?.12*(.5+.5*Math.sin(t*11)):0;
+        this.setMood(.055+.42*dark,.045+.21*dark,.13+.20*dark,alarm);
         if(this.c?.dissolveFront) this.c.dissolveFront.value=post;
         this.seaPlane.position.y=lerp(-42,-31,endEase(post));
         this.seaPlane.material.opacity=.55*endEase((post-.25)/.75);
@@ -885,7 +975,7 @@ class CarthageEndingFX {
         o.position.set(r*p.x,(f-.4)*16,r*p.z);
         o.scale.set(.05,.45*(1-f),.05);
       });
-      st.dom.flash.style.opacity=String(.75*Math.exp(-(((t-2.25)/.18)**2)));
+      st.dom.flash.style.opacity=String(.94*Math.exp(-(((t-2.25)/.23)**2)));
     } else if(this.kind===LY_S5_ENDINGS.MAZE_LOSS) {
       const alarm=.5+.5*Math.sin(t*13);
       this.setMood(.75+.45*alarm,.18,.22,.55*alarm);
@@ -918,16 +1008,38 @@ class CarthageEndingFX {
       });
       st.dom.flash.style.opacity=String(.55*Math.exp(-(((t-3.05)/.16)**2)));
     } else {
-      // DRAIN_LOSS: Scyphozoa drains Aelita -> pink-red burst -> Carthage powers down.
+      // EP52: close on the restrained Aelita, warm scans peel away, then
+      // she comes down onto the floor. The subsequent Interface blackout
+      // is the game's loss adaptation, not a literal episode event.
       const drain=endUnit(t/2.4);
       const black=endUnit((t-2.45)/2.9);
       const orbit=.35+.28*t;
       this.look(this.origin,Math.sin(orbit)*9,3.2+2.5*black,Math.cos(orbit)*9,1.3);
-      if(st.scyArt?.root) {
-        st.scyArt.root.visible=t<3.4;
-        st.scyArt.root.position.set(this.origin.x,this.origin.y+2.5-.35*Math.sin(t*4),this.origin.z);
-        st.scyArt.root.rotation.y=t*1.2;
+      const released=endEase((t-2.26)/.76);
+      if(this.savedScy && this.drainScyFrom) {
+        const root=this.savedScy.root;
+        const depart=endEase((t-2.20)/1.34);
+        root.visible=t<3.52;
+        root.position.copy(this.drainScyFrom);
+        root.position.y+=.09*Math.sin(t*3)+4.3*depart;
+        root.position.z+=3.5*depart;
       }
+      if(this.drainActor) {
+        const {root,position,rotation,floor}=this.drainActor;
+        root.visible=true;
+        root.position.copy(position);
+        root.position.y=lerp(this.origin.y,floor+.22,released);
+        root.quaternion.copy(rotation);
+        root.rotateX(-1.31*released);
+        root.rotateZ(.19*released);
+      }
+      this.drainBands.forEach((band,i)=>{
+        const scan=(t*.72+i/3)%1;
+        band.position.set(this.origin.x,this.origin.y+.44+1.38*scan,this.origin.z);
+        band.scale.setScalar(.62+.31*Math.sin(Math.PI*scan));
+        band.material.opacity=.54*Math.sin(Math.PI*scan)*(1-released);
+        band.visible=released<.96;
+      });
       this.drainRing.visible=t>=2.2;
       const ringF=endUnit((t-2.2)/1.1);
       this.drainRing.scale.setScalar(.2+12*ringF);
@@ -939,8 +1051,10 @@ class CarthageEndingFX {
       const aelita=this.end.cast[0]?.w;
       if(aelita?.model?.fx) {
         const u=aelita.model.fx.uniforms;
-        u.uLyFlash.value=t>2.0&&t<2.8?1:0;
-        u.uLyReveal.value=t<2.45?1:Math.max(0,1-(t-2.45)/.45);
+        u.uLyFlash.value=.48*Math.exp(-(((t-2.22)/.24)**2));
+        // Keep the fallen silhouette; it disappears into the lighting
+        // blackout, not by starting a second devirtualization effect.
+        u.uLyReveal.value=1;
       }
       const pDown=1-endEase(black);
       const flicker=t>2.4 && t<3.0?.15*Math.sin(t*45):0;
@@ -968,7 +1082,11 @@ class CarthageEndingFX {
       if(this.c.dissolveFront) this.c.dissolveFront.value=-1;
       this.c.cinematicRooms=this.savedRooms;
     }
-    if(st.scyArt?.root) st.scyArt.root.visible=this.scyWasVisible;
+    for(const saved of [this.savedScy,this.drainActor]) if(saved) {
+      saved.root.visible=saved.visible;
+      saved.root.position.copy(saved.position);
+      saved.root.quaternion.copy(saved.rotation);
+    }
     if(st.scene.background) st.scene.background.copy(this.sky);
     if(st.scene.fog) st.scene.fog.density=this.fog;
     st.cam.position.copy(this.cam.position);

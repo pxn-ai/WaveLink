@@ -207,6 +207,30 @@ function fixture(mode=1) {
   Object.assign(a,{x:w0.x,y:w0.y,z:w0.z+2,inTower:false});
   assert.equal(handleTowerInteraction(st,a),"Enter Way Tower");
 
+  // Tower animation is a presentation layer; the preview follows elapsed/held input.
+  const dark=towerAnimationFrame(1,null,false,0,null);
+  assert.deepEqual(dark,{tap:0,contact:0,appear:0,pulse:0,energy:0});
+  const ascend=towerAnimationFrame(1,null,true,0,null);
+  assert.equal(ascend.energy,1);
+  const typing=towerAnimationFrame(2,1,false,.214,.12);
+  assert.equal(typing.appear,1);
+  assert.ok(typing.contact>0 && typing.tap>.99 && typing.pulse>.99);
+  const settled=towerAnimationFrame(3,1,false,.8,.8);
+  assert.equal(settled.contact,1);
+  assert.equal(settled.pulse,0);
+  // Both codes share the same screen appearance; only terminal glyphs differ.
+  function paintTerminal(mode) {
+    const text=[], stops=[];
+    const c={clearRect(){},createLinearGradient(){return {addColorStop:(...x)=>stops.push(x)};},
+      fillRect(){},strokeRect(){},save(){},restore(){},fillText(t){text.push([t,this.fillStyle]);}};
+    drawTowerTerminalScreen(c,mode);
+    return {text,stops};
+  }
+  const lyokoScreen=paintTerminal("CODE_LYOKO"),xanaScreen=paintTerminal("CODE_XANA");
+  assert.deepEqual(lyokoScreen.stops,xanaScreen.stops);
+  assert.deepEqual(lyokoScreen.text,[["CODE","#d6fbff"],["LYOKO","#c9fbff"]]);
+  assert.deepEqual(xanaScreen.text,[["CODE","#d6fbff"],["XANA","#ff5534"]]);
+
   // Fix #5: show-accurate terminal sequence (IDLE Eye -> HI_AELITA -> CODE_LYOKO / CODE_XANA)
   st.freeRoam=false;st.deactivated=false;
   st.terminalDisplay={terminal:{position:{x:0,z:0}},progress:{scale:{x:0},position:{x:0},visible:false},time:{value:0},state:"IDLE",greetAt:0,codeAt:0,lastKey:""};
