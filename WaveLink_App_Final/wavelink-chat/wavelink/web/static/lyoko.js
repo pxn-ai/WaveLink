@@ -2182,13 +2182,15 @@ function stepLocalPlayer(st, dt) {
     const manualClimb=me.frozenT>0?0:(keys.has(" ") || st.touchBtns.jump)?1:(keys.has("shift") || st.touchBtns.down)?-1:null;
     const climb=manualClimb!==null?manualClimb:(me.inTower?(me.grounded?0:-0.35):Math.sin(me.pitch)*Math.min(1,Math.abs(inF)));
     me.vy=lerp(me.vy,climb*(smoke?12:Math.min(8,rideCap)),Math.min(1,dt*7));
-    const maxY=me.inTower?(LY_INTERIOR_Y+LY_LIFT_HEIGHT+6):Math.min(190,(st.towerY||0)+75);
+    const maxY=me.inTower?(LY_INTERIOR_Y+LY_LIFT_HEIGHT+6):
+      st.terrain ? Math.max(190,st.terrain.meta.top+38) : Math.min(190,(st.towerY||0)+75);
     if (me.y>maxY && me.vy>0) me.vy=0;
   } else me.vy-=22*dt;
   const previousY=me.y;
-  me.x = clamp(me.x + me.vx*dt,-320,320);
+  const limit=st.terrain ? LY_SURFACE_MOVE_LIMIT : 320;
+  me.x = clamp(me.x + me.vx*dt,-limit,limit);
   me.y += me.vy * dt;
-  me.z = clamp(me.z + me.vz*dt,-320,320);
+  me.z = clamp(me.z + me.vz*dt,-limit,limit);
 
   let gY = me.inTower ? LY_INTERIOR_Y+(previousY>=LY_INTERIOR_Y+LY_LIFT_HEIGHT-.5?LY_LIFT_HEIGHT:0) : groundHeightAt(st, me.x, Math.max(previousY,me.y), me.z, 0.42);
   if(st.mode===1 && !me.inTower && me.vy<=.5) {
@@ -2610,7 +2612,7 @@ function stepVisuals(st, dt) {
   if (st.interior) st.interior.visible=!inStream && interior;
   if (st.skyMesh) st.skyMesh.visible=!inStream;
   if (st.forestCanopy) st.forestCanopy.visible=!inStream;
-  if (st.scene?.fog && st.exterior) st.scene.fog.density=inStream?.002:interior?.008:st.sectorInfo.fogDensity*.4;
+  if (st.scene?.fog && st.exterior) st.scene.fog.density=inStream?.002:interior?.008:st.sectorInfo.fogDensity*.4*(st.terrain?1.25/LY_SURFACE_SCALE:1);
   if (st.carthageCore) st.carthageCore.rotation.y+=dt*.32;
   animateScyphozoa(st,dt);
   for (const tower of st.towerArt||[]) tower.auraMat.uniforms.uTime.value=st.elapsed;

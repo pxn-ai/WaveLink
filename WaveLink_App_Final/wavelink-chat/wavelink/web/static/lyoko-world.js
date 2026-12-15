@@ -1,6 +1,10 @@
 // Each surface coordinate uses the same transform as its source GLB.
 const LY_MAP_FILES = ["forest", "desert", "ice", "mountain"];
-const LY_SURFACE_SCALE = 1.25;
+const LY_SURFACE_SCALE = 3;
+const LY_SURFACE_VISTA_SCALE = 8;
+// Stay inside the wide-format signed position range. Geometry itself tops out
+// at about 754 units from the origin; there is space to fly past its edges.
+const LY_SURFACE_MOVE_LIMIT = 800;
 const LY_INTERIOR_Y = 220;
 const LY_LIFT_HEIGHT = 23;
 const LY_ASSET_DIR = "/static/models/lyoko/";
@@ -93,6 +97,8 @@ function indexLyokoTerrain(buffer, worldScale = 1) {
   const wallEnd=meta.wallCount==null ? data.length : (meta.floorCount+meta.wallCount)*9;
   const coords=data.subarray(0,meta.floorCount*9), walls=data.subarray(meta.floorCount*9,wallEnd);
   const hull=data.subarray(wallEnd);
+  meta.top=-Infinity;
+  for(let i=1;i<coords.length;i+=3) meta.top=Math.max(meta.top,coords[i]/100);
   return {meta,coords,walls,hull,hullCells:terrainCells(hull),cells:terrainCells(coords),wallCells:terrainCells(walls)};
 }
 
@@ -231,9 +237,10 @@ async function openLyokoWorld(st, room, sector=st.sector) {
     st.terrain=terrain;
     st.mapRadius=m.radius;
     st.killY=m.seaY ?? m.kill;
-    st.spawnPads=m.pads.map(([x,y,z])=>({x,y:y+0.05,z,yaw:Math.atan2(x,z),pitch:0.08}));
+    const deployment=surfaceDeployment(terrain);
+    st.spawnPads=deployment.pads.map(([x,y,z])=>({x,y:y+0.05,z,yaw:Math.atan2(x,z),pitch:0.08}));
     st.monSpawns=m.monsters.map(([x,,z])=>[x,z]);
-    st.pickups=m.pickups.map(([x,y,z],id)=>({x,y,z,kind:id,id,cd:0}));
+    st.pickups=deployment.pickups.map(([x,y,z],id)=>({x,y,z,kind:id,id,cd:0}));
     st.transfers=m.transfers;
     st.footprint=sectorFootprint(st);
     if (map) {
@@ -243,11 +250,15 @@ async function openLyokoWorld(st, room, sector=st.sector) {
       wrapper.scale.setScalar(m.scale);
       wrapper.add(map);
       st.exterior.add(wrapper);
-      st.scene.fog.density *= 0.4;
       buildDigitalSea(st);
+      buildSurfaceVista(st);
     }
   } else {
     buildCarthageMap(st);
+  }
+  if (st.cam) {
+    st.cam.far=terrain?5200:2400;
+    st.cam.updateProjectionMatrix();
   }
   if (!carthage) {
     st.towerY=groundHeightAt(st,0,Infinity,0,0) ?? 0;
@@ -364,9 +375,63 @@ function chooseTowerLayout(st, data) {
     pads:layout.pads, items:layout.items, sep:layout.sep, spawn:layout.spawn, diameter:sector.diameter};
 }
 
+// The un-surveyed PvP/legacy deployment keeps squad/vehicle separation at
+// character scale. Only the camp's location moves with the larger island.
+function surfaceDeployment(terrain) {
+  const {pads,pickups}=terrain.meta;
+  const centre=pads[0], local=1.25/LY_SURFACE_SCALE;
+  const place=point=>{
+    const [x,y,z]=point.map((v,i)=>centre[i]+(v-centre[i])*local);
+    const floor=surfaceHeight(terrain,x,y+5,z);
+    return floor==null ? point : [x,floor,z];
+  };
+  return {pads:pads.map(place),pickups:pickups.map(place)};
+}
+
+// Wide establishing shots show several detached landforms behind the playable
+// shelf. Reuse the sector's actual silhouette for distant low-detail islands;
+// they are intentionally outside physics, navigation, radar and the flight box.
+function buildSurfaceVista(st) {
+  const T=THREE, {coords,walls,meta}=st.terrain, extent=meta.radius*LY_SURFACE_VISTA_SCALE/LY_SURFACE_SCALE;
+  const clusterSize=.62*meta.radius, dist=extent-clusterSize*.55;
+  const positions=[], colors=[];
+  const sky=new T.Color(st.sectorInfo.fog), top=new T.Color(st.sectorInfo.plat), side=new T.Color(st.sectorInfo.cliff);
+  const tone=new T.Color();
+  const append=(tris,base)=>{
+    for(let i=0;i<tris.length;i+=9) {
+      // Art far from the window is atmospheric: give adjacent faces gentle
+      // tonal variation without another collection of textured GLB draws.
+      const y=tris[i+1]/100, shade=.12+.09*Math.sin(tris[i]*.003+tris[i+2]*.004)+.06*Math.cos(y*.3);
+      const c=tone.copy(base).lerp(sky,.55+shade);
+      for(let j=0;j<9;j+=3) {
+        positions.push(tris[i+j]/100,tris[i+j+1]/100,tris[i+j+2]/100);
+        colors.push(c.r,c.g,c.b);
+      }
+    }
+  };
+  append(coords,top);
+  append(walls,side);
+  const geo=new T.BufferGeometry();
+  geo.setAttribute("position",new T.Float32BufferAttribute(positions,3));
+  geo.setAttribute("color",new T.Float32BufferAttribute(colors,3));
+  geo.computeBoundingSphere();
+  const mat=new T.MeshBasicMaterial({vertexColors:true,side:T.DoubleSide,fog:false});
+  const art=new T.Group(); art.name="Distant surface landscape";
+  const phase=[.36,.72,.04,1.03][st.sector];
+  for(let i=0;i<5;i++) {
+    const yaw=phase+i*2*Math.PI/5;
+    const mesh=new T.Mesh(geo,mat);
+    mesh.position.set(Math.cos(yaw)*dist,[-60,10,-80,35,-32][i],Math.sin(yaw)*dist);
+    mesh.rotation.y=2.06+yaw+(i%2)*.55;
+    mesh.scale.set(.58+(i%3)*.09,.75+(i%2)*.2,.63+(i%3)*.06);
+    art.add(mesh);
+  }
+  st.exterior.add(art);
+}
+
 function buildDigitalSea(st) {
   const material=new THREE.ShaderMaterial({
-    uniforms:{uTime:{value:0},uBloom:{value:0}},
+    uniforms:{uTime:{value:0},uBloom:{value:0},uHorizon:{value:new THREE.Color(st.sectorInfo.horizon)}},
     vertexShader:`
       varying vec3 world;
       void main() {
@@ -376,6 +441,7 @@ function buildDigitalSea(st) {
       }`,
     fragmentShader:`
       uniform float uTime, uBloom;
+      uniform vec3 uHorizon;
       varying vec3 world;
       void main() {
         vec2 uv=world.xz*.22;
@@ -387,10 +453,13 @@ function buildDigitalSea(st) {
         vec3 crest=vec3(.27,.84,.87);
         gl_FragColor=vec4(mix(deep,crest,.22+.26*wave*detail+.28*smoothstep(.86,1.,wave)*detail),1.);
         gl_FragColor.rgb+=vec3(.08,.86,1.)*uBloom*(.25+exp(-range*.055));
+        // Preserve the near sea and lose the distant plane edge in the
+        // sector's atmosphere so the floating silhouettes carry the depth.
+        gl_FragColor.rgb=mix(gl_FragColor.rgb,uHorizon,smoothstep(420.,1600.,range));
         #include <colorspace_fragment>
       }`,
   });
-  const mesh=new THREE.Mesh(new THREE.PlaneGeometry(1800,1800),material);
+  const mesh=new THREE.Mesh(new THREE.PlaneGeometry(5200,5200),material);
   mesh.name="Digital Sea"; mesh.rotation.x=-Math.PI/2; mesh.position.y=st.killY;
   st.exterior.add(mesh); st.seaMat=material;
 }
