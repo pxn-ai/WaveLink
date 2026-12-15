@@ -35,3 +35,9 @@ A repeatable whole match for every character, sector seed, network delay and dev
 - Fresh solo Carthage advertised to a second station, Follow/Orbit rendered, the host resumed the Key Run after reload, and the spectator re-opened the same active view through Game Center. Dedicated `tests/lyoko-solo-spectator-browser.py` passed.
 
 - Hybrid mobile Chromium Way Tower pass: navigated by keyboard, then tapped Interact to enter, Keep Exploring after staging the win, Ice destination and Interact to leave. The Overboard and LP persisted. This is separate from all-touch movement and from physical iPhone verification.
+
+## Escape and pointer lock follow-up
+
+Baseline `7f56270` on `lyoko`. During a match, the generic Game Center handler used to interpret an unhandled Escape as close. Lyoko now consumes Escape, releases its own pointer lock, and clears held inputs. The browser’s native pointer-lock change also clears held inputs if Escape is not delivered as a key event. An already-open travel dialog retains its documented Cancel shortcut; deliberate close/leave controls are unchanged. Other Game Center games are unchanged.
+
+Regression: with Radioconda active, run `LYOKO_BROWSER_ANGLE=metal PYTHONPATH=. PYTHONDONTWRITEBYTECODE=1 python -u tests/lyoko-escape-browser.py`. It exercises click-to-lock, Escape, repeated Escape, relock, native lock loss during fire, and explicit close in isolated Chromium.
