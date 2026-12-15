@@ -4,19 +4,38 @@ const S5_TRIP={enter:0,lift:1,exit:2};
 const S5_DROP=3.45, S5_GATE=S5_DROP+1.5, S5_FLIGHT=3.35;
 const S5_FORMATION=[[0,.87],[-1.38,-.55],[1.38,-.55],[-1.55,1.05],[1.55,1.05]];
 
-// Exit motion is derived from the existing host stage age (no new sync fields).
-// Coordinates are in tunnel-local space before applying the world route axis.
-function s5EscapeFlight(opening,t,lane=0,trail=0,upper=false) {
-  const u=opening?0:clamp(t/S5_FLIGHT,0,1);
-  const approach=opening?carthageEase((t-.22)/1.78):1;
-  const weave=.55*Math.sin(u*Math.PI)*Math.sin(u*Math.PI*2);
-  const lift=upper?2:0;
+// One host stage and its age drive all four shots; no extra wire state.
+const S5_ESCAPE_BOARD=1.65, S5_ESCAPE_CLEAR=2.62, S5_ESCAPE_DIVE=3.02, S5_ESCAPE_OPEN=5.22;
+const S5_ESCAPE_DECK=81.982;
+function s5EscapeBeat(t) {
+  return t<S5_ESCAPE_BOARD?"BOARD":t<S5_ESCAPE_CLEAR?"CLEAR":t<S5_ESCAPE_DIVE?"HOLD":"DIVE";
+}
+function s5EscapeDeck(lane=0,trail=0) {
+  return {x:lane*2.65,y:S5_ESCAPE_DECK,z:-68+trail*3.9};
+}
+// Arc from the terrace up and over the sphere, fighting neither its geometry
+// nor the network simulation, then meet the clear mouth on its actual axis.
+function s5EscapeDive(target,t,lane=0,trail=0,upper=false) {
+  const [dx,dz]=S5_TUNNELS[target],start=s5EscapeDeck();
+  const u=clamp((t-S5_ESCAPE_DIVE)/(S5_ESCAPE_OPEN-S5_ESCAPE_DIVE),0,1);
+  const k=u*u*(2.1-1.1*u);
+  const x=dx*k,y=lerp(start.y+.20,-1.1,k),z=lerp(start.z,dz*111.8,k);
+  const radialX=x*111.8, norm=Math.hypot(radialX,y,z);
+  const radius=lerp(Math.hypot(start.y+.20,start.z),Math.hypot(111.8,1.1),k)+43*Math.sin(Math.PI*k);
+  const fade=carthageEase(k/.24), depth=trail*1.7;
+  const ox=lerp(lane*2.65,-dz*lane*1.94+dx*depth,fade);
+  const oz=lerp(trail*3.9,dx*lane*1.94+dz*depth,fade);
+  return {x:radialX*radius/norm+ox,y:y*radius/norm+(upper?2*fade:0),z:z*radius/norm+oz,
+    pitch:.50*Math.sin(Math.PI*k),heading:fade*Math.atan2(-dx,-dz)};
+}
+function s5EscapeFlight(t,lane=0,trail=0,upper=false) {
+  const u=clamp(t/S5_FLIGHT,0,1);
   return {
-    distance:lerp(105.3,111.8,approach)+188.2*(.24*u+.76*u*u)+trail*1.7,
-    lateral:lane*(1.94+.32*Math.sin(u*Math.PI))+weave,
-    y:lerp(1.2,-1.1,approach)+lift+.63*Math.sin(u*Math.PI*2),
-    pitch:opening ? .32*Math.sin(Math.PI*approach) : -.14*Math.sin(u*Math.PI*2),
-    heading:Math.atan2(.55*(1-approach)-.14*Math.sin(u*Math.PI*2),1),
+    distance:111.8+188.2*(.24*u+.76*u*u)+trail*1.7,
+    lateral:lane*(1.94+.32*Math.sin(u*Math.PI))+.55*Math.sin(u*Math.PI)*Math.sin(u*Math.PI*2),
+    y:-1.1+(upper?2:0)+.63*Math.sin(u*Math.PI*2),
+    pitch:-.14*Math.sin(u*Math.PI*2),
+    heading:Math.atan2(-.14*Math.sin(u*Math.PI*2),1),
   };
 }
 function s5SkyApproach(pad,t) {
@@ -50,7 +69,7 @@ class Sector5TravelSequence {
     return !o || (o.defense?o.status==="VICTORY":o.downloading);
   }
   get gate() {return this.state==="TRANSPORTER_IN"?0:this.state==="ARENA_GATE_OPEN"?carthageEase(this.age/1.1):1;}
-  get opening() {return this.state==="TUNNEL_OPENING"?clamp(this.age/2,0,1):this.state==="TUNNEL_EXIT"?1:0;}
+  get opening() {return this.state==="TUNNEL_OPENING"?carthageEase((this.age-S5_ESCAPE_BOARD)/(S5_ESCAPE_CLEAR-S5_ESCAPE_BOARD)):this.state==="TUNNEL_EXIT"?1:0;}
 
   // Reconciliation carries the host's stage time, including while a spectator
   // or reconnecting player is asynchronously loading a different world.
@@ -178,7 +197,7 @@ class Sector5TravelSequence {
       if(this.state==="SCIPIO" && t>=1.35) return this.changeWorld(4);
       if(this.state==="TRANSPORTER_IN" && t>=S5_GATE) this.enter("ARENA_GATE_OPEN",null,t-S5_GATE);
       else if(this.state==="ELEVATOR_ASCENT" && t>=4.65) this.enter("TERRACE");
-      else if(this.state==="TUNNEL_OPENING" && t>=2) this.enter("TUNNEL_EXIT",this.targetSector,t-2);
+      else if(this.state==="TUNNEL_OPENING" && t>=S5_ESCAPE_OPEN) this.enter("TUNNEL_EXIT",this.targetSector,t-S5_ESCAPE_OPEN);
       else if(this.state==="TUNNEL_EXIT" && t>=S5_FLIGHT) return this.changeWorld(this.targetSector);
       else if(this.state==="SURFACE_ARRIVAL" && t>=2.2) this.enter("SURFACE");
     }
@@ -202,13 +221,18 @@ class Sector5TravelSequence {
     });
     if((!settle && !this.locked) || this.loading) return;
     const team=missionEntities(st).filter(w=>w.alive && !w.gone);
+    const tunnel=this.state==="TUNNEL_OPENING" || this.state==="TUNNEL_EXIT";
+    const escaping=tunnel || this.state==="SURFACE_ARRIVAL";
+    const aelita=escaping && team.find(w=>w.charId===1 && !w.corrupt);
+    const pilot=aelita && (team.find(w=>w.charId===2 && !w.corrupt)
+      || team.find(w=>OWN_VEHICLE[w.charId]!=null && !w.corrupt));
     const up=this.state==="ELEVATOR_ASCENT";
     if(up) setCarthageLift(c,lerp(38,81.982,carthageEase((t-.58)/3.05)));
     for(const w of team) {
       const [dx,dz]=S5_FORMATION[w.seat]||[0,0],from=w.travelFrom||w;
       const single=team.length===1, x=single?0:dx,z=single?0:dz;
       // Old movement packets must not pull passengers back off the platform.
-      Object.assign(w,{remote:null,vx:0,vy:0,vz:0,grounded:true,flags:FLAG_ALIVE|FLAG_GROUNDED,yaw:0,pitch:0,wayDivePitch:0,facing:Math.PI});
+      Object.assign(w,{remote:null,vx:0,vy:0,vz:0,grounded:true,flags:FLAG_ALIVE|FLAG_GROUNDED,yaw:0,pitch:0,wayDivePitch:0,escapeBank:0,escapeMountOffset:null,escapePassenger:null,facing:Math.PI});
       if(this.state==="SCIPIO") {
         const nearby=Math.hypot(from.x-this.origin[0],from.z-this.origin[2])<14;
         const k=nearby?carthageEase((t-.25)/.64):1;
@@ -222,20 +246,64 @@ class Sector5TravelSequence {
         const k=carthageEase(t/.55),off=carthageEase((t-3.63)/.72);
         w.x=lerp(local?from.x:x,x,k);w.y=c.lift.maxY;
         w.z=lerp(local?from.z:-48+z,-48+z,k)-off*5.25;
-      } else if(this.state==="TUNNEL_OPENING" || this.state==="TUNNEL_EXIT") {
-        const [u,v]=S5_TUNNELS[this.targetSector];
-        const p=s5EscapeFlight(this.state==="TUNNEL_OPENING",t,x,z,w.seat>2);
-        w.x=u*p.distance-v*p.lateral;w.z=v*p.distance+u*p.lateral;w.y=p.y;
-        w.yaw=Math.atan2(-u,-v)+p.heading;w.facing=w.yaw+Math.PI;
-        w.wayDivePitch=p.pitch;w.grounded=false;w.flags=FLAG_ALIVE;
-        this.escapeRide(w,true);
+      } else if(tunnel) {
+        const [u,v]=S5_TUNNELS[this.targetSector],own=OWN_VEHICLE[w.charId]!=null;
+        if(this.state==="TUNNEL_OPENING" && t<S5_ESCAPE_DIVE) {
+          const [px,pz]=S5_FORMATION[pilot?.seat]||[0,0];
+          const deck=s5EscapeDeck(x,z);
+          const seat=w===aelita && pilot?s5EscapeDeck(px,pz):deck;
+          const back=w===aelita && pilot ? .71 : 0;
+          const normalStart=this.onDeck(from);
+          const walk=carthageEase((t-.12)/.94), hop=clamp((t-.82)/.50,0,1);
+          w.x=lerp(normalStart?from.x:deck.x+(w.seat%2?1:-1)*1.65,seat.x,walk);
+          w.z=lerp(normalStart?from.z:deck.z+2.2,seat.z+back,walk);
+          w.y=lerp(normalStart?from.y:deck.y,deck.y,walk)+.56*Math.sin(Math.PI*hop);
+          w.vz=walk>0 && walk<1?-3.8:0;
+          w.grounded=hop<=0 || hop>=1;
+          if(!w.grounded) w.flags&=~FLAG_GROUNDED;
+          const docked=t>=1.34;
+          this.escapeRide(w,docked && own);
+          if(own && t>.27 && !docked) w.escapeMountOffset={x:deck.x-w.x,y:deck.y-w.y,z:deck.z-w.z,
+            scale:.08+.92*carthageEase((t-.27)/.33)};
+          if(t>=1.34) {
+            w.y+=.20*carthageEase((t-1.34)/.22);
+            if(!own && !pilot) this.escapeRide(w,true);
+          }
+        } else {
+          if(this.state==="TUNNEL_OPENING") {
+            const p=s5EscapeDive(this.targetSector,t,x,z,w.seat>2);
+            Object.assign(w,{x:p.x,y:p.y,z:p.z,pitch:p.pitch,yaw:p.heading});
+            w.escapeBank=.22*Math.sin(Math.PI*clamp((t-S5_ESCAPE_DIVE)/(S5_ESCAPE_OPEN-S5_ESCAPE_DIVE),0,1));
+          } else {
+            const p=s5EscapeFlight(t,x,z,w.seat>2);
+            w.x=u*p.distance-v*p.lateral;w.z=v*p.distance+u*p.lateral;w.y=p.y;
+            w.yaw=Math.atan2(-u,-v)+p.heading;w.pitch=p.pitch;
+            w.escapeBank=.18*Math.sin(Math.PI*2*t/S5_FLIGHT);
+          }
+          w.facing=w.yaw+Math.PI;w.wayDivePitch=w.pitch;w.grounded=false;w.flags=FLAG_ALIVE;
+          this.escapeRide(w,w!==aelita || !pilot);
+        }
       } else if(this.state==="SURFACE_ARRIVAL") {
         const pad=st.spawnPads[w.seat]||w.travelFrom||st.spawnPads[0];
         const p=s5SkyApproach(pad,t);
         Object.assign(w,pad,{x:p.x,y:p.y,z:p.z,grounded:p.grounded,wayDivePitch:p.pitch});
         w.facing=w.yaw+Math.PI;
         w.flags=FLAG_ALIVE|(p.grounded?FLAG_GROUNDED:0);
-        this.escapeRide(w,!p.grounded);
+        this.escapeRide(w,!p.grounded && (w!==aelita || !pilot));
+      }
+    }
+    // Display-only passenger. It uses the production pose and socket but
+    // never creates a gameplay ride, detaches a pickup or sends an offer.
+    if(pilot && pilot.vehicleT && (this.state!=="TUNNEL_OPENING" || t>=1.34)) {
+      const seat=rideSocket(pilot);
+      if(seat) {
+        const blend=this.state==="SURFACE_ARRIVAL" ? carthageEase((t-1.08)/.57) : 0;
+        if(blend<1) {
+          aelita.escapePassenger={driver:pilot,blend};
+          aelita.x=lerp(seat.x,aelita.x,blend);aelita.y=lerp(seat.y,aelita.y,blend);aelita.z=lerp(seat.z,aelita.z,blend);
+          aelita.facing=seat.facing;aelita.yaw=seat.yaw;aelita.wayDivePitch=pilot.wayDivePitch;
+          aelita.grounded=false;aelita.flags&=~FLAG_GROUNDED;
+        }
       }
     }
   }
@@ -373,7 +441,7 @@ class Sector5TravelSequence {
     if(this.panel && !this.panel.hidden && !this.onDeck(st.warriors[st.meSeat])) this.menu(false);
     const target=LY_SECTORS[this.targetSector]?.name;
     const name={SCIPIO:"SCIPIO",TRANSPORTER_IN:"SCIPIO  /  Arena",ELEVATOR_ASCENT:"Celestial Interface",
-      TUNNEL_OPENING:"Opening  /  "+target,TUNNEL_EXIT:target,SURFACE_ARRIVAL:target}[this.state];
+      TUNNEL_OPENING:({BOARD:"Board vehicles",CLEAR:"Clearing data flow",HOLD:"Tunnel clear",DIVE:"Dive"})[s5EscapeBeat(t)]+"  /  "+target,TUNNEL_EXIT:target,SURFACE_ARRIVAL:target}[this.state];
     if(this.label) {
       this.label.hidden=!this.locked;
       if(this.label.textContent!==name && name) this.label.textContent=name;
@@ -384,7 +452,7 @@ class Sector5TravelSequence {
     if(this.recall) flash+=1-carthageEase(t/.46);
     if(this.state==="TRANSPORTER_IN") flash=(st.sector===4 && this.serial>1?1-carthageEase(t/.48):0)+
       .15*Math.exp(-(((t-1.05)/.18)**2))+.19*Math.exp(-(((t-S5_DROP)/.13)**2));
-    if(this.state==="TUNNEL_OPENING") flash=.20*(1-carthageEase(t/.34));
+    if(this.state==="TUNNEL_OPENING") flash=.08*(1-carthageEase(t/.34));
     if(this.state==="TUNNEL_EXIT") flash=carthageEase((t-S5_FLIGHT+.33)/.3);
     if(this.state==="SURFACE_ARRIVAL") flash=.48*(1-carthageEase(t/.47));
     this.flash(this.loading?1:flash);

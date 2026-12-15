@@ -2646,14 +2646,15 @@ function stepVisuals(st, dt) {
     mod.root.rotation.y=bodyHeading(w);
     mod.root.rotation.x=w.wayDivePitch||0;
     const vk=OWN_VEHICLE[w.charId], mounted=vk!=null && w.vehicleT>0;
-    const passenger=w.passengerOf!=null && st.ride?.stage==="mounted";
-    const passengerKind=passenger?OWN_VEHICLE[w.passengerOf]:null;
-    const driver=passenger?entityByChar(st,w.passengerOf):null;
+    const escape=st.travel?.locked?w.escapePassenger:null;
+    const passenger=!!escape || (w.passengerOf!=null && st.ride?.stage==="mounted");
+    const driver=escape?.driver || (passenger?entityByChar(st,w.passengerOf):null);
+    const passengerKind=driver?OWN_VEHICLE[driver.charId]:null;
     const socket=driver?LY_PASSENGER_SOCKETS[passengerKind]:null;
     const leanSource=driver||w;
     const bank=(mounted||driver) && !leanSource.grounded && Math.hypot(leanSource.vx||0,leanSource.vz||0)>1
       ? clamp(-(leanSource.turnRate||0)*.095,-.23,.23) : 0;
-    mod.root.rotation.z=lerp(mod.root.rotation.z,bank,1-Math.exp(-7*dt));
+    mod.root.rotation.z=lerp(mod.root.rotation.z,(st.travel?.locked && w.escapeBank) || bank,1-Math.exp(-7*dt));
     if(socket) {
       // Bank around the driver's vehicle origin, not around Aelita's feet;
       // this keeps the boots on the platform as it banks in a turn.
@@ -2696,7 +2697,7 @@ function stepVisuals(st, dt) {
       r.body.rotation.x = mounted ? (vk === 2 ? 0.07 : vk === 1 ? 0.18 : 0) : 0;
     }
     // Pose layers over the locomotion clip: the restrained hold, then lifecycle poses.
-    applyWayTowerBalance(st, w);
+    if(st.wayTravel?.locked) applyWayTowerBalance(st, w);
     applyCapturePose(st, w, dt);
     updateAvatarPose(st, w);
     for (const eq of mod.equipment || []) {
@@ -2722,6 +2723,25 @@ function stepVisuals(st, dt) {
         mod.rider.position.z=mounted ? (vk===1?-.42:vk===4?1.0:0) : 0;
         mod.rider.rotation.y = mounted && vk === 0 ? .97 : passenger ? socket?.stanceYaw||0 : 0;
         mod.rider.rotation.x = mounted ? (vk === 2 ? 0.07 : vk === 1 ? 0.18 : 0) : 0;
+      }
+    }
+    // Before the rider mounts, show their normal vehicle parked beside
+    // them. The offset is visual-only and reset on every subsequent frame.
+    const displayMount=mod.hover || mod.rig?.hover;
+    if(displayMount) {
+      const wait=st.travel?.locked?w.escapeMountOffset:null;
+      if(displayMount.userData.escapePreview) {
+        displayMount.position.set(0,0,0);
+        displayMount.scale.setScalar(1);
+        displayMount.userData.escapePreview=false;
+      }
+      if(wait && vk!=null) {
+        displayMount.userData.escapePreview=true;
+        const h=mod.root.rotation.y,cs=Math.cos(h),sn=Math.sin(h);
+        displayMount.position.set(wait.x*cs-wait.z*sn,wait.y,wait.x*sn+wait.z*cs);
+        displayMount.scale.setScalar(wait.scale);
+        displayMount.visible=true;
+        displayMount.userData.vehicles?.forEach((v,i)=>{if(v) v.visible=i===vk;});
       }
     }
     if (w.abilityT > 0) {
@@ -2753,6 +2773,17 @@ function stepVisuals(st, dt) {
 
   if (interior && st.terminalDisplay) updateTowerInterior(st,focus);
   if(st.ride?.stage==="mounted") braceRidePassenger(st,dt);
+  if(st.travel?.locked) {
+    for(const a of missionEntities(st)) {
+      const ride=a.escapePassenger,d=ride?.driver;
+      const root=a.model?.root, base=d?.model?.root;
+      const seat=d && LY_PASSENGER_SOCKETS[OWN_VEHICLE[d.charId]];
+      if(!root || !base || !seat) continue;
+      const attached=new THREE.Vector3(seat.x,seat.y,seat.z).applyQuaternion(base.quaternion).add(base.position);
+      root.position.lerp(attached,1-ride.blend);
+      root.quaternion.slerp(base.quaternion,1-ride.blend);
+    }
+  }
   // Monsters (including GLB animations & spinning Blok)
   for (const m of st.monsters) {
     if (!m.mesh) continue;
