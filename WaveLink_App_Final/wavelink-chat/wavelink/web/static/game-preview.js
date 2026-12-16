@@ -145,14 +145,51 @@
     });
   }
 
+  // Reuse the level palettes, characters and key from the actual game.
+  function palsPreview(view, level) {
+    const canvas = view.el, c = canvas.getContext("2d");
+    const theme = PA_LEVELS[level]?.theme ?? 0;
+    const lobby = !!canvas.closest(".gc-setup");
+    animate(view, (width, height, t) => {
+      const scale = Math.min(1.6, devicePixelRatio || 1, 1440 / Math.max(width, height));
+      const w = Math.round(width * scale), h = Math.round(height * scale);
+      if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+      const portrait = matchMedia("(max-width:700px) and (orientation:portrait), (max-width:580px) and (min-height:431px)").matches;
+      const x = portrait ? .5 : lobby ? .27 : .72;
+      const y = portrait ? (lobby ? .28 : .4) : .65;
+      const unit = Math.min(w * (portrait ? .91 : .48) / 166, h * (portrait ? (lobby ? .2 : .34) : .53) / 90);
+      paDrawSky(c, w, h, {core:{lvl:{theme}},anim:t}, 0, 0);
+      c.save();
+      c.translate(x * w, y * h);
+      c.scale(unit, unit);
+      const palette = PA_THEMES[theme];
+      for (let id = 0; id < 4; id++) {
+        const px = (id - 1.5) * 38, py = [4,-6,1,-11][id];
+        c.fillStyle = palette.dirt;
+        paRR(c, px-19, py, 38, 23, 6); c.fill();
+        c.fillStyle = palette.dirt2;
+        for (let i = -1; i <= 1; i++) paCirc(c, px + i * 10, py + 14, 2);
+        c.fillStyle = palette.grass;
+        paRR(c, px-20, py-1, 40, 10, 4); c.fill();
+        c.fillStyle = palette.grass2;
+        paRR(c, px-20, py-1, 40, 4, 2); c.fill();
+        const jump = Math.max(0, Math.sin(t * 2.25 - id * 1.35)) ** 4;
+        paDrawPal(c, px, py - 1 - jump * 8, id, {t, happy:true, facing:id < 2 ? 1 : -1, anim:jump > .1 ? 2 : 0});
+      }
+      paDrawKey(c, -1, -70 + Math.sin(t * 2.4) * 2.5, t);
+      c.restore();
+    });
+  }
+
   GC.preview = async function (container, g, sector = 255, warrior = null) {
-    const el = container.querySelector(".gc-model, .speedway canvas");
+    const el = container.querySelector(".gc-model, .speedway canvas, .meadow canvas");
     if (current?.el === el && current.sector === sector && current.warrior === warrior) return;
     pause();
     if (!el) return;
     const view = current = {el, sector, warrior};
     el.classList.remove("fallback", "ready");
     if (g === "race") { racing(view, sector); return; }
+    if (g === "pals") { palsPreview(view, sector); return; }
     try {
       if (!renderer) {
         const canvas = document.createElement("canvas");

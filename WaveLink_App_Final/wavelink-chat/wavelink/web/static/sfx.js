@@ -69,6 +69,22 @@ SFX.noise = function (ctx, out, t, dur, { gain = 0.3, type = "bandpass", f0 = 12
 const N = (n) => 440 * Math.pow(2, (n - 69) / 12);       // MIDI note -> Hz
 
 SFX.lib = {
+  // Element Pals: soft, bouncy and cute
+  paJump: (c, o, t) => { SFX.tone(c, o, t, 330, 0.13, { type: "triangle", f1: 660, gain: 0.09 }); },
+  paLand: (c, o, t) => { SFX.tone(c, o, t, 160, 0.07, { f1: 90, gain: 0.1 }); },
+  paKey: (c, o, t) => { [84, 88, 91, 96].forEach((n, i) => SFX.tone(c, o, t + i * 0.06, N(n), 0.18, { type: "triangle", gain: 0.08 })); },
+  paUnlock: (c, o, t) => { [72, 76, 79, 84, 88].forEach((n, i) => SFX.tone(c, o, t + i * 0.07, N(n), 0.32, { type: "triangle", gain: 0.09 })); SFX.tone(c, o, t + 0.36, N(91), 0.5, { gain: 0.07 }); },
+  paDoor: (c, o, t) => { SFX.tone(c, o, t, N(79), 0.12, { type: "triangle", gain: 0.08 }); SFX.tone(c, o, t + 0.07, N(84), 0.18, { type: "triangle", gain: 0.08 }); },
+  paPower0: (c, o, t) => { SFX.tone(c, o, t, N(88), 0.25, { f1: N(96), gain: 0.07 }); SFX.noise(c, o, t, 0.2, { f0: 5200, gain: 0.05, q: 5 }); },
+  paPower1: (c, o, t) => { SFX.tone(c, o, t, 140, 0.22, { type: "triangle", f1: 70, gain: 0.18 }); SFX.noise(c, o, t, 0.2, { type: "lowpass", f0: 700, gain: 0.2 }); },
+  paPower2: (c, o, t) => { SFX.noise(c, o, t, 0.28, { f0: 900, f1: 2600, gain: 0.16, q: 1.4 }); SFX.tone(c, o, t, 220, 0.15, { type: "sawtooth", f1: 440, gain: 0.04 }); },
+  paPower3: (c, o, t) => { SFX.noise(c, o, t, 0.3, { f0: 1500, f1: 4200, gain: 0.13, q: 2.2 }); SFX.tone(c, o, t, 500, 0.2, { f1: 1000, gain: 0.05 }); },
+  paFall: (c, o, t) => { SFX.tone(c, o, t, 620, 0.35, { type: "triangle", f1: 160, gain: 0.08 }); },
+  paFizzle: (c, o, t) => { SFX.tone(c, o, t, 300, 0.14, { f1: 220, gain: 0.05 }); },
+  paGate: (c, o, t) => { SFX.tone(c, o, t, N(67), 0.18, { type: "triangle", gain: 0.08 }); SFX.tone(c, o, t + 0.09, N(74), 0.26, { type: "triangle", gain: 0.08 }); },
+  paClear: (c, o, t) => { [72, 76, 79, 84, 79, 84, 88].forEach((n, i) => SFX.tone(c, o, t + i * 0.1, N(n), 0.34, { type: "triangle", gain: 0.08 })); },
+  paTick: (c, o, t) => { SFX.tone(c, o, t, N(76), 0.12, { type: "triangle", gain: 0.09 }); },
+  paGo: (c, o, t) => { SFX.tone(c, o, t, N(84), 0.3, { type: "triangle", gain: 0.1 }); SFX.tone(c, o, t, N(88), 0.3, { gain: 0.06 }); },
   // chat
   send: (c, o, t) => { SFX.tone(c, o, t, 520, 0.11, { f1: 920, gain: 0.16 }); },
   receive: (c, o, t) => { SFX.tone(c, o, t, N(79), 0.16, { type: "triangle", gain: 0.2 }); SFX.tone(c, o, t + 0.1, N(84), 0.28, { type: "triangle", gain: 0.18 }); },

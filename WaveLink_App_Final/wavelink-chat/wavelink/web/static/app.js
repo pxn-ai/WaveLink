@@ -714,11 +714,7 @@ function showDash(open) {
   if (open) { SETTINGS.close(); renderDash(); }
   NAV.mark();
   if (typeof GC !== "undefined") GC.markRadio();
-  if (typeof RACE !== "undefined" && RACE.syncTouchOverlay) RACE.syncTouchOverlay();
-  if (typeof LYOKO !== "undefined") {
-    if (open && LYOKO.clearInputs) LYOKO.clearInputs();
-    if (LYOKO.syncTouchOverlay) LYOKO.syncTouchOverlay();
-  }
+  if (typeof GC !== "undefined") GC.overlayChanged(open);
 }
 function renderIncoming() {
   const el = $("#pending");

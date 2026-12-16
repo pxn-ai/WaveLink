@@ -16,3 +16,5 @@ wavelink/native/libwavelink_native.*
 
 !wavelink/web/static/models/lyoko/carthage/dome.jpg
 !wavelink/web/static/models/lyoko/carthage/*.png
+!wavelink/web/static/sectors/last-one-standing.jpg
+!wavelink/web/last-one-standing.zip

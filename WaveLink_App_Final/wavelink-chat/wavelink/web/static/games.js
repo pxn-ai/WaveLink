@@ -1,12 +1,12 @@
 "use strict";
 /* Game center shell: picker, invitations, live spectators, and lobbies.  The games live in
-   uno.js (UNO), race.js (Slot Rush), and lyoko.js (Code Lyoko); they register in GC.mods.
+   separate modules registered in GC.mods. Arena uses Lyoko rooms with its own renderer.
    Uses app.js globals ($, S, api, toast, esc, hue, contactName). */
 
 const GC = {
   snap: null, open: false, focus: null, mods: {},
   game: "lyoko", inviting: false, warriorRoom: null,
-  saving: null, pick: { uno: new Set(), race: new Set(), lyoko: new Set() },
+  localGame: null, saving: null, pick: { uno: new Set(), race: new Set(), lyoko: new Set(), pals: new Set() },
   clocks: {}, mounted: null,
 };
 const GC_BIOMES = [
@@ -18,9 +18,11 @@ const GC_BIOMES = [
   [4, "Sunset Coast", "Sunset Coast"],
 ];
 GC.biomeName = (b) => (GC_BIOMES.find((x) => x[0] === b) || GC_BIOMES[0])[2];
+const GC_ARENA = 2;
 const GC_LYOKO_MODES = [
   [0, "PvP"],
   [1, "XANA"],
+  [GC_ARENA, "Arena"],
 ];
 const GC_LYOKO_SECTORS = [
   [255, "Random", "Random"],
@@ -37,6 +39,8 @@ const GC_LYOKO_CHARS = [
   [3, "Ulrich", "#eab308"],
   [4, "William", "#38bdf8"],
 ];
+GC.palsLevelName = level => `${level + 1}. ${PA_LEVELS[level]?.name || ""}`;
+GC.palsCharName = id => PA_CHARS[id]?.name || "";
 GC.lyokoModeName = (m) => (GC_LYOKO_MODES.find((x) => x[0] === m) || GC_LYOKO_MODES[0])[1];
 GC.sectorName = (s) => (GC_LYOKO_SECTORS.find((x) => x[0] === s) || GC_LYOKO_SECTORS[0])[2];
 // Read the game definitions at render time, after the Lyoko scripts load.
@@ -110,10 +114,18 @@ GC.show = function (open) {
   // a running game stays mounted behind the chat (the race keeps your car where it is)
   if (!open) {
     GC.stopPreview();
+    GC.overlayChanged(true);
     GC.inviting = false;
     $("#gcBtn").focus({preventScroll:true});
   }
   GC.render();
+  if (open) GC.overlayChanged(false);
+};
+
+GC.overlayChanged = function (open) {
+  const game = GC.mods[GC.mounted?.g];
+  if (open) game?.clearInputs?.();
+  game?.syncTouchOverlay?.();
 };
 
 GC.unmount = function () {
@@ -128,21 +140,23 @@ GC.render = function () {
   if (!GC.open) return GC.renderChatBanner(invites);
   if (!GC.snap) return;
   const room = GC.current();
-  const inGame = room && room.me_seat !== null && (room.state === "playing" || (room.state === "over" && (room.g === "race" || room.g === "lyoko")));
-  if (inGame) {
+  const playing = room && room.me_seat !== null && (room.state === "playing" ||
+    (room.state === "over" && ["race", "lyoko", "pals"].includes(room.g)));
+  const match = playing ? room : !room ? GC.watching() : null;
+  if (room || match) GC.localGame = null;
+  if (match || GC.localGame) {
     GC.inviting = false;
     GC.warriorRoom = null;
-    if (!GC.mods[room.g]) return;
-    if (GC.mounted?.r !== room.r || GC.mounted?.spec) { GC.unmount(); GC.mounted = { r: room.r, g: room.g, spec: false }; GC.stopPreview(); }
-    GC.mods[room.g].show(room, $("#gcBody"));
-    return;
-  }
-  const watchRoom = !room ? GC.watching() : null;
-  if (watchRoom) {
-    GC.inviting = false;
-    if (!GC.mods[watchRoom.g]) return;
-    if (GC.mounted?.r !== watchRoom.r || !GC.mounted?.spec) { GC.unmount(); GC.mounted = { r: watchRoom.r, g: watchRoom.g, spec: true }; GC.stopPreview(); }
-    GC.mods[watchRoom.g].show(watchRoom, $("#gcBody"));
+    const arena = match?.g === "lyoko" && (match.o?.mode ?? match.mode) === GC_ARENA;
+    const g = arena ? "arena" : match?.g || GC.localGame;
+    const spec = !!match?.spectator, r = match?.r ?? null;
+    if (!GC.mods[g]) return;
+    if (GC.mounted?.g !== g || GC.mounted.r !== r || GC.mounted.spec !== spec) {
+      GC.unmount();
+      GC.mounted = { r, g, spec };
+      GC.stopPreview();
+    }
+    GC.mods[g].show(match, $("#gcBody"));
     return;
   }
   if (GC.mounted) GC.unmount();
@@ -262,7 +276,7 @@ GC.roomsHtml = function (g) {
         ? `, ${esc(r.o.laps)} laps · ${esc(GC.biomeName(r.o.biome ?? 255))}`
         : r.g === "lyoko"
           ? ` · ${esc(GC.lyokoModeName(r.o.mode ?? 0))} · ${esc(GC.sectorName(r.o.sector ?? 255))}`
-          : "";
+          : r.g === "pals" ? ` · Level ${esc(GC.palsLevelName(r.o.level ?? 0))}` : "";
       return `<div class="invite"><span class="who"><b>${esc(host)}</b> invites you to ${esc(game)}
         <small>${esc(r.seats.length)} players${extra}</small></span>
         <button class="yes" data-act="join" data-r="${esc(r.r)}">Join</button><button class="no" data-act="decline" data-r="${esc(r.r)}">Not now</button></div>`;
@@ -281,6 +295,7 @@ GC.roomsHtml = function (g) {
       ? `${GC.biomeName(r.biome)} · ${r.o?.laps || 3} laps${r.live_state === "finished" ? " · finished" : ""}`
       : r.g === "lyoko"
         ? `${GC.lyokoModeName(r.mode ?? 0)} · ${GC.sectorName(r.sector ?? 0)}${r.live_state === "finished" ? " · finished" : ""}`
+        : r.g === "pals" ? `${GC.palsLevelName(r.level ?? 0)}${r.live_state === "finished" ? " · cleared" : ""}`
         : (r.live_state === "finished" ? "round finished" : "live round");
     return `<div class="invite live-row"><span class="live-badge"><i class="live-dot" aria-hidden="true"></i>LIVE</span>
       <span class="who"><b>${esc(game)}</b> · ${esc(sub)}<small>${esc(names)}</small></span>
@@ -307,8 +322,7 @@ GC.now = (rid) => performance.now() / 1000 + (GC.clocks[rid]?.off ?? 0);
   $("#gcBtn").onclick = () => GC.show(!GC.open);
   document.addEventListener("keydown", (e) => {
     if (!GC.open || !GC.keysToGame(e)) return;
-    const active = GC.current() || GC.watching();
-    if (GC.mounted && active && GC.mods[active.g]?.onKey && GC.mods[active.g].onKey(e)) { e.preventDefault(); return; }
+    if (GC.mods[GC.mounted?.g]?.onKey?.(e)) { e.preventDefault(); return; }
     if (document.querySelector(".carthage-tour[open]")) return;
     if (!GC.mounted && $("#gcBody .gc-home")) {
       if (!e.metaKey && !e.ctrlKey && !e.altKey && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {

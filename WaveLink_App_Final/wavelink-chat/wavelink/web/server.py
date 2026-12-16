@@ -12,6 +12,8 @@ import threading
 import urllib.parse
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
+from . import last_one_standing as los
+
 STATIC = os.path.join(os.path.dirname(__file__), "static")
 _STATIC_REAL = os.path.realpath(STATIC)
 MAX_UPLOAD = 70_000_000      # 64 MB files + envelope
@@ -26,6 +28,21 @@ CTYPES = {
 }
 
 
+# The Arena expedition uses the original models in the sibling app. A
+# standalone copy of WaveLink can still use its local models and fallbacks.
+_ARENA_DIR = os.path.realpath(os.path.join(
+    STATIC, "../../../../../Wavelink_chat_dec_8/wavelink/web/static/models/lyoko"))
+_ARENA_ALIASES = {
+    "odd.glb": "code_lyoko_odd_3d_model.glb", "aelita.glb": "code_lyoko_aelita_model.glb",
+    "yumi.glb": "code_lyoko_yumi_3d_model.glb", "ulrich.glb": "code_lyoko_ulrich_model.glb",
+    "krab.glb": "code_lyoko_quest_for_infinity_krab.glb", "megatank.glb": "megatank__open.glb",
+    "ice_sector.glb": "ice_sector_wip.glb", "mountain_sector.glb": "lyoko_mountain_sector.glb",
+    "tower.glb": "code_lyoko_-_tower.glb",
+}
+_ARENA_LOCAL = {"tower.glb": "tower-outside.glb", "ice_sector.glb": "ice-map.glb",
+                "mountain_sector.glb": "mountain-map.glb", "desert_sector.glb": "desert-map.glb"}
+
+
 def _static_path(url_path: str) -> str | None:
     """Resolve a /static/... path safely inside STATIC (up to 4 clean path segments)."""
     if not url_path.startswith("/static/"):
@@ -36,6 +53,14 @@ def _static_path(url_path: str) -> str | None:
     parts = rel.split("/")
     if len(parts) > 4 or any(not p or p in (".", "..") for p in parts):
         return None
+    if parts[:2] == ["models", "arena"]:
+        if len(parts) != 3 or not re.fullmatch(r"[a-zA-Z0-9_-]+\.glb", parts[2]):
+            return None
+        name = parts[2]
+        original = os.path.realpath(os.path.join(_ARENA_DIR, _ARENA_ALIASES.get(name, name)))
+        if os.path.dirname(original) == _ARENA_DIR and os.path.isfile(original):
+            return original
+        parts = ["models", "lyoko", _ARENA_LOCAL.get(name, name)]
     cand = os.path.realpath(os.path.join(_STATIC_REAL, *parts))
     if cand == _STATIC_REAL or os.path.commonpath([_STATIC_REAL, cand]) != _STATIC_REAL:
         return None
@@ -167,7 +192,7 @@ def make_handler(node):
             if not self._allowed():
                 return
             p = urllib.parse.urlparse(self.path).path
-            if p.startswith("/static/models/lyoko/"):
+            if p.startswith(("/static/models/lyoko/", "/static/models/arena/")):
                 sp = _static_path(p)
                 if sp is None:
                     return self._send(404, b"", "text/plain")
@@ -180,6 +205,13 @@ def make_handler(node):
                 return
             u = urllib.parse.urlparse(self.path)
             p = u.path
+            if p == "/games/last-one-standing/":
+                revision, page = los.client.read()
+                los.client.check(revision)
+                return self._send(200, page, "text/html; charset=utf-8", {
+                    "Content-Security-Policy": los.POLICY, "X-Content-Type-Options": "nosniff",
+                    "Referrer-Policy": "no-referrer", "X-Game-Revision": revision,
+                })
             if p in ("/", "/index.html"):
                 return self._file(os.path.join(STATIC, "index.html"), headers={"Content-Security-Policy": PAGE_CSP})
             if p.startswith("/static/"):
@@ -286,6 +318,11 @@ def make_handler(node):
                         j["r"], j.get("s") or {}, j.get("ev") or (),
                         mon_sync=j.get("mon"), finish=j.get("fin"), round_no=j.get("n"),
                     )
+                    return self._json({"ok": ok, "t": node.hub.host_now(j["r"])})
+                if u.path == "/api/gc/pals":
+                    j = json.loads(body)
+                    ok = node.hub.pals_post(j["r"], j.get("s") or {}, j.get("ev") or (),
+                                            world=j.get("w"), finish=j.get("fin"), round_no=j.get("n"))
                     return self._json({"ok": ok, "t": node.hub.host_now(j["r"])})
                 if u.path == "/api/gc":
                     return self._json(game_action(node.hub, json.loads(body)))

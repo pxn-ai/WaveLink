@@ -4,7 +4,7 @@
 const GC_TITLES = {
   lyoko: {
     title: "Code <em>Lyoko</em>", genre: "3D action", players: "1–4 players", extra: "5 sectors",
-    copy: "Face off in PvP or team up against XANA across the five sectors of Lyoko.",
+    copy: "Face off in PvP, take on XANA or race through Arena checkpoints with your team.",
   },
   race: {
     title: "Slot <em>Rush</em>", genre: "Combat racing", players: "2–4 players", extra: "5 locations",
@@ -13,6 +13,14 @@ const GC_TITLES = {
   uno: {
     title: "UNO", genre: "Card game", players: "2–4 players", extra: "Classic rules",
     copy: "Match a colour or number, turn the tables with a Wild, and call UNO before your last card.",
+  },
+  pals: {
+    title: "Element <em>Pals</em>", genre: "Co-op platformer", players: "1–4 players", extra: "8 levels",
+    copy: "Stack up, combine elemental powers and carry the key to the door. Playing solo? Swap between two pals.",
+  },
+  los: {
+    title: "Last One <em>Standing</em>", genre: "Battle royale", players: "1–24 players", extra: "Solo & online",
+    copy: "Glide onto a voxel island, gear up and stay ahead of the storm. Play against bots or join a server.",
   },
 };
 const GC_ORDER = Object.keys(GC_TITLES);
@@ -24,19 +32,23 @@ const GC_PAD = gcIcon("M8 5h8q4 0 5 6l1 6q0 4-4 1l-3-3H9l-3 3q-4 3-4-1l1-6q1-6 5
 
 GC.home = function () {
   GC.focus = null;
+  GC.localGame = null;
   GC.inviting = false;
   GC.warriorRoom = null;
   GC.render();
 };
 GC.choose = function (g) {
   GC.game = g;
-  GC.inviting = true;
+  GC.localGame = g === "los" ? g : null;
+  GC.inviting = !GC.localGame;
   GC.render();
 };
 
 function gameArt(g, sector = 255, warrior = null) {
   if (g === "uno") return `<div class="gc-art velvet" aria-hidden="true"><div class="gc-fan">${UNO.fanHtml()}</div></div>`;
   if (g === "race") return `<div class="gc-art speedway" aria-hidden="true"><canvas></canvas></div>`;
+  if (g === "pals") return '<div class="gc-art meadow" aria-hidden="true"><canvas></canvas></div>';
+  if (g === "los") return '<div class="gc-art island" aria-hidden="true"></div>';
   const image = GC_SECTOR_ART[sector];
   return `<div class="gc-art cyberspace${image ? " landscape" : ""}" aria-hidden="true"
       ${image ? `style="background-image:url('/static/sectors/${image}')"` : ""}>
@@ -61,7 +73,7 @@ GC.renderHome = function () {
             <h2>${t.title}</h2>
             <div class="gc-facts">${GC_PLAYERS} ${t.players}<i></i>${t.extra}</div>
             <p>${t.copy}</p>
-            <button type="button" class="gc-cta" data-act="lobby" data-g="${g}">Open lobby ${GC_NEXT}</button>
+            <button type="button" class="gc-cta" data-act="lobby" data-g="${g}">${g === "los" ? "Open game" : "Open lobby"} ${GC_NEXT}</button>
           </div>
         </article>`;
       }).join("")}
@@ -115,9 +127,10 @@ GC.center = function (game) {
   for (const card of home.querySelectorAll(".gc-game")) {
     const g = card.dataset.game;
     const offset = GC_ORDER.indexOf(g) - GC_ORDER.indexOf(game);
-    const pos = Math.abs(offset) === 2 ? -Math.sign(offset) : offset;
+    const n = GC_ORDER.length;
+    const pos = offset - n * Math.round(offset / n);
     // Recycle the far card behind the incoming and outgoing slides.
-    card.classList.toggle("recycle", Math.abs(Number(card.dataset.pos) - pos) === 2);
+    card.classList.toggle("recycle", Math.abs(Number(card.dataset.pos) - pos) > n / 2);
     card.dataset.pos = pos;
     card.classList.toggle("current", pos === 0);
     card.setAttribute("aria-hidden", String(pos !== 0));
@@ -198,7 +211,8 @@ function setupScreen(g, step, panel, sector = 255, warrior = null) {
   const caption = body.querySelector(".gc-caption");
   const name = warrior !== null ? GC.charName(warrior)
     : step === "race" ? GC.biomeName(sector) : step === "sector" ? GC.sectorName(sector) : GC.snap.games[g];
-  const detail = warrior !== null ? GC.lyokoLoadout(warrior)
+  const detail = warrior !== null ? (GC.current()?.o?.mode === GC_ARENA
+    ? GC.mods.arena.loadout(warrior) : GC.lyokoLoadout(warrior))
     : step === "race" ? "Race location" : step === "sector" ? "Starting sector" : GC_TITLES[g].genre;
   const text = `<strong>${esc(name)}</strong><span>${esc(detail)}</span>`;
   if (caption.innerHTML !== text) caption.innerHTML = text;
@@ -231,7 +245,7 @@ GC.renderInvites = function () {
     ${avatarHtml(c.addr, "gc-av")}<span>${esc(c.name)}</span>
     <input type="checkbox" value="${+c.addr}" data-contact="${+c.addr}" ${selected.has(c.addr) ? "checked" : ""}>
   </label>`).join("");
-  const solo = !selected.size && g === "lyoko";
+  const solo = !selected.size && (g === "lyoko" || g === "pals");
   const invites = GC.roomsHtml(g);
   const panel = `<div class="gc-genre">${esc(GC.snap.games[g])}</div><h3>Game Lobby</h3>
     ${invites ? `<div class="gc-rooms">${invites}</div>` : ""}
@@ -239,7 +253,9 @@ GC.renderInvites = function () {
     <div class="pick">${list || '<p class="note">No other stations are online. Players will appear here when they connect.</p>'}</div>
     <button class="gc-cta go" data-act="invite" data-g="${g}" ${selected.size || solo ? "" : "disabled"}>
       ${solo ? "Play solo" : selected.size ? "Send invites" : "Select players"} ${GC_NEXT}</button>
-    <p class="note">${g === "lyoko" ? "Play XANA solo or invite up to three players for either mode." : "Invite one to three players to start a game."}</p>`;
+    <p class="note">${g === "lyoko" ? "Play XANA or Arena solo. Invite players to unlock PvP." : g === "pals"
+      ? "Play solo with a buddy or invite up to three players. Pick your pal and level next."
+      : "Invite one to three players to start a game."}</p>`;
   setupScreen(g, "invite", panel);
   $("#gcBody").querySelectorAll(".pick input").forEach(input => input.onchange = () => {
     if (!input.checked) selected.delete(+input.value);
@@ -261,7 +277,8 @@ GC.invite = async function (g) {
 
 function choices(name, key, items, value, disabled = []) {
   const buttons = items.map(([id, label, col]) => {
-    const tag = key === "lobby-lychar" ? `<i style="--wc:${col}"></i>` : "";
+    const tag = key === "lobby-pachar" ? `<img src="${PALS.portrait(id, 32)}" alt="" width="32" height="32">`
+      : key === "lobby-lychar" ? `<i style="--wc:${col}"></i>` : "";
     return `<button data-${key}="${id}" aria-pressed="${id === value}" ${disabled.includes(id) ? "disabled" : ""}>${tag}${esc(label)}</button>`;
   }).join("");
   return `<div class="gc-label">${name}</div><div class="gc-options" role="group" aria-label="${name}">${buttons}</div>`;
@@ -272,7 +289,8 @@ function playerRoster(r) {
     const st = r.st[a] || "invited";
     const syncing = r.g !== "uno" && st === "joined" && a !== r.h && !r.sync?.[a];
     const state = syncing ? "Syncing…" : a === r.h ? "Host" : st === "joined" ? "Joined" : GC_STATUS[st] || st;
-    const char = r.g === "lyoko" && st === "joined" ? GC.charName(r.o.chars?.[a]) : "";
+    const char = st !== "joined" ? "" : r.g === "lyoko" ? GC.charName(r.o.chars?.[a])
+      : r.g === "pals" ? GC.palsCharName(r.o.chars?.[a]) : "";
     return `<li class="${esc(st)}">${avatarHtml(a, "gc-av")}
       <span>${esc(GC.name(r, a))}${a === GC.me() ? " (you)" : ""}</span>
       <small>${char} ${char ? "· " : ""}${esc(state)}</small></li>`;
@@ -283,12 +301,13 @@ GC.renderLobby = function (r) {
   const me = GC.me(), host = r.h === me, g = r.g, o = r.o || {};
   const joined = r.seats.filter(a => r.st[a] === "joined");
   const xana = g === "lyoko" && o.mode === 1;
+  const minimum = xana || (g === "lyoko" && o.mode === GC_ARENA) || g === "pals" ? 1 : 2;
   const synced = g === "uno" || joined.every(a => a === r.h || r.sync?.[a]);
-  const ready = joined.length >= (xana ? 1 : 2) && synced;
-  const sector = g === "race" ? o.biome ?? 255 : o.sector ?? 255;
+  const ready = joined.length >= minimum && synced;
+  const sector = g === "race" ? o.biome ?? 255 : g === "pals" ? o.level ?? 0 : o.sector ?? 255;
   const rid = esc(r.r), tag = `data-r="${rid}"`;
   let title = esc(GC.snap.games[g]), step = g, content = "", warrior = null;
-  let note = host ? (joined.length < (xana ? 1 : 2) ? "Waiting for another player to join."
+  let note = host ? (joined.length < minimum ? "Waiting for another player to join."
     : !synced ? "Waiting for the players’ clocks to sync."
     : joined.length < r.seats.length ? "Only players who have joined will start." : "")
     : `${GC.name(r, r.h)} will start the game.`;
@@ -309,15 +328,24 @@ GC.renderLobby = function (r) {
       ? choices("Location", "biome", GC_BIOMES.map(([id,,name]) => [id,name]), sector)
         + choices("Laps", "laps", [2,3,5].map(n => [n,String(n)]), o.laps)
       : `<p>${esc(GC.biomeName(sector))} · ${esc(o.laps)} laps</p>`;
+  } else if (g === "pals") {
+    const pal = o.chars?.[me] ?? 0;
+    title = "Choose your pal";
+    content = choices("Your pal", "lobby-pachar", PA_CHARS.map((c, i) => [i, c.name]), pal)
+      + `<p class="note"><b>${esc(PA_CHARS[pal].power)}</b> · ${esc(PA_CHARS[pal].what)}</p>`
+      + (host ? choices("Level", "lobby-palv", PA_LEVELS.map((level, i) => [i, GC.palsLevelName(i)]), sector)
+        : `<p>Level ${esc(GC.palsLevelName(sector))}</p>`);
+    if (joined.length === 1 && host && !note) note = "Press Q to swap between your two pals.";
   } else if (g === "lyoko" && host && GC.warriorRoom !== r.r) {
     title = "Choose a sector";
     step = "sector";
     const description = !o.mode ? "Last warrior standing wins. Towers are locked."
+      : o.mode === GC_ARENA ? "Advance through checkpoints, defeat the citadel guards and hold F at the Way Tower before its stability runs out."
       : sector === 4 ? "Defend the Core or escort Aelita to the Interface."
       : sector === 255 ? "Take on XANA alone or with your team."
       : "Protect Aelita and escort her to the activated tower.";
     content = choices("Sector", "lobby-lysec", GC_LYOKO_SECTORS, sector)
-      + (sector === 4 ? '<button class="gc-tour" data-act="tour" data-ly-tour>Tour Carthage · 20s</button>' : "")
+      + (sector === 4 && o.mode !== GC_ARENA ? '<button class="gc-tour" data-act="tour" data-ly-tour>Tour Carthage · 20s</button>' : "")
       + choices("Mode", "lobby-lymode", GC_LYOKO_MODES, o.mode, r.seats.length === 1 ? [0] : [])
       + `<p class="note">${description}${r.seats.length === 1 ? " PvP needs another player." : ""}</p>`;
     actions = `<button class="gc-cta" data-act="warriors" ${tag}>Choose warrior ${GC_NEXT}</button>` + end;
@@ -339,7 +367,7 @@ GC.renderLobby = function (r) {
     <div class="acts">${actions}</div>`;
   setupScreen(g, step, panel, sector, warrior);
 
-  const options = {biome:"biome",laps:"laps",lobbyLymode:"mode",lobbyLysec:"sector",lobbyLychar:"char"};
+  const options = {biome:"biome",laps:"laps",lobbyLymode:"mode",lobbyLysec:"sector",lobbyLychar:"char",lobbyPachar:"char",lobbyPalv:"level"};
   $("#gcBody").querySelectorAll(".gc-options button").forEach(b => b.onclick = async () => {
     const [key, value] = Object.entries(b.dataset)[0];
     const field = options[key];

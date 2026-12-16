@@ -27,9 +27,11 @@ EVENT_POSITIONS = frozenset({"devirt", "edevirt", "virt", "pickup", "mon_cast", 
 def position_scale(values):
     return WIDE_POSITION if any(abs(float(x)) > 327.67 for x in values) else NARROW_POSITION
 
-MODES = ("PvP", "XANA")
+MODES = ("PvP", "XANA", "Arena")
 MODE_PVP = 0
 MODE_COOP = 1
+MODE_ARENA = 2
+TEAM_MODES = (MODE_COOP, MODE_ARENA)
 
 SECTORS = ("Forest", "Desert", "Ice", "Mountain", "Sector 5")
 SECTOR_RANDOM = 255
@@ -51,7 +53,10 @@ FIELDS = (
 VEHICLES = {0: 0, 2: 2, 3: 1, 4: 4}  # Odd, Yumi, Ulrich, William
 
 
-def valid_pickup(event, char_id):
+def valid_pickup(event, char_id, mode=None):
+    if mode == MODE_ARENA and event["k"] == "pickup":
+        # Arena has shared vehicle pads and a life refill.
+        return 0 <= event["v2"] <= 3
     return event["k"] != "pickup" or event["v2"] == 3 or event["v2"] == VEHICLES.get(char_id)
 
 

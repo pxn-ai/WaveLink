@@ -147,7 +147,6 @@
 .lobby .gc-label { margin: 21px 0 10px; color: #c2cee6; font-size: 12px; }
 .gc-label span { float: right; color: var(--tint); }
 .gc-options { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
-.gc-options[aria-label="Mode"] { grid-template-columns: 1fr 1fr; }
 #gc .gc-options button { min-height: 44px; background: #edf5ff0b; border-radius: 11px; border: 1px solid #c9dcfd2e;
   font-size: 14px; font-weight: 600; padding: 8px 5px; line-height: 1.24; overflow-wrap: anywhere; }
 .gc-options i { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--wc); margin-right: 6px; }
@@ -276,4 +275,38 @@
   .gc-copy h2 em { display: inline; }
   .gc-copy h2 { font-size: 5.5vw; }
   .gc-copy p { margin: 8px 0; }
+}
+
+/* Five games share a circular track. Park the two distant cards out of reach. */
+.gc-game[data-pos="-2"] { --x: calc(-200% - 2 * var(--gutter)); }
+.gc-game[data-pos="2"] { --x: calc(200% + 2 * var(--gutter)); }
+.gc-game:is([data-pos="-2"], [data-pos="2"]) { opacity: 0; pointer-events: none; }
+.gc-home[data-current="pals"], .gc-home .p-pals, .gc-setup.p-pals { --tint: #9cffbd; }
+.gc-home[data-current="los"], .gc-home .p-los { --tint: #ffda69; }
+#gc .gc-options [data-lobby-lymode="2"][aria-pressed="true"] { --tint: #ffd18c; }
+.ly-wsub { font-size: 11px; color: #94c8e8; letter-spacing: .04em; text-transform: uppercase; }
+.gc-game.p-pals h2, .gc-game.p-los h2 { font-size: min(6.55vw, 12vh); }
+.gc-game.p-los h2 { font-size: min(6.2vw, 11vh); }
+.gc-game.p-los h2, .gc-game.p-pals h2 { text-shadow: 0 .06em .18em #08162d66; }
+.gc-art.island { background: #302350 url("/static/sectors/last-one-standing.jpg") center / cover; }
+.gc-art.meadow { background: linear-gradient(#67cafa, #e1ffeb 72%, #7cca72); }
+.meadow canvas { display: block; width: 100%; height: 100%; }
+.gc-game.p-pals::before, .gc-game.p-los::before {
+  background: linear-gradient(90deg, #051126f5, #0c1a39c9 32%, #0c1a3900 65%), linear-gradient(0deg,#03163370,transparent 40%);
+}
+.lobby.pals .gc-options { grid-template-columns: repeat(2,minmax(0,1fr)); }
+.lobby.pals .gc-options[aria-label="Your pal"] { grid-template-columns: repeat(4,minmax(0,1fr)); }
+#gc .gc-options [data-lobby-pachar] { display: grid; justify-items: center; gap: 5px; }
+#gc .gc-options [data-lobby-palv] { text-align: left; padding-inline: 12px; }
+.los-room { flex: 1; display: flex; flex-direction: column; min-height: 0; background: #0d1422; color: white; }
+.los-room iframe { flex: 1; width: 100%; min-height: 0; border: 0; }
+.los-room .gc-bar { background: #0b111c; }
+.los-room .gc-back { display: flex; gap: 7px; align-items: center; }
+@media (max-width: 700px) and (orientation: portrait), (max-width: 580px) and (min-height: 431px) {
+  .gc-game.p-pals::before, .gc-game.p-los::before { background: linear-gradient(0deg, #040917 10%, #04091aed 46%, transparent 68%); }
+  .gc-game.p-pals h2, .gc-game.p-los h2 { font-size: min(9.4vw, 6vh); }
+  .gc-game.p-los h2 em { display: block; }
+  .step-pals .lobby { max-height: 72%; }
+  .los-room .gc-title { display: none; }
+  .los-room .gc-back { margin-right: auto; }
 }

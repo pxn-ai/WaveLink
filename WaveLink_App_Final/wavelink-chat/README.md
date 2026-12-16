@@ -25,7 +25,7 @@ compiles it with `grcc`, runs it, and attaches its link layer and web UI to the 
  │ files · emoji · themes · radio│
  │ dashboard (constellation,     │
  │ spectrum, counters)           │
- │ game center: UNO, Slot Rush   │
+ │ Game Picker and game lobbies  │
  └──────────────┬────────────────┘
  ┌──────────────┴────────────────┐
  │ Application    node.py        │  message envelope, AES-256-GCM, group fan-out, read receipts,
@@ -57,7 +57,7 @@ compiles it with `grcc`, runs it, and attaches its link layer and web UI to the 
 | Error correction (extra) | **LDPC** (3GPP 5G NR base graph 1) on every payload, soft-decision min-sum decoding; extended **Golay (24,12)** on the header. **2.9× goodput** on a 14 dB link, ~9 dB coding gain at rate ½ (section 2.2) |
 | ACK-based reliable delivery | Selective-repeat ARQ: cumulative + selective (SACK) acknowledgements, fast loss detection, timeouts, duplicate detection. With TD-CDMA the ACKs ride in the slot headers and a group message is acknowledged by every member |
 | Payloads: text, images, audio | Text with an emoji palette; photos at a chosen quality (480, 640 or 1280 px WebP/JPEG, or the original); voice notes or audio files at a chosen quality (Opus 12 or 24 kb/s, or as recorded); plus any file, each cancellable from either end |
-| Application | Chat with 1:1 chats, an "Everyone" group, delivery and read ticks, messages in the order they were sent, new-message highlights, profile pictures shared over the air, per-station themes, wallpapers and sounds, mobile layout/keyboard sync (section 4.2), tic-tac-toe, and a **game center** with **UNO** and **Slot Rush** (a 5-biome real-time street race with RF pickups, 3 cameras including Bird's-Eye, live read-only Spectator Mode, and mobile touch controls), each for 2–4 stations (section 4.1) |
+| Application | Chat with 1:1 chats, an "Everyone" group, delivery and read ticks, messages in the order they were sent, new-message highlights, profile pictures shared over the air, per-station themes, wallpapers and sounds, mobile layout/keyboard sync (section 4.2), tic-tac-toe, and the **Game Picker** with **UNO**, **Slot Rush**, **Code Lyoko**, **Element Pals** and **Last One Standing** (section 4.1) |
 | **Bonus**: encryption | `--key <passphrase>` → AES-256-GCM, scrypt KDF, addresses authenticated as AAD; unencrypted messages refused |
 | **Bonus**: priority handling | 4 classes (control/ACK > urgent ⚡ > normal > bulk media); urgent text overtakes an image in the sender's next slot |
 | **Bonus**: graphical dashboard | Radio panel: constellation, spectrum, Eb/N0, chip SNR, CFO, counters, queues, links; the TD-CDMA slot plan, timing (TX → RX offset, clock drift, late bursts), the relay switch and routes, group-message ACKs per member |
@@ -433,7 +433,7 @@ Two ways to share the air, chosen with `--mac` (every station must use the same 
   fits into those padded slots the plan is not changed at all). A cycle longer than 700 ms gets its data slots
   shortened in proportion.
 - **Game mode** (`--game-mode on`, the default; it is the lead's switch). While a Slot Rush race is on (and nobody
-  plays Code Lyoko, whose packets are bigger), every racer's slot is its header plus one car update and everybody
+  plays Code Lyoko or Element Pals, whose packets are bigger), every racer's slot is its header plus one car update and everybody
   else's just a header, and the cycle is not padded to 100 ms: each car updates once per cycle. Racers say so in a
   *game* section of their headers (older stations skip it), and the lead knows its own races' players at once.
   - *A second code.* The car update goes out on code 5 (`GAME_CODE`) *at the same time* as the header on code 0,
@@ -781,19 +781,44 @@ timestamp, group, filename and mime type.
 ### 4.1 Game Picker and Game Lobby
 
 Open **Game Picker** with the gamepad button in the chat list. Swipe horizontally, use the trackpad,
-or press **←** and **→** to browse. Select the centre game or press **Enter** to open its **Game Lobby**.
-Choose up to three online stations and press **Send invites**. In the chat list or an open conversation,
-choose **Join** or **Not now** on an invitation, or **Watch** on a live match. These actions are also
-available in the game’s lobby, where you can reopen an existing room.
+or press **←** and **→** to browse. Select the centre game or press **Enter** to open it.
 
-| Game | Players | After invitations |
+For WaveLink games, choose up to three online stations in **Game Lobby** and press **Send invites**.
+In chat or the lobby, choose **Join** or **Not now** on an invitation, or **Watch** on a live match.
+Code Lyoko and Element Pals also offer **Play solo** when no stations are selected.
+
+| Game | Players | How to start |
 |---|---|---|
 | **UNO** | 2–4 | The host starts once another player joins. |
-| **Slot Rush** | 2–4 | The host chooses a location and 2, 3 or 5 laps. The backdrop previews the location. |
-| **Code Lyoko** | 1–4 | The host chooses a starting sector and **PvP** or **XANA**. Everyone chooses a warrior, then the host starts. **Play solo** goes straight to XANA setup. |
+| **Slot Rush** | 2–4 | The host chooses a location and 2, 3 or 5 laps. |
+| **Code Lyoko** | 1–4 | Choose a sector and **PvP**, **XANA** or **Arena**, then choose a warrior. PvP needs at least two players. |
+| **Element Pals** | 1–4 | Each player chooses a pal. The host picks one of eight levels. |
+| **Last One Standing** | 1–24 | **Open game** goes to the original menu for solo play against bots or an online match. |
 
-PvP needs at least two players. In XANA, each warrior can be used once. The mode numbers on the radio
-remain 0 for PvP and 1 for XANA. Slot Rush and Lyoko wait for the joined stations to synchronise clocks.
+**Code Lyoko** uses mode 0 for PvP, 1 for XANA and 2 for Arena. XANA keeps its mission rules
+and one use per warrior. Arena uses the December 8 co-op expedition. Unlock checkpoints, clear the
+citadel guards and hold **F** at the Way Tower before its stability runs out. The station serves the
+original Arena models from `Wavelink_chat_dec_8` in this repository and falls back to local models
+or procedural geometry when a model is unavailable.
+
+**Element Pals** requires teamwork to carry the key to the door. Use **A/D** to move, **Space** to
+jump and **E** for a power. In solo play, press **Q** to swap between your two pals. The host can
+restart or switch levels from **Levels**. Slot Rush, Code Lyoko and Element Pals synchronise
+station clocks before multiplayer games.
+
+**Last One Standing** runs in an isolated frame. Solo matches work offline. Online play uses the
+original WebSocket server independently of WaveLink radio rooms. To host, run `npm ci` and
+`npm start -w server` in [last-one-standing](https://github.com/pxn-ai/last-one-standing).
+Enter the host address in the game menu, for example `ws://192.168.1.20:8787`.
+
+The [build workflow](https://github.com/pxn-ai/last-one-standing/actions/workflows/wavelink-client.yml)
+builds each push to `main`, tests a solo match in Chromium and publishes the client to
+`wavelink-client`. WaveLink ships a tested build in `wavelink/web/last-one-standing.zip`.
+Opening the game starts a background check at most once every five minutes per station process.
+WaveLink verifies both files against the GitHub commit, then replaces `build/last-one-standing.zip`
+atomically. A successful update takes effect the next time you return to the picker and open the game.
+If the update fails, the installed game stays available. Set `WAVELINK_LOS_OFFLINE=1` before starting
+WaveLink to skip update checks.
 
 The menu code lives in `wavelink/web/static/`. `games.js` routes room events, `game-picker.js` builds the
 screens, and `game-picker.css` styles them. `game-preview.js` uses the shell and tunnel meshes from
@@ -1356,6 +1381,9 @@ python3 -m tests.test_tdma_phy     # the time slots' timing base: bursts on exac
                                    # the TX -> RX offset under clock drift, TX underruns and lost RX buffers
 python3 -m tests.test_edge         # TD-CDMA edge cases on the simulated air (30-50 min; --quick is shorter;
                                    # or pick some: test_edge 3 9 12). Table below
+python3 -m unittest tests.test_game_picker  # Arena, game assets, offline client and sync checks
+python3 -m tests.test_pals         # Element Pals game messages, rooms and spectators
+node tests/pals_core_test.js       # Element Pals levels, physics and puzzle rules
 python3 -m tests.test_uno          # UNO rules engine: every rule, a player leaving, 300 random games (always 108 cards)
 python3 -m tests.test_games 3      # game center over the simulated air, 2-4 stations: UNO, a player leaving,
                                    # a race, and Spectator Mode (0-DGRAM race spectator, zero-leak UNO + handover)
