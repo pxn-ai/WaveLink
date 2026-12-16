@@ -8,7 +8,7 @@ Tests:
      - Read-only 3D Spectator discovery, live state/monster reception, 0-DGRAM isolation, non-seated rejection
   3. Playwright Desktop (1280x800) + Mobile (390x844 touch):
      - Zero external CDN requests, zero page errors, zero 404 console errors
-     - Three-column Game Center poster, Co-op WebGL render & HUD, Spectator Follow/Orbit
+     - Game Picker, XANA WebGL render & HUD, Spectator Follow/Orbit
      - Hybrid `.glb` loader (absent procedural fallback + live temporary valid `.glb` load)
      - Mobile touch controls (>= 44 px, auto-hide & input zeroing on Chat/Radio open)
 
@@ -442,6 +442,21 @@ def part2_rf_air():
 
 
 # ============================================================================ 3. Playwright Desktop + Mobile + GLB
+async def _start_solo(page, sector, warrior):
+    await page.click(".current [data-act=lobby]")
+    await page.click(".lobby.lyoko .go")
+    await page.wait_for_selector("[data-lobby-lymode='1'][aria-pressed=true]")
+    assert await page.is_disabled("[data-lobby-lymode='0']")
+    await page.click(f"[data-lobby-lysec='{sector}']")
+    await page.wait_for_selector(f"[data-lobby-lysec='{sector}'][aria-pressed=true]")
+    await page.wait_for_selector(".gc-scene .landscape")
+    await page.click("[data-act=warriors]")
+    await page.click(f"[data-lobby-lychar='{warrior}']")
+    await page.wait_for_selector(f"[data-lobby-lychar='{warrior}'][aria-pressed=true]")
+    await page.wait_for_selector(".warrior.ready canvas")
+    await page.click(".lobby.lyoko .primary")
+
+
 async def _browser_checks(base_a, base_b, base_c, alice, bob, carol):
     from playwright.async_api import async_playwright
 
@@ -483,19 +498,22 @@ async def _browser_checks(base_a, base_b, base_c, alice, bob, carol):
             three_rev = await da.evaluate("THREE.REVISION")
             check("Three.js r160 + GLTFLoader loaded offline in browser", three_rev == "160", three_rev)
 
-            # Open Game Center & check 3-column layout
             await da.click("#gcBtn")
-            await da.wait_for_selector(".poster.p-lyoko")
-            cols = await da.evaluate("getComputedStyle(document.querySelector('.gc-home')).gridTemplateColumns.split(' ').length")
-            check("Game Center renders all 3 game posters side-by-side on desktop", cols == 3, f"cols={cols}")
+            await da.wait_for_selector(".gc-game.current .carthage.ready canvas")
+            widths = await da.evaluate("""Array.from(document.querySelectorAll('.gc-game'), game => {
+                const b = game.getBoundingClientRect();
+                return (Math.min(innerWidth,b.right)-Math.max(0,b.left))/innerWidth;
+            }).sort((a,b) => a-b)""")
+            check("Picker shows one game and two narrow previews", len(widths) == 3
+                  and 0 < widths[0] <= widths[1] < .12 and widths[2] > .75, widths)
+            check("Picker keeps invitations and options out of view",
+                  await da.locator(".pick, .gc-options, .invite, .gc-radiobtn").count() == 0)
+            for key, game in [("ArrowRight", "race"), ("ArrowRight", "uno"), ("ArrowRight", "lyoko")]:
+                await da.keyboard.press(key)
+                await da.wait_for_selector(f".current[data-game={game}]")
 
             # Solo Co-op launch with Aelita + Desert Sector (verifies bright sky + sandstone spires/arches)
-            await da.click(".poster.p-lyoko [data-lymode='1']")
-            await da.click(".poster.p-lyoko [data-lychar='1']")
-            await da.click(".poster.p-lyoko [data-lysec='1']")
-            await da.click(".poster.p-lyoko .go")
-            await da.wait_for_selector(".lobby.lyoko .primary")
-            await da.click(".lobby.lyoko .primary")
+            await _start_solo(da, sector=1, warrior=1)
             await da.wait_for_function("() => !!LYOKO.state && document.querySelectorAll('#lyWName').length === 1", timeout=15000)
             await da.wait_for_function("""() => {
               const st = LYOKO.state;
@@ -578,6 +596,7 @@ async def _browser_checks(base_a, base_b, base_c, alice, bob, carol):
             # Spectator watches Alice's Co-op room in 3D from Carol's desktop page
             await da.evaluate("cancelAnimationFrame(LYOKO.state.animId)")
             await dc.click("#gcBtn")
+            await dc.click(".gc-activity [data-g=lyoko]")
             await dc.wait_for_selector(".live-row .watch", timeout=15000)
             await dc.click(".live-row .watch")
             await dc.wait_for_function("() => !!LYOKO.state && LYOKO.state.spec === true && LYOKO.state.worldReady", timeout=60000, polling=100)
@@ -711,13 +730,15 @@ async def _browser_checks(base_a, base_b, base_c, alice, bob, carol):
             track_page(mb, "mob-b")
             await mb.goto(base_b)
             await mb.click("#gcBtn")
-            await mb.wait_for_selector(".poster.p-lyoko")
-            await mb.click(".poster.p-lyoko [data-lymode='1']")
-            await mb.click(".poster.p-lyoko [data-lychar='0']")
-            await mb.click(".poster.p-lyoko [data-lysec='4']")
-            await mb.click(".poster.p-lyoko .go")
-            await mb.wait_for_selector(".lobby.lyoko .primary")
-            await mb.click(".lobby.lyoko .primary")
+            await mb.wait_for_selector(".current[data-game=lyoko]")
+            # A swipe beginning on a child element should move one game without opening a lobby.
+            for start, end, expected in [(285, 90, "race"), (90, 285, "lyoko")]:
+                await mb.mouse.move(start, 450)
+                await mb.mouse.down()
+                await mb.mouse.move(end, 450, steps=8)
+                await mb.mouse.up()
+                await mb.wait_for_selector(f".current[data-game={expected}]")
+            await _start_solo(mb, sector=4, warrior=0)
             await mb.wait_for_function("() => LYOKO.state?.worldReady && !LYOKO.state.travel?.locked && !!document.querySelector('#lyTouch')", timeout=60000, polling=100)
 
             mob_check = await mb.evaluate("""(() => {
@@ -792,13 +813,7 @@ async def _coop_overhaul_checks(base):
             await pg.goto(base)
             await pg.wait_for_function("() => typeof LYOKO !== 'undefined'", timeout=15000)
             await pg.click("#gcBtn")
-            await pg.wait_for_selector(".poster.p-lyoko")
-            await pg.click(".poster.p-lyoko [data-lymode='1']")
-            await pg.click(".poster.p-lyoko [data-lychar='1']")
-            await pg.click(".poster.p-lyoko [data-lysec='0']")
-            await pg.click(".poster.p-lyoko .go")
-            await pg.wait_for_selector(".lobby.lyoko .primary")
-            await pg.click(".lobby.lyoko .primary")
+            await _start_solo(pg, sector=0, warrior=1)
             await pg.wait_for_function("""() => { const st = LYOKO.state;
               return st && st.worldReady && st.warriors[0].model?.source === "glb" && st.warriors[0].transition?.done; }""",
                                        timeout=60000)

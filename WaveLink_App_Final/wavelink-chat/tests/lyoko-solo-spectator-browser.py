@@ -31,6 +31,7 @@ try:
             c["start_ui"](h,urls[0],1,4,"KEY_RUN")
         h.screenshot(path=out/"01-solo-host.png")
         g.bring_to_front()
+        g.click(".gc-activity [data-g=lyoko]")
         g.locator(".live-row").filter(has_text="Code Lyoko").locator(".watch").click(timeout=30000)
         g.wait_for_function("""() => {
           const s=LYOKO.state;return s?.spec && s.worldReady && s.sector===4 && !!s.carthage &&
@@ -51,10 +52,11 @@ try:
         if not g.evaluate("!!LYOKO.state?.spec"):
             g.click("#gcBtn")
             g.wait_for_function("""() => LYOKO.state?.spec ||
-                !!document.querySelector('.live-row .watch')""",timeout=30000)
+                !!document.querySelector('.gc-activity [data-g=lyoko]')""",timeout=30000)
             # A retained Watching session mounts directly on opening Game
             # Center; otherwise reopen its Live Now card.
             if not g.evaluate("!!LYOKO.state?.spec"):
+                g.click(".gc-activity [data-g=lyoko]")
                 g.locator(".live-row").filter(has_text="Code Lyoko").locator(".watch").click(timeout=30000)
         g.wait_for_function("() => LYOKO.state?.spec && LYOKO.state.worldReady && LYOKO.state.sector===4",timeout=40000)
         g.screenshot(path=out/"03-reopened-spectator.png")

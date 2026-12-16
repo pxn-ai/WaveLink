@@ -108,7 +108,8 @@ balcony.
 Sector 5 (Carthage)
 -------------------
 
-Select Sector 5 in the Game Center. Tour · 20s plays the camera path from the
+Open Code Lyoko in Game Picker and play solo or send invitations. Select
+Sector 5. Tour Carthage · 20s plays the camera path from the
 Blender fly-through. The viewpoint menu holds any of the seven showcase
 cameras while the scene continues to animate. Skip, Close or Escape returns
 to setup. A match starts in the Arena.

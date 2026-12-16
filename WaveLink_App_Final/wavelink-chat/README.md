@@ -778,11 +778,26 @@ timestamp, group, filename and mime type.
   a sender whose transfer failed tells the receiver to drop the partial message.
 - **History:** stored in `data/node<N>/history.jsonl`, with media files in `data/node<N>/media/`.
 
-### 4.1 Game center (`wavelink/games/`)
+### 4.1 Game Picker and Game Lobby
 
-The gamepad button at the top of the chat list opens the game center. It has two games, each for 2, 3 or 4
-stations, played with the keyboard on desktop or dedicated multi-touch / tap controls on mobile, plus live read-only
-spectating for non-playing stations:
+Open **Game Picker** with the gamepad button in the chat list. Swipe horizontally, use the trackpad,
+or press **←** and **→** to browse. Select the centre game or press **Enter** to open its **Game Lobby**.
+Choose up to three online stations and press **Send invites**. An invited player can open the game’s
+invite in the picker and choose **Join**. Use the same lobby to reopen a room or watch a live match.
+
+| Game | Players | After invitations |
+|---|---|---|
+| **UNO** | 2–4 | The host starts once another player joins. |
+| **Slot Rush** | 2–4 | The host chooses a location and 2, 3 or 5 laps. The backdrop previews the location. |
+| **Code Lyoko** | 1–4 | The host chooses a starting sector and **PvP** or **XANA**. Everyone chooses a warrior, then the host starts. **Play solo** goes straight to XANA setup. |
+
+PvP needs at least two players. In XANA, each warrior can be used once. The mode numbers on the radio
+remain 0 for PvP and 1 for XANA. Slot Rush and Lyoko wait for the joined stations to synchronise clocks.
+
+The menu code lives in `wavelink/web/static/`. `games.js` routes room events, `game-picker.js` builds the
+screens, and `game-picker.css` styles them. `game-preview.js` uses the shell and tunnel meshes from
+the Blender export in `models/lyoko/carthage/` for the picker and Random. The five fixed backgrounds
+live in `sectors/`. The greeting uses the warrior’s rig in a separate preview scene.
 
 | | UNO | Slot Rush |
 |---|---|---|
@@ -791,14 +806,13 @@ spectating for non-playing stations:
 | On the air | Reliable game messages (ARQ), one view per player per move; sanitized public state (`uno_pub`) for spectators | One unacknowledged 28-byte datagram per car per cycle (+13 B/event), in its station's slot, on the broadcast code; spectators listen passively with zero extra RF airtime |
 | Look | Plum velvet table with brass trim, original card faces set in Lilita One | 5 static 512 px-tiled biomes (`Neon Rain City`, `PCB Speedway`, `AWGN Desert`, `Carrier Peak`, `Sunset Coast`), custom per-biome vehicles, Chakra Petch HUD |
 
-**Rooms, Live Now & Spectator Mode.** Pick players on a game's poster (and biome/laps for Slot Rush) and press *Invite*. The others get an invitation (a toast, a dot on the
-gamepad icon and a card in the game center) and press *Join*; the host starts once at least one has joined (stations
-that haven't answered stay out). Invitations, answers, the lobby, the start and the end go as `gc` messages:
+**Rooms, Live Now & Spectator Mode.** Players who have yet to answer an invitation stay out when the host starts.
+Invitations, answers, the lobby, the start and the end go as `gc` messages:
 reliable, sent at high priority so they overtake chat and file traffic, and not stored in the chat history. A player
 who leaves is announced and the game goes on without them. When a game is active, the host broadcasts compact public `gc` `live` announcements on broadcast code 0 (on start, host handover, rematch, every ~5 s, and in reply to a lightweight `spectate_req`; stale entries expire locally after ~10 s), populating a **Live Now** list with a one-click **Watch** button on any non-seated station:
 - **Slot Rush spectators** read the existing code-0 `DGRAM` stream directly—adding **zero extra steady-state RF airtime**, never transmitting car datagrams or running local hit detection, and never affecting finish timers or rematches. The spectator view starts in **Bird's-Eye** mode framing the whole track, with scroll/pinch zoom and drag/touch pan, `Full Track` (`F`), click/tap-to-follow on any car or leaderboard row, and an `Auto-Chase` (`V`) toggle.
 - **UNO spectators** receive code-0 `uno_pub` updates containing only public table state (card counts, discard top, active colour/direction, turn, scores, away status)—strictly stripped of all player hands, deck order, and the hidden host-handover copy. On the host, `hub.py` enforces seat-membership checks so any move or action intent from a non-seated address is rejected and ignored. Leaving spectator mode is local and never disrupts active players.
-**Chat** in the game center's top bar (with the number of
+**Chat** in the lobby or in-game top bar (with the number of
 unread messages) opens a panel at the side: pick a chat, read, and send, while the game or spectator view goes on behind it. Keys typed
 in the panel never reach the game or spectator camera (so typing "d" or "v" doesn't draw a UNO card or toggle follow); in the race your car rolls on without
 steering while you type, and the other stations keep hearing it. <kbd>Esc</kbd> closes the panel. The **+** button
@@ -845,7 +859,7 @@ know yet are recognised as older and it steps down.
 - Mobile touch controls (`@media (hover: none) and (pointer: coarse)` only): horizontally scrollable fanned hand with scroll-snap, tap-to-select / tap-again-to-play cards, a `≥44 px` action bar (`Play`, `Draw`, `Keep`, `UNO!`, `Catch`, `Deal`), and a 2×2 Wild colour grid with desktop `<kbd>` badges hidden.
 
 **Slot Rush.**
-- **Five procedural biomes & vehicles.** The host picks a biome on the room poster (`0` Neon Rain City, `1` PCB Speedway with copper traces and ZYNQ-7020 / AD9361 / LDPC ICs, `2` AWGN Desert dunes and salt-flat canyon, `3` Carrier Peak alpine switchbacks and relay towers, `4` Sunset Coast synthwave ocean highway, or `255` Random resolved deterministically by the host alongside the track seed). Every station bakes the exact same track and static biome scenery offline into 512 px tiles with a 2 px overlap. Each biome sets distinct local 120 Hz handling multipliers (acceleration, grip, drag, turn rate) and renders a matching Canvas 2D vehicle silhouette sharing the exact same collision hitbox—zero changes to the on-air packet format or network geometry.
+- **Five procedural biomes & vehicles.** The host picks a biome after inviting players (`0` Neon Rain City, `1` PCB Speedway with copper traces and ZYNQ-7020 / AD9361 / LDPC ICs, `2` AWGN Desert dunes and salt-flat canyon, `3` Carrier Peak alpine switchbacks and relay towers, `4` Sunset Coast synthwave ocean highway, or `255` Random resolved deterministically by the host alongside the track seed). Every station bakes the exact same track and static biome scenery offline into 512 px tiles with a 2 px overlap. Each biome sets distinct local 120 Hz handling multipliers (acceleration, grip, drag, turn rate) and renders a matching Canvas 2D vehicle silhouette sharing the exact same collision hitbox—zero changes to the on-air packet format or network geometry.
 - Each station runs its own car's physics at 120 steps per second in the browser and posts the car's state to its
   station with every frame (up to 60 times a second; the web server sends its answers without Nagle's 40 ms
   delay), so the state a car update takes at the last moment is at most a frame old. The station keeps the last one (with the lap start, best lap and event counter), so a
@@ -947,7 +961,7 @@ your own name or picture):
 | Sounds | sound effects on or off, volume; background music (four built-in loops or your own MP3) with its own volume | profile.json; an uploaded MP3 stays on this station (`data/node<N>/music.*`) |
 | Photos and audio | choose the quality each time, or always send at a default | profile.json |
 | Slot Rush | north-up, chase, or bird's-eye camera | profile.json |
-| Buttons | Game center, Radio and Settings next to your name, or in a bar with their names at the bottom of the chat list | profile.json |
+| Buttons | Game Picker, Radio and Settings next to your name, or in a bar with their names at the bottom of the chat list | profile.json |
 
 Each station keeps its own settings, so two people at two stations can have different looks.
 

@@ -44,21 +44,27 @@ def main():
                 page.click("#gcBtn")
                 pages.append(page)
             a,b,c=pages
-            for sel in ("[data-lymode='0']","[data-lychar='2']","[data-lysec='4']"):
-                a.click(".poster.p-lyoko "+sel)
-            a.locator(".poster.p-lyoko .pick label").filter(has_text="Bob").click()
-            a.click(".poster.p-lyoko .go")
+            a.click(".current [data-act=lobby]")
+            a.locator(".lobby.lyoko .pick label").filter(has_text="Bob").click()
+            a.click(".lobby.lyoko .go")
+            for sel in ("[data-lobby-lymode='0']", "[data-lobby-lysec='4']", "[data-act=warriors]", "[data-lobby-lychar='2']"):
+                a.click(sel)
+                if sel.startswith("[data-lobby-"):
+                    a.wait_for_selector(sel+"[aria-pressed=true]")
+            b.click(".gc-activity [data-g=lyoko]")
             b.locator(".invite",has_text="Code Lyoko").locator(".yes").click()
             b.click("[data-lobby-lychar='0']")
             b.wait_for_selector("[data-lobby-lychar='0'][aria-pressed=true]")
+            a.wait_for_function("() => GC.current()?.o.chars[2] === 0")
             a.click(".lobby.lyoko .primary[data-act=start]",timeout=20000)
             for page in (a,b):
                 wait(page,"s?.worldReady && s.mode===0 && s.sector===4 && !s.travel?.locked && w?.grounded && !w.virtT && w.model?.source==='glb'",45000)
                 assert observe(page,"!s.sector5 && !s.allyAelita && !s.monsters.length && !s.freeRoam && s.renderer.getContext().getError()===0")
                 assert page.locator("#lyArrow").is_hidden(), page.locator("#lyArrowTxt").text_content()
             a.screenshot(path=out/"01-start.png")
-            print("PvP through Game Center invite, Join, Warrior picker, Virtualize",flush=True)
+            print("PvP through Game Lobby, Join, warrior selection and Start game",flush=True)
             print("Positions",*[observe(pg,"s.warriors.map(q=>[q.charId,q.x,q.y,q.z,q.hp])") for pg in (a,b)],flush=True)
+            c.click(".gc-activity [data-g=lyoko]")
             c.locator(".live-row").filter(has_text="Code Lyoko").locator(".watch").click()
             c.wait_for_function("() => LYOKO.state?.spec && LYOKO.state?.worldReady",timeout=30000)
             c.click("#lySpecBar [data-cam='0']")

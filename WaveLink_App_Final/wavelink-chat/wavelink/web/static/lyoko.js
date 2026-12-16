@@ -158,60 +158,6 @@ function lyRegisterSfx() {
   });
 }
 
-// ------------------------------------------------------------------ 2D Poster & Lobby Backdrop
-LYOKO.backdrop = function (c, w, h, t, sectorOpt = 255) {
-  const sec = LY_SECTORS[sectorOpt >= 0 && sectorOpt < 5 ? sectorOpt : 4];
-  const grd = c.createLinearGradient(0, 0, 0, h);
-  grd.addColorStop(0, "#020814");
-  grd.addColorStop(0.55, "#07162e");
-  grd.addColorStop(1, "#03101e");
-  c.fillStyle = grd;
-  c.fillRect(0, 0, w, h);
-
-  // Digital Sea perspective grid
-  const hor = h * 0.62;
-  const accent = "#" + sec.edge.toString(16).padStart(6, "0");
-  c.save();
-  c.strokeStyle = accent;
-  c.globalAlpha = 0.22;
-  c.lineWidth = 1;
-  for (let i = -8; i <= 8; i++) {
-    c.beginPath();
-    c.moveTo(w * 0.5 + i * 16, hor);
-    c.lineTo(w * 0.5 + i * 95, h);
-    c.stroke();
-  }
-  const shift = (t * 0.55) % 1;
-  for (let j = 0; j < 10; j++) {
-    const p = (j + shift) / 10;
-    const y = hor + p * p * (h - hor);
-    c.beginPath();
-    c.moveTo(0, y);
-    c.lineTo(w, y);
-    c.stroke();
-  }
-
-  // Spinning Carthage wireframe core
-  const cx = w * 0.52, cy = h * 0.34, rad = Math.min(w, h) * 0.24;
-  c.translate(cx, cy);
-  c.globalAlpha = 0.38;
-  for (let r = 0; r < 5; r++) {
-    c.beginPath();
-    const ang = t * 0.35 + r * 0.62;
-    c.ellipse(0, 0, Math.abs(Math.cos(ang)) * rad + 8, rad, r * 0.2, 0, Math.PI * 2);
-    c.stroke();
-  }
-  c.globalAlpha = 0.72;
-  c.fillStyle = accent;
-  c.font = "700 11px monospace";
-  for (let k = 0; k < 14; k++) {
-    const bx = Math.sin(k * 7.3 + t * 0.4) * rad * 1.1;
-    const by = ((k * 31 + t * 24) % (rad * 1.5)) - rad * 0.75;
-    c.fillText((k + Math.floor(t * 3)) % 2 === 0 ? "10110" : "01001", bx, by);
-  }
-  c.restore();
-};
-
 // ------------------------------------------------------------------ Three.js Cel Materials, Shaders & Models
 function makeToonGradient() {
   const T = window.THREE;
@@ -902,7 +848,7 @@ LYOKO.show = function (room, box) {
     <div class="ly-hud">
       <div class="ly-tl">
         <div class="ly-card">
-          <div class="ly-wname"><span id="lyWName">—</span><span id="lyModeTag">${mode === 1 ? "CO-OP" : "PVP"}</span></div>
+          <div class="ly-wname"><span id="lyWName">—</span><span id="lyModeTag">${mode === 1 ? "XANA" : "PvP"}</span></div>
           <div class="ly-lpbar" id="lyLpWrap" role="meter" aria-label="Life Points" aria-valuemin="0" aria-valuemax="100" aria-valuenow="100"><i id="lyLpBar" style="width:100%"></i></div>
           <div class="ly-lptxt"><span title="Life Points"><b id="lyLpVal">100</b> LP</span><span id="lyVeh">—</span></div>
           <div id="lyRideHint" hidden></div>
@@ -2576,11 +2522,11 @@ LYOKO.showResults = function (res) {
     <td>${r.score}</td>
   </tr>`).join("");
   const acts = st.spec
-    ? `<button type="button" class="primary" data-act="unwatch" data-r="${esc(st.rid)}">Back to Game Center</button>`
+    ? `<button type="button" class="primary" data-act="unwatch" data-r="${esc(st.rid)}">Back to Game Picker</button>`
     : st.isHost
       ? `<button type="button" class="primary" data-act="start" data-r="${esc(st.rid)}">Play Again</button>
-         <button type="button" class="gc-ghost" data-act="home">Game Center</button>`
-      : `<button type="button" class="gc-ghost" data-act="home">Game Center</button>`;
+         <button type="button" class="gc-ghost" data-act="home">Game Picker</button>`
+      : `<button type="button" class="gc-ghost" data-act="home">Game Picker</button>`;
   st.dom.modal.innerHTML = `<div class="box">
     <h3 id="lyResultTitle">${esc(title)}</h3>
     ${verdict ? `<strong>${esc(verdict)}</strong>` : ""}

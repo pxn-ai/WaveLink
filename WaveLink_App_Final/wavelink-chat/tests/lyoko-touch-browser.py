@@ -27,9 +27,8 @@ try:
         touch=ctx.new_cdp_session(page)
         with fixed_match_seed(8):
             page.goto(f"http://127.0.0.1:{port}")
-            for sel in ("#gcBtn",".poster.p-lyoko [data-lymode='1']",
-                        ".poster.p-lyoko [data-lychar='1']",".poster.p-lyoko [data-lysec='0']",
-                        ".poster.p-lyoko .go",".lobby.lyoko .primary"):
+            for sel in ("#gcBtn", ".current [data-act=lobby]", ".lobby.lyoko .go",
+                        "[data-lobby-lymode='1']", "[data-lobby-lysec='0']", "[data-act=warriors]", "[data-lobby-lychar='1']", ".lobby.lyoko .primary"):
                 page.click(sel,timeout=15000)
             # Stage a cleared round to isolate input from approaching monsters.
             page.wait_for_function("""() => {

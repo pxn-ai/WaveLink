@@ -33,84 +33,6 @@
 .gc-ghost:hover { background: rgba(255,255,255,.08); }
 .gc-body { flex: 1; min-height: 0; position: relative; display: flex; flex-direction: column; }
 
-/* ------------------------------------------------------------------ home: posters (UNO, Slot Rush, Code Lyoko) */
-.gc-home { flex: 1; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); min-height: 0; }
-.poster { position: relative; overflow: hidden; display: flex; flex-direction: column; justify-content: flex-end;
-  padding: clamp(16px, 2.2vw, 34px); min-height: 0; isolation: isolate; }
-.poster h2 { margin: 0 0 6px; font-weight: 400; line-height: .95; }
-.poster .tag { margin: 0 0 14px; max-width: 34ch; font-size: 14px; opacity: .86; }
-.poster .pick { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
-.poster .pick label { display: inline-flex; align-items: center; gap: 7px; padding: 6px 11px 6px 8px;
-  border-radius: 999px; cursor: pointer; user-select: none; border: 1px solid transparent; font-size: 14px; }
-.poster .pick input { appearance: none; width: 18px; height: 18px; border-radius: 50%; margin: 0;
-  border: 2px solid currentColor; display: grid; place-items: center; }
-.poster .pick input:checked::after { content: ""; width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
-.poster .pick .none { opacity: .7; font-size: 13.5px; }
-.poster .row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-.poster .go { border: 0; border-radius: 999px; padding: 10px 20px; font-weight: 700; }
-.poster .go:disabled { opacity: .45; cursor: not-allowed; }
-.poster .hint { font-size: 12.5px; opacity: .72; }
-.laps { display: inline-flex; border-radius: 999px; overflow: hidden; }
-.laps button { border: 0; padding: 7px 11px; background: transparent; color: inherit; }
-.biomes { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 10px; font-family: "Chakra Petch", var(--ui); }
-.biomes button { border: 1px solid rgba(63, 230, 255, .32); background: rgba(13, 15, 21, .62); color: inherit;
-  border-radius: 999px; padding: 5px 10px; font-size: 12px; line-height: 1.25; }
-.biomes button[aria-pressed="true"] { border-color: var(--sodium); background: rgba(255, 171, 64, .2);
-  color: var(--sodium-hot); box-shadow: 0 0 14px rgba(255, 171, 64, .25); }
-
-/* UNO poster: velvet under a lamp, brass rail along the bottom */
-.poster.p-uno { background:
-    radial-gradient(120% 70% at 50% 18%, rgba(255, 200, 140, .22), transparent 60%),
-    repeating-linear-gradient(115deg, rgba(255,255,255,.018) 0 2px, transparent 2px 5px),
-    linear-gradient(180deg, var(--plum-700), var(--plum-900) 70%, var(--plum-950));
-  color: var(--ivory); border-right: 2px solid var(--brass-500); }
-.poster.p-uno h2 { font-family: "Cardface", var(--ui); font-size: clamp(54px, 6.2vw, 108px); color: var(--brass-200);
-  text-shadow: 0 3px 0 var(--brass-700), 0 10px 30px rgba(0,0,0,.45); }
-.poster.p-uno .pick label { background: rgba(0,0,0,.22); border-color: rgba(220, 184, 102, .35); }
-.poster.p-uno .pick label:has(input:checked) { border-color: var(--brass-400); background: rgba(196, 154, 63, .18); }
-.poster.p-uno .go { background: linear-gradient(180deg, var(--brass-200), var(--brass-500)); color: var(--plum-950); }
-.poster.p-uno .fan { position: absolute; top: 12%; left: 50%; width: 1px; height: 1px; z-index: -1; }
-.poster.p-uno .fan .card { position: absolute; left: -48px; top: 0; transform-origin: 50% 240%; }
-
-/* race poster: rain over a night street, sodium lamps, one neon sign */
-.poster.p-race { background: var(--asphalt); color: #e9eef7; border-right: 2px solid rgba(63, 230, 255, .25); }
-.poster.p-race canvas.bg { position: absolute; inset: 0; width: 100%; height: 100%; z-index: -1; }
-.poster.p-race h2 { font-family: "Chakra Petch", var(--ui); font-weight: 700; font-size: clamp(38px, 4.6vw, 78px);
-  text-transform: none; color: #fff; text-shadow: 0 0 18px rgba(63, 230, 255, .55), 0 0 2px #fff; }
-.poster.p-race h2 em { font-style: normal; color: var(--sodium); text-shadow: 0 0 22px rgba(255, 171, 64, .6); }
-.poster.p-race .tag, .poster.p-race .pick, .poster.p-race .row { font-family: "Chakra Petch", var(--ui); }
-.poster.p-race .pick label { background: rgba(13, 15, 21, .6); border-color: rgba(63, 230, 255, .3); }
-.poster.p-race .pick label:has(input:checked) { border-color: var(--neon-cyan); color: var(--neon-cyan); }
-.poster.p-race .go { background: var(--sodium); color: #1a1006; box-shadow: 0 0 24px rgba(255, 171, 64, .45); }
-.poster.p-race .laps { border: 1px solid rgba(255, 171, 64, .5); }
-.poster.p-race .laps button[aria-pressed="true"] { background: var(--sodium); color: #1a1006; }
-
-/* Code Lyoko poster: Supercomputer deep navy, digital cyan & X.A.N.A. crimson */
-.poster.p-lyoko { background: #050c19; color: #e9f7ff; }
-.poster.p-lyoko canvas.bg { position: absolute; inset: 0; width: 100%; height: 100%; z-index: -1; }
-.poster.p-lyoko h2 { font-family: "Chakra Petch", var(--ui); font-weight: 700; font-size: clamp(38px, 4.6vw, 78px);
-  color: #fff; text-shadow: 0 0 18px rgba(0, 229, 255, .55), 0 0 2px #fff; }
-.poster.p-lyoko h2 em { font-style: normal; color: #00e5ff; text-shadow: 0 0 22px rgba(0, 229, 255, .7); }
-.poster.p-lyoko .tag, .poster.p-lyoko .pick, .poster.p-lyoko .row { font-family: "Chakra Petch", var(--ui); }
-.poster.p-lyoko .pick label { background: rgba(5, 12, 26, .68); border-color: rgba(0, 229, 255, .32); }
-.poster.p-lyoko .pick label:has(input:checked) { border-color: #00e5ff; color: #00e5ff; }
-.poster.p-lyoko .go { background: linear-gradient(135deg, #00e5ff, #3b82f6); color: #03101d;
-  box-shadow: 0 0 24px rgba(0, 229, 255, .42); }
-.ly-opts { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; font-family: "Chakra Petch", var(--ui); }
-.ly-modes, .ly-chars, .ly-sectors { display: flex; flex-wrap: wrap; gap: 5px; }
-.ly-opts button { border: 1px solid rgba(0, 229, 255, .32); background: rgba(6, 13, 28, .72); color: #e9f7ff;
-  border-radius: 999px; padding: 4px 10px; font-size: 12px; line-height: 1.25; display: inline-flex; align-items: center; gap: 5px; }
-.ly-opts button i { width: 8px; height: 8px; border-radius: 50%; background: var(--wc, #00e5ff); box-shadow: 0 0 8px var(--wc, #00e5ff); }
-.ly-opts button[aria-pressed="true"] { border-color: #00e5ff; background: rgba(0, 229, 255, .22); color: #fff;
-  box-shadow: 0 0 12px rgba(0, 229, 255, .3); }
-.ly-modes button[data-lymode="1"][aria-pressed="true"],
-.ly-modes button[data-lobby-lymode="1"][aria-pressed="true"] {
-  border-color: #ff385c; background: rgba(255, 56, 92, .24); box-shadow: 0 0 12px rgba(255, 56, 92, .32);
-}
-
-/* invitations and open rooms, floating over the posters */
-.gc-dock { position: absolute; left: 50%; top: 62px; transform: translateX(-50%); z-index: 4; display: flex;
-  flex-direction: column; gap: 8px; width: min(560px, calc(100% - 32px)); }
 .invite { display: flex; align-items: center; gap: 12px; padding: 10px 12px 10px 16px; border-radius: 14px;
   background: rgba(20, 14, 22, .92); border: 1px solid rgba(246, 227, 180, .3); box-shadow: 0 10px 30px rgba(0,0,0,.45);
   backdrop-filter: blur(6px); }
@@ -131,48 +53,6 @@
 .spec-badge { display: inline-block; vertical-align: middle; margin-right: 8px; padding: 2px 9px; border-radius: 999px;
   font-family: var(--ui); font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase;
   background: rgba(63, 230, 255, .16); color: var(--neon-cyan); border: 1px solid rgba(63, 230, 255, .5); }
-
-/* ------------------------------------------------------------------ lobby */
-.lobby { margin: auto; width: min(520px, calc(100% - 32px)); padding: 26px 26px 20px; border-radius: 22px;
-  position: relative; z-index: 2; }
-.lobby h3 { margin: 0 0 4px; font-weight: 400; font-size: 34px; line-height: 1.05; }
-.lobby .sub { margin: 0 0 18px; opacity: .78; }
-.lobby ul { list-style: none; margin: 0 0 18px; padding: 0; display: flex; flex-direction: column; gap: 6px; }
-.lobby li { display: flex; align-items: center; gap: 12px; padding: 9px 12px; border-radius: 12px; }
-.lobby li .nm { flex: 1; font-weight: 600; }
-.lobby li .st { font-size: 13px; opacity: .85; }
-.lobby li .dot { width: 10px; height: 10px; border-radius: 50%; background: currentColor; opacity: .35; }
-.lobby li.joined .dot { opacity: 1; }
-.lobby .acts { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
-.lobby .acts .primary { border: 0; border-radius: 999px; padding: 10px 22px; font-weight: 700; }
-.lobby .acts .primary:disabled { opacity: .45; cursor: not-allowed; }
-.lobby .note { font-size: 13px; opacity: .75; margin-top: 12px; }
-.lobby.uno { background: linear-gradient(180deg, var(--plum-800), var(--plum-900)); border: 2px solid var(--brass-500);
-  box-shadow: 0 0 0 6px rgba(0,0,0,.25), 0 30px 80px rgba(0,0,0,.5); }
-.lobby.uno h3 { font-family: "Cardface", var(--ui); color: var(--brass-200); }
-.lobby.uno li { background: rgba(0,0,0,.2); }
-.lobby.uno li.joined { color: var(--brass-200); }
-.lobby.uno .primary { background: linear-gradient(180deg, var(--brass-200), var(--brass-500)); color: var(--plum-950); }
-.lobby.race { background: rgba(10, 12, 18, .88); border: 1px solid rgba(63, 230, 255, .35); font-family: "Chakra Petch", var(--ui);
-  box-shadow: 0 0 40px rgba(63, 230, 255, .12), 0 30px 80px rgba(0,0,0,.6); }
-.lobby.race h3 { font-weight: 700; color: #fff; }
-.lobby.race li { background: rgba(255,255,255,.04); }
-.lobby.race li.joined { color: var(--neon-cyan); }
-.lobby.race .primary { background: var(--sodium); color: #1a1006; }
-.lobby.lyoko { background: rgba(6, 13, 28, .9); border: 1px solid rgba(0, 229, 255, .42); font-family: "Chakra Petch", var(--ui);
-  box-shadow: 0 0 42px rgba(0, 229, 255, .18), 0 30px 80px rgba(0,0,0,.65); }
-.lobby.lyoko h3 { font-weight: 700; color: #00e5ff; text-shadow: 0 0 12px rgba(0, 229, 255, .4); }
-.lobby.lyoko li { background: rgba(0, 229, 255, .06); }
-.lobby.lyoko li.joined { color: #9cf2ff; }
-.lobby.lyoko .primary { background: linear-gradient(135deg, #00e5ff, #3b82f6); color: #03101d; }
-.ly-wtag { display: inline-block; margin-left: 8px; padding: 1px 8px; border-radius: 999px; font-size: 11px;
-  font-weight: 700; border: 1px solid var(--wc, #00e5ff); color: #fff; background: rgba(0,0,0,.35); }
-.lobby-lyopts { margin-bottom: 12px; }
-.lobby-bg { position: absolute; inset: 0; }
-.lobby-bg.uno { background: radial-gradient(90% 70% at 50% 30%, var(--plum-700), var(--plum-950)); }
-.lobby-bg.race { background: var(--asphalt); }
-.lobby-bg.lyoko { background: #050c19; }
-.lobby-bg canvas { width: 100%; height: 100%; display: block; }
 
 /* ------------------------------------------------------------------ UNO table */
 .uno-room { flex: 1; position: relative; display: flex; flex-direction: column; min-height: 0;
@@ -582,17 +462,7 @@
 #gcBtn .dot { position: absolute; top: 6px; right: 6px; width: 9px; height: 9px; border-radius: 50%; background: var(--warn);
   box-shadow: 0 0 0 2px var(--side); }
 
-@media (max-width: 1079px) {
-  .gc-home { grid-template-columns: 1fr 1fr; grid-template-rows: auto auto; overflow-y: auto; }
-  .poster.p-lyoko { grid-column: 1 / -1; min-height: 360px; border-top: 2px solid rgba(0, 229, 255, .25); }
-}
-
 @media (max-width: 760px) {
-  .gc-home { grid-template-columns: 1fr; grid-template-rows: auto auto auto; overflow-y: auto; }
-  .poster { min-height: max(390px, 46vh); }
-  .poster.p-uno { border-right: 0; border-bottom: 3px solid var(--brass-500); }
-  .poster.p-race { border-right: 0; border-bottom: 2px solid rgba(63, 230, 255, .25); }
-  .poster.p-lyoko { grid-column: auto; border-top: 0; }
   .seat.left { left: 1%; } .seat.right { right: 1%; }
   .uno-scores { display: none; }
   .hud .board:not(.spec-board) { display: none; }
@@ -622,20 +492,7 @@
     justify-content: center;
   }
   .gc-bar .gc-ghost { padding: 6px 12px; }
-  .gc-home {
-    overflow-y: auto;
-    overflow-x: hidden;
-    overscroll-behavior-y: contain;
-    touch-action: pan-y;
-    -webkit-overflow-scrolling: touch;
-  }
   .invite .yes, .invite .no, .invite .open, .invite .watch { min-height: 44px; }
-  .lobby {
-    max-height: calc(var(--app-height, 100dvh) - 76px);
-    overflow-y: auto;
-    overscroll-behavior-y: contain;
-    touch-action: pan-y;
-  }
   .lobby .acts button, .race-results .acts button { min-height: 44px; }
 
   /* ---------------- Slot Rush active + spectator touch controls ---------------- */
@@ -945,7 +802,6 @@
 }
 
 @media (hover: none) and (pointer: coarse) and (max-height: 500px) {
-  .poster { justify-content: flex-start; padding-top: 56px; padding-bottom: 16px; min-height: 340px; }
   .uno-table { margin: 0 14px; border-width: 8px; }
   .uno-scores { display: none; }
   .uno-bar {
@@ -1136,10 +992,6 @@
 
 /* Keep the objective between the LP card and the scoreboard. */
 .ly-loadout { color: #b8edff; font-size: 12px; line-height: 1.35; }
-.poster.p-lyoko { overflow-y: auto; justify-content: safe flex-end; }
-.lobby.lyoko { max-height: calc(100% - 88px); overflow-y: auto; }
-.lobby.lyoko li .nm, .lobby.lyoko .sub, .lobby.lyoko .note { overflow-wrap: anywhere; }
-.lobby.lyoko li .st { max-width: 40%; text-align: right; }
 .ly-leave-label { margin-inline-start: .25em; }
 .ly-tl { width: 242px; max-width: calc(100% - 24px); }
 .ly-wname, .ly-lptxt { gap: 6px; }

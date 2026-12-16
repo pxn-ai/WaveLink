@@ -79,10 +79,12 @@ def drive(page, tx, tz, tolerance=1.4, limit=15, mounted_ok=False):
 
 def start_ui(page, url, char, sector, scenario=None, mode=1):
     page.goto(url + (f"/?sector5Scenario={scenario}" if scenario else "/"))
-    for target in ("#gcBtn", f".poster.p-lyoko [data-lymode='{mode}']",
-                   f".poster.p-lyoko [data-lychar='{char}']",
-                   f".poster.p-lyoko [data-lysec='{sector}']", ".poster.p-lyoko .go", ".lobby.lyoko .primary"):
+    for target in ("#gcBtn", ".current [data-act=lobby]", ".lobby.lyoko .go",
+                   f"[data-lobby-lymode='{mode}']", f"[data-lobby-lysec='{sector}']",
+                   "[data-act=warriors]", f"[data-lobby-lychar='{char}']", ".lobby.lyoko .primary"):
         page.click(target,timeout=15000)
+        if target.startswith("[data-lobby-"):
+            page.wait_for_selector(target + "[aria-pressed=true]")
     wait(page, f"s?.worldReady && s.webgl && s.sector==={sector} && w?.charId==={char} && w.model?.source==='glb' && !s.travel?.locked && !w.virtT && !w.protectT")
 
 

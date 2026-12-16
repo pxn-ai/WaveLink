@@ -43,14 +43,18 @@ async def make_room(pages, game, laps=2, biome=0):
     for pg in pages:
         if not await pg.evaluate("GC.open"):
             await pg.click("#gcBtn")
-    await wait_for(host, f"!!document.querySelector('.poster.p-{game} .pick input')", 20, "player list")
+    await host.click(f"[data-page='{game}']")
+    await host.click(f".current [data-act=lobby][data-g='{game}']")
     for k in range(1, len(pages)):
-        await host.click(f".poster.p-{game} .pick label:has-text('{NAMES[k]}')")
+        await host.click(f".lobby.{game} .pick label:has-text('{NAMES[k]}')")
+    await host.click(".lobby .go")
     if game == "race":
-        await host.click(f".poster.p-race .biomes button[data-biome='{biome}']")
-        await host.click(f".poster.p-race .laps button[data-laps='{laps}']")
-    await host.click(f".poster.p-{game} .go")
+        for field, value in (("biome", biome), ("laps", laps)):
+            choice = f".lobby [data-{field}='{value}']"
+            await host.click(choice)
+            await host.wait_for_selector(choice + "[aria-pressed=true]")
     for pg in guests:
+        await pg.click(f".gc-activity [data-g='{game}']")
         await wait_for(pg, "!!document.querySelector('.invite .yes')", 20, "invitation")
         await pg.click(".invite .yes")
     return await host.evaluate("GC.focus")
@@ -253,6 +257,7 @@ async def check_mobile_race(p0, p1, spec, width, height, label):
         await wait_for(pg, f"RACE.root && RACE.rid === '{rid}' && !RACE.spec", 20, "race mounted")
     if not await spec.evaluate("GC.open"):
         await spec.click("#gcBtn")
+    await spec.click(".gc-activity [data-g=race]")
     await wait_for(spec, f"!!document.querySelector(`.live-row .watch[data-r='{rid}']`)", 20, "Live Now race row")
     await spec.click(f".live-row .watch[data-r='{rid}']")
     await wait_for(spec, "RACE.root && RACE.spec && !!RACE.view", 20, "race spectator mounted")
@@ -406,6 +411,7 @@ async def check_mobile_uno(p0, p1, spec, width, height, label):
         await wait_for(pg, "!!(UNO.view && UNO.el && UNO.view.hand.length >= 7)", 20, "UNO dealt")
     if not await spec.evaluate("GC.open"):
         await spec.click("#gcBtn")
+    await spec.click(".gc-activity [data-g=uno]")
     await wait_for(spec, f"!!document.querySelector(`.live-row .watch[data-r='{rid}']`)", 20, "Live Now UNO row")
     await spec.click(f".live-row .watch[data-r='{rid}']")
     await wait_for(spec, "!!document.querySelector('.uno-room.is-spec') && !!UNO.pub", 20, "UNO spectator table")
