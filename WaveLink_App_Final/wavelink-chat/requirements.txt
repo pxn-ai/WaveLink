@@ -1,0 +1,5 @@
+numpy>=1.22
+# optional, only for --key (AES-256-GCM encryption)
+cryptography>=3.4
+# GNU Radio 3.10+ (with gr-iio or gr-uhd) is installed from your OS packages, not pip:
+#   sudo apt install gnuradio

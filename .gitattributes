@@ -1,1 +1,5 @@
+*.glb filter=lfs diff=lfs merge=lfs -text
+
+# The Dec 8 app stores its original models directly in Git.
+Wavelink_chat_dec_8/wavelink/web/static/models/lyoko/*.glb -filter -diff -merge -text
 WaveLink_App_Final/wavelink-chat.zip filter=lfs diff=lfs merge=lfs -text

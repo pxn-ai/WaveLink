@@ -554,9 +554,11 @@ async def start_uno(a, b):
     for pg in (a, b):
         if not await pg.evaluate("GC.open"):
             await pg.click("#gcBtn")
-    await wait_for(a, "!!document.querySelector('.poster.p-uno .pick input')", 20, "UNO poster")
-    await a.click(".poster.p-uno .pick label:has-text('Bob')")
-    await a.click(".poster.p-uno .go")
+    await a.click("[data-page=uno]")
+    await a.click(".current [data-act=lobby]")
+    await a.click(".lobby.uno .pick label:has-text('Bob')")
+    await a.click(".lobby.uno .go")
+    await b.click(".gc-activity [data-g=uno]")
     await wait_for(b, "!!document.querySelector('.invite .yes')", 20, "invitation")
     await b.click(".invite .yes")
     await wait_for(a, "!!document.querySelector('.lobby .primary:not([disabled])')", 30, "lobby")

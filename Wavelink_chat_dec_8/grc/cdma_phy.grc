@@ -1,0 +1,2375 @@
+options:
+  parameters:
+    author: WaveLink
+    catch_exceptions: 'True'
+    category: '[GRC Hier Blocks]'
+    cmake_opt: ''
+    comment: ''
+    copyright: ''
+    description: DS-CDMA BPSK/QPSK/16-QAM/64-QAM physical layer of one station
+    gen_cmake: 'On'
+    gen_linking: dynamic
+    generate_options: no_gui
+    hier_block_src_path: '.:'
+    id: cdma_phy
+    max_nouts: '0'
+    output_language: python
+    placement: (0,0)
+    qt_qss_theme: ''
+    realtime_scheduling: ''
+    run: 'True'
+    run_command: '{python} -u {filename}'
+    run_options: run
+    sizing_mode: fixed
+    thread_safe_setters: ''
+    title: WaveLink Chat - physical layer (ANTSDR E200)
+    window_size: (1400,900)
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [24, 20.0]
+    rotation: 0
+    state: enabled
+
+blocks:
+- name: chip_rate
+  id: variable
+  parameters:
+    comment: ''
+    value: samp_rate / sps
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [632, 24.0]
+    rotation: 0
+    state: enabled
+- name: code_0
+  id: variable
+  parameters:
+    comment: 'code #0 (broadcast)'
+    value: (walsh_table if code_family == 'walsh' else gold_table)[0]
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [48, 376.0]
+    rotation: 0
+    state: enabled
+- name: code_1
+  id: variable
+  parameters:
+    comment: 'code #1 (node 1)'
+    value: (walsh_table if code_family == 'walsh' else gold_table)[1]
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [168, 376.0]
+    rotation: 0
+    state: enabled
+- name: code_2
+  id: variable
+  parameters:
+    comment: 'code #2 (node 2)'
+    value: (walsh_table if code_family == 'walsh' else gold_table)[2]
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [288, 376.0]
+    rotation: 0
+    state: enabled
+- name: code_3
+  id: variable
+  parameters:
+    comment: 'code #3 (node 3)'
+    value: (walsh_table if code_family == 'walsh' else gold_table)[3]
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [408, 376.0]
+    rotation: 0
+    state: enabled
+- name: code_4
+  id: variable
+  parameters:
+    comment: 'code #4 (node 4)'
+    value: (walsh_table if code_family == 'walsh' else gold_table)[4]
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [528, 376.0]
+    rotation: 0
+    state: enabled
+- name: const_16qam
+  id: variable_constellation
+  parameters:
+    comment: 'Gray: index = bits
+
+      (I = bits 0-1, Q = bits 2-3)
+
+      npwr 0.05: soft bits shaped
+
+      for ~13 dB (max-log-like)'
+    const_points: '[(-3-3j), (-3-1j), (-3+3j), (-3+1j), (-1-3j), (-1-1j), (-1+3j),
+      (-1+1j), (3-3j), (3-1j), (3+3j), (3+1j), (1-3j), (1-1j), (1+3j), (1+1j)]'
+    dims: '1'
+    normalization: digital.constellation.POWER_NORMALIZATION
+    npwr: '0.05'
+    precision: '8'
+    rot_sym: '4'
+    soft_dec_lut: None
+    sym_map: '[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]'
+    type: calcdist
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [1232, 264.0]
+    rotation: 0
+    state: enabled
+- name: const_64qam
+  id: variable_constellation
+  parameters:
+    comment: 'Gray: index = bits
+
+      (I = bits 0-2, Q = bits 3-5)
+
+      npwr 0.05: as 16-QAM'
+    const_points: '[(-7-7j), (-7-5j), (-7-1j), (-7-3j), (-7+7j), (-7+5j), (-7+1j),
+      (-7+3j), (-5-7j), (-5-5j), (-5-1j), (-5-3j), (-5+7j), (-5+5j), (-5+1j), (-5+3j),
+      (-1-7j), (-1-5j), (-1-1j), (-1-3j), (-1+7j), (-1+5j), (-1+1j), (-1+3j), (-3-7j),
+      (-3-5j), (-3-1j), (-3-3j), (-3+7j), (-3+5j), (-3+1j), (-3+3j), (7-7j), (7-5j),
+      (7-1j), (7-3j), (7+7j), (7+5j), (7+1j), (7+3j), (5-7j), (5-5j), (5-1j), (5-3j),
+      (5+7j), (5+5j), (5+1j), (5+3j), (1-7j), (1-5j), (1-1j), (1-3j), (1+7j), (1+5j),
+      (1+1j), (1+3j), (3-7j), (3-5j), (3-1j), (3-3j), (3+7j), (3+5j), (3+1j), (3+3j)]'
+    dims: '1'
+    normalization: digital.constellation.POWER_NORMALIZATION
+    npwr: '0.05'
+    precision: '8'
+    rot_sym: '4'
+    soft_dec_lut: None
+    sym_map: '[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19,
+      20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38,
+      39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57,
+      58, 59, 60, 61, 62, 63]'
+    type: calcdist
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [1232, 440.0]
+    rotation: 0
+    state: enabled
+- name: const_bpsk
+  id: variable_constellation
+  parameters:
+    comment: ''
+    const_points: '[1+0j, -1+0j]'
+    dims: '1'
+    normalization: digital.constellation.POWER_NORMALIZATION
+    npwr: '1.0'
+    precision: '8'
+    rot_sym: '2'
+    soft_dec_lut: None
+    sym_map: '[0, 1]'
+    type: calcdist
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [1048, 264.0]
+    rotation: 0
+    state: enabled
+- name: const_qpsk
+  id: variable_constellation
+  parameters:
+    comment: 'Gray: index = bits'
+    const_points: '[1+1j, 1-1j, -1+1j, -1-1j]'
+    dims: '1'
+    normalization: digital.constellation.POWER_NORMALIZATION
+    npwr: '1.0'
+    precision: '8'
+    rot_sym: '4'
+    soft_dec_lut: None
+    sym_map: '[0, 1, 2, 3]'
+    type: calcdist
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [1048, 440.0]
+    rotation: 0
+    state: enabled
+- name: gold_degree
+  id: variable
+  parameters:
+    comment: ''
+    value: '5'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [904, 24.0]
+    rotation: 0
+    state: enabled
+- name: gold_table
+  id: variable
+  parameters:
+    comment: 'codes #0-4: Gold codes
+
+      (31 chips; spread ALOHA)'
+    value: '[[-1, -1, -1, -1, -1, +1, +1, -1, -1, +1, -1, +1, +1, -1, +1, +1, +1,
+      +1, -1, +1, -1, +1, -1, -1, -1, +1, -1, -1, +1, +1, +1], [-1, -1, -1, -1, -1,
+      +1, +1, -1, +1, +1, -1, -1, +1, +1, +1, +1, -1, +1, -1, -1, +1, -1, +1, -1,
+      +1, +1, +1, -1, -1, -1, +1], [-1, -1, +1, -1, -1, -1, -1, -1, -1, +1, -1, -1,
+      +1, +1, -1, +1, -1, +1, +1, +1, -1, +1, +1, +1, +1, +1, +1, +1, -1, -1, -1],
+      [-1, +1, -1, -1, +1, -1, +1, -1, -1, +1, +1, +1, -1, +1, +1, -1, +1, -1, -1,
+      +1, -1, -1, +1, +1, -1, -1, +1, +1, -1, -1, +1], [+1, -1, -1, +1, +1, +1, +1,
+      -1, -1, -1, -1, -1, -1, -1, -1, +1, -1, +1, -1, +1, +1, -1, +1, -1, +1, -1,
+      +1, +1, -1, +1, +1]]'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [344, 256.0]
+    rotation: 0
+    state: enabled
+- name: ldpc_max_iter
+  id: variable
+  parameters:
+    comment: 'LDPC decoder: max
+
+      min-sum iterations
+
+      (stops early when
+
+      all checks pass)'
+    value: '20'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [1384, 104.0]
+    rotation: 0
+    state: enabled
+- name: max_payload
+  id: variable
+  parameters:
+    comment: 'max bytes per burst
+
+      (MAC frame + CRC-32)'
+    value: '1024'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [1184, 24.0]
+    rotation: 0
+    state: enabled
+- name: preamble_bits
+  id: variable
+  parameters:
+    comment: ''
+    value: '48'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [1080, 24.0]
+    rotation: 0
+    state: enabled
+- name: rolloff
+  id: variable
+  parameters:
+    comment: RRC roll-off
+    value: '0.35'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [1296, 24.0]
+    rotation: 0
+    state: enabled
+- name: rrc_taps
+  id: variable
+  parameters:
+    comment: root-raised-cosine chip pulse
+    value: firdes.root_raised_cosine(sps, sps, 1.0, rolloff, 8 * sps + 1)
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [1384, 24.0]
+    rotation: 0
+    state: enabled
+- name: samp_rate
+  id: variable
+  parameters:
+    comment: ANTSDR sample rate (S/s)
+    value: 4e6
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [520, 24.0]
+    rotation: 0
+    state: enabled
+- name: sf
+  id: variable
+  parameters:
+    comment: 'spreading factor = code
+
+      length (Walsh 32, Gold 31)'
+    value: 32 if code_family == 'walsh' else 31
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [800, 24.0]
+    rotation: 0
+    state: enabled
+- name: sps
+  id: variable
+  parameters:
+    comment: samples per chip
+    value: '2'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [712, 24.0]
+    rotation: 0
+    state: enabled
+- name: sym_table
+  id: variable
+  parameters:
+    comment: 'combined table for the TX
+
+      Chunks to Symbols 
+blocks:
+
+      0-1 BPSK, 2-5 QPSK, 6-21 16-QAM,
+
+      22-85 64-QAM'
+    value: list(const_bpsk.points()) + list(const_qpsk.points()) + list(const_16qam.points())
+      + list(const_64qam.points())
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [896, 264.0]
+    rotation: 0
+    state: enabled
+- name: tx_scale
+  id: variable
+  parameters:
+    comment: 'RMS 0.25 per code lane:
+
+      headroom for 16/64-QAM peaks
+
+      and several lanes at once'
+    value: 0.25 / (sum(t * t for t in rrc_taps) / sps) ** 0.5
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [880, 104.0]
+    rotation: 0
+    state: enabled
+- name: walsh_table
+  id: variable
+  parameters:
+    comment: 'codes #0-4: Walsh rows x one
+
+      scrambling sequence (32 chips;
+
+      orthogonal when the bursts
+
+      start together, as in a slot)'
+    value: '[[+1, +1, -1, -1, +1, +1, +1, +1, -1, -1, +1, +1, +1, +1, -1, +1, +1,
+      -1, -1, -1, +1, -1, -1, -1, +1, -1, -1, -1, +1, -1, +1, -1], [+1, +1, -1, -1,
+      -1, -1, -1, -1, +1, +1, -1, -1, +1, +1, -1, +1, +1, -1, -1, -1, -1, +1, +1,
+      +1, -1, +1, +1, +1, +1, -1, +1, -1], [+1, -1, -1, +1, -1, +1, -1, +1, +1, -1,
+      -1, +1, +1, -1, -1, -1, +1, +1, -1, +1, -1, -1, +1, -1, -1, -1, +1, -1, +1,
+      +1, +1, +1], [+1, +1, -1, -1, +1, +1, +1, +1, +1, +1, -1, -1, -1, -1, +1, -1,
+      +1, -1, -1, -1, +1, -1, -1, -1, -1, +1, +1, +1, -1, +1, -1, +1], [+1, -1, -1,
+      +1, +1, -1, +1, -1, +1, -1, -1, +1, -1, +1, +1, +1, +1, +1, -1, +1, +1, +1,
+      -1, +1, -1, -1, +1, -1, -1, -1, -1, -1]]'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [120, 256.0]
+    rotation: 0
+    state: enabled
+- name: antsdr_rx
+  id: iio_pluto_source
+  parameters:
+    affinity: ''
+    alias: ''
+    bandwidth: int(samp_rate)
+    bbdc: 'True'
+    buffer_size: '32768'
+    comment: ''
+    filter: ''
+    filter_source: '''Auto'''
+    fpass: '0'
+    frequency: int(center_freq)
+    fstop: '0'
+    gain1: '''manual'''
+    len_tag_key: ''
+    manual_gain1: rx_gain
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    quadrature: 'True'
+    rfdc: 'True'
+    samplerate: int(samp_rate)
+    type: fc32
+    uri: uri
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [48, 2000.0]
+    rotation: 0
+    state: enabled
+- name: antsdr_tx
+  id: iio_pluto_sink
+  parameters:
+    affinity: ''
+    alias: ''
+    attenuation1: tx_atten
+    bandwidth: int(samp_rate)
+    buffer_size: tx_buffer
+    comment: ''
+    cyclic: 'False'
+    filter: ''
+    filter_source: '''Auto'''
+    fpass: '0'
+    frequency: int(center_freq)
+    fstop: '0'
+    len_tag_key: ''
+    samplerate: int(samp_rate)
+    type: fc32
+    uri: uri
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [2776, 1200.0]
+    rotation: 0
+    state: enabled
+- name: center_freq
+  id: parameter
+  parameters:
+    alias: ''
+    comment: ''
+    hide: none
+    label: Carrier (Hz)
+    short_id: f
+    type: eng_float
+    value: 2.5e9
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [520, 104.0]
+    rotation: 0
+    state: enabled
+- name: code_family
+  id: parameter
+  parameters:
+    alias: ''
+    comment: ''
+    hide: none
+    label: Codes (walsh / gold)
+    short_id: c
+    type: str
+    value: walsh
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [1232, 104.0]
+    rotation: 0
+    state: enabled
+- name: combiner
+  id: epy_block
+  parameters:
+    _source_code: "\"\"\"\nCDMA Burst Combiner\n\nOne input per code lane (chips of\
+      \ complete bursts, tagged with 'packet_len').\nBursts on different codes are\
+      \ added together sample by sample (several links\nactive at once on one carrier\
+      \ = CDMA); bursts on the same code follow each other.\nWhen no lane is sending,\
+      \ zeros are output so the radio always gets a continuous\nstream (the stock\
+      \ 'PDU to Stream' block stops instead, which starves the Pluto sink).\nEach\
+      \ burst is scaled by its 'pwr' tag (dB, transmit power control), which 'PDU\
+      \ to\nTagged Stream' put on its first chip next to 'packet_len'.  A burst with\
+      \ an 'at'\ntag (TD-CDMA time slots) starts exactly at that chip of the output\
+      \ stream; if that\nchip has already been sent the burst is dropped and counted\
+      \ as late (a late burst\nwould land in another station's slot).\n\"\"\"\nimport\
+      \ os\nimport sys\nimport numpy as np\nimport pmt\nfrom gnuradio import gr\n\n\
+      \ndef _project():\n    \"\"\"Make the wavelink package importable (this file\
+      \ is generated into grc/ or build/grc/).\"\"\"\n    here = os.path.dirname(os.path.abspath(globals().get(\"\
+      __file__\", os.path.join(os.getcwd(), \"x\"))))\n    for cand in (here, os.path.join(here,\
+      \ \"..\"), os.path.join(here, \"..\", \"..\"),\n                 os.getcwd(),\
+      \ os.path.join(os.getcwd(), \"..\")):\n        if os.path.isdir(os.path.join(cand,\
+      \ \"wavelink\")):\n            cand = os.path.abspath(cand)\n            if\
+      \ cand not in sys.path:\n                sys.path.insert(0, cand)\n        \
+      \    return True\n    return \"wavelink\" in sys.modules\n\n\ndef _register(node_id,\
+      \ role, obj):\n    try:\n        if _project():\n            from wavelink.grc_phy\
+      \ import register\n            register(node_id, role, obj)\n    except ImportError:\n\
+      \        pass                     # opened in GNU Radio Companion outside the\
+      \ project: ports only\n\nimport collections\n\n\nclass blk(gr.basic_block):\n\
+      \    def __init__(self, node_id=1, codes=(0, 1, 2, 3, 4), chip_rate=2e6, samp_rate=4e6,\n\
+      \                 tx_buffer=65536):\n        self.codes = [int(c) for c in codes]\n\
+      \        gr.basic_block.__init__(self, name=\"CDMA Burst Combiner\",\n     \
+      \                           in_sig=[np.complex64] * len(self.codes), out_sig=[np.complex64])\n\
+      \        self.node_id = int(node_id)\n        self.len_key = pmt.intern(\"packet_len\"\
+      )\n        self.pwr_key = pmt.intern(\"pwr\")\n        self.at_key = pmt.intern(\"\
+      at\")\n        self.lens = [collections.deque() for _ in self.codes]\n     \
+      \   self.bufs = [collections.deque() for _ in self.codes]\n        self.have\
+      \ = [0] * len(self.codes)\n        # produce in large chunks: each Python call\
+      \ has a fixed overhead, so fewer,\n        # bigger calls keep the CPU load\
+      \ low (costs <= 4 ms of TX latency at 2 Mchip/s)\n        self.set_output_multiple(8192)\n\
+      \        self.core = None\n        try:\n            if _project():\n      \
+      \          from wavelink.grc_phy import CombinerCore\n                self.core\
+      \ = CombinerCore(float(chip_rate), int(tx_buffer), float(samp_rate))\n     \
+      \           _register(self.node_id, \"combiner\", self.core)\n        except\
+      \ ImportError:\n            pass\n\n    def forecast(self, noutput_items, ninputs):\n\
+      \        return [0] * ninputs                  # run even when every lane is\
+      \ idle\n\n    def _take(self, i, n):\n        parts, need = [], n\n        while\
+      \ need:\n            b = self.bufs[i][0]\n            if b.size <= need:\n \
+      \               parts.append(self.bufs[i].popleft())\n                need -=\
+      \ b.size\n            else:\n                parts.append(b[:need])\n      \
+      \          self.bufs[i][0] = b[need:]\n                need = 0\n        self.have[i]\
+      \ -= n\n        return np.concatenate(parts)\n\n    def general_work(self, input_items,\
+      \ output_items):\n        for i, x in enumerate(input_items):\n            n\
+      \ = len(x)\n            if not n:\n                continue\n            tags\
+      \ = self.get_tags_in_window(i, 0, n)\n            pwr = {t.offset: pmt.to_double(t.value)\
+      \ for t in tags if pmt.eq(t.key, self.pwr_key)}\n            at = {t.offset:\
+      \ pmt.to_long(t.value) for t in tags if pmt.eq(t.key, self.at_key)}\n      \
+      \      for t in tags:\n                if pmt.eq(t.key, self.len_key):\n   \
+      \                 self.lens[i].append((pmt.to_long(t.value), pwr.get(t.offset,\
+      \ 0.0), at.get(t.offset)))\n            self.bufs[i].append(np.array(x, dtype=np.complex64))\n\
+      \            self.have[i] += n\n            self.consume(i, n)\n           \
+      \ # only complete bursts are scheduled, so a burst is never cut by a gap\n \
+      \           while self.lens[i] and self.have[i] >= self.lens[i][0][0]:\n   \
+      \             length, gain_db, start = self.lens[i].popleft()\n            \
+      \    burst = self._take(i, length)\n                if self.core is not None:\n\
+      \                    self.core.push(self.codes[i], burst, gain_db, at=start)\n\
+      \        out = output_items[0]\n        if self.core is None:\n            out[:]\
+      \ = 0\n        else:\n            self.core.read_into(out)\n        return len(out)\n"
+    affinity: ''
+    alias: ''
+    chip_rate: chip_rate
+    codes: (0, 1, 2, 3, 4)
+    comment: ''
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    node_id: node_id
+    samp_rate: samp_rate
+    tx_buffer: tx_buffer
+  states:
+    _io_cache: ('CDMA Burst Combiner', 'blk', [('node_id', '1'), ('codes', '(0, 1,
+      2, 3, 4)'), ('chip_rate', '2000000.0'), ('samp_rate', '4000000.0'), ('tx_buffer',
+      '65536')], [('0', 'complex', 1), ('1', 'complex', 1), ('2', 'complex', 1), ('3',
+      'complex', 1), ('4', 'complex', 1)], [('0', 'complex', 1)], '', ['codes', 'node_id'])
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [1968, 1196.0]
+    rotation: 0
+    state: enabled
+- name: despreader
+  id: epy_block
+  parameters:
+    _source_code: "\"\"\"\nCDMA Despreader\n\nInput: received samples after the RRC\
+      \ matched filter.\nFor this station's code and the broadcast code (Walsh rows\
+      \ x one scrambling\nsequence, or Gold codes: the code_family parameter) it\n\
+      \  1. correlates with the code-specific preamble (differential detector: works\n\
+      \     with carrier frequency offset) -> burst start, timing, coarse CFO\n  2.\
+      \ removes the CFO, despreads (x code, sum over 32 or 31 chips) with fractional-\n\
+      \     delay timing and an early-late DLL that follows the clock offset between\
+      \ radios\n  3. decodes the header coherently (two Golay(24,12) words, soft ML\
+      \ decoding):\n     length, modulation, code rate, CRC-8\n  4. tracks the carrier\
+      \ phase over the payload (decision-directed loop anchored\n     on the known\
+      \ preamble and header)\nand outputs one PDU per burst: the despread payload\
+      \ symbols, normalised to the\nunit-energy constellation, with metadata mod /\
+      \ rate / length / code / snr_db /\nesn0_db / cfo_hz and sample_index (the receive\
+      \ sample at which the burst's preamble\nwas found: the TD-CDMA time slots are\
+      \ kept in these sample counts).  The stock\nConstellation Soft Decoder blocks\
+      \ downstream turn them into soft bits for the LDPC\nDecoder.\n\"\"\"\nimport\
+      \ os\nimport sys\nimport numpy as np\nimport pmt\nfrom gnuradio import gr\n\n\
+      \ndef _project():\n    \"\"\"Make the wavelink package importable (this file\
+      \ is generated into grc/ or build/grc/).\"\"\"\n    here = os.path.dirname(os.path.abspath(globals().get(\"\
+      __file__\", os.path.join(os.getcwd(), \"x\"))))\n    for cand in (here, os.path.join(here,\
+      \ \"..\"), os.path.join(here, \"..\", \"..\"),\n                 os.getcwd(),\
+      \ os.path.join(os.getcwd(), \"..\")):\n        if os.path.isdir(os.path.join(cand,\
+      \ \"wavelink\")):\n            cand = os.path.abspath(cand)\n            if\
+      \ cand not in sys.path:\n                sys.path.insert(0, cand)\n        \
+      \    return True\n    return \"wavelink\" in sys.modules\n\n\ndef _register(node_id,\
+      \ role, obj):\n    try:\n        if _project():\n            from wavelink.grc_phy\
+      \ import register\n            register(node_id, role, obj)\n    except ImportError:\n\
+      \        pass                     # opened in GNU Radio Companion outside the\
+      \ project: ports only\n\n\nclass blk(gr.sync_block):\n    def __init__(self,\
+      \ node_id=1, samp_rate=4e6, sps=2, gold_degree=5, preamble_bits=48,\n      \
+      \           max_payload=1024, code_family=\"walsh\"):\n        gr.sync_block.__init__(self,\
+      \ name=\"CDMA Despreader\", in_sig=[np.complex64], out_sig=None)\n        self.node_id\
+      \ = int(node_id)\n        self.port = pmt.intern(\"pdus\")\n        self.message_port_register_out(self.port)\n\
+      \        self.set_output_multiple(16384)        # hand samples over in big chunks\
+      \ (less overhead)\n        self.core = None\n        try:\n            if _project():\n\
+      \                from wavelink.grc_phy import DespreaderCore, phy_config\n \
+      \               cfg = phy_config(samp_rate, sps, gold_degree, preamble_bits,\
+      \ max_payload, codes=code_family)\n                self.core = DespreaderCore(cfg,\
+      \ self.node_id, self._publish)\n                _register(self.node_id, \"despreader\"\
+      , self.core)\n        except ImportError:\n            pass\n\n    def _publish(self,\
+      \ f):\n        mod = \"bpsk\" if f.mod in (\"bpsk\", \"bpskc\") else f.mod\n\
+      \        meta = pmt.make_dict()\n        for k, v in ((\"mod\", pmt.intern(mod)),\
+      \ (\"code\", pmt.from_long(int(f.code_idx))),\n                     (\"rate\"\
+      , pmt.from_long(int(f.rate))), (\"length\", pmt.from_long(int(f.length))),\n\
+      \                     (\"mcs\", pmt.intern(f.mcs)),\n                     (\"\
+      snr_db\", pmt.from_double(float(f.snr_db))),\n                     (\"esn0_db\"\
+      , pmt.from_double(float(f.esn0_db))),\n                     (\"cfo_hz\", pmt.from_double(float(f.cfo_hz))),\n\
+      \                     (\"metric\", pmt.from_double(float(f.metric))),\n    \
+      \                 (\"sample_index\", pmt.from_long(int(f.sample_index)))):\n\
+      \            meta = pmt.dict_add(meta, pmt.intern(k), v)\n        s = f.symbols\n\
+      \        self.message_port_pub(self.port, pmt.cons(meta, pmt.init_c32vector(len(s),\
+      \ s.tolist())))\n\n    def start(self):\n        if self.core is not None:\n\
+      \            self.core.start()\n        return True\n\n    def stop(self):\n\
+      \        if self.core is not None:\n            self.core.stop()\n        return\
+      \ True\n\n    def work(self, input_items, output_items):\n        if self.core\
+      \ is not None:\n            self.core.push(input_items[0])\n        return len(input_items[0])\n"
+    affinity: ''
+    alias: ''
+    code_family: code_family
+    comment: ''
+    gold_degree: gold_degree
+    max_payload: max_payload
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    node_id: node_id
+    preamble_bits: preamble_bits
+    samp_rate: samp_rate
+    sps: sps
+  states:
+    _io_cache: ('CDMA Despreader', 'blk', [('node_id', '1'), ('samp_rate', '4000000.0'),
+      ('sps', '2'), ('gold_degree', '5'), ('preamble_bits', '48'), ('max_payload',
+      '1024'), ('code_family', "'walsh'")], [('0', 'complex', 1)], [('pdus', 'message',
+      1)], '', ['node_id'])
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [584, 1992.0]
+    rotation: 0
+    state: enabled
+- name: framer
+  id: epy_block
+  parameters:
+    _source_code: "\"\"\"\nCDMA PHY Framer\n\nBuilds one burst per PDU and outputs\
+      \ it as constellation *indices* (one byte per\nsymbol) for the Chunks-to-Symbols\
+      \ blocks of the code lanes:\n\n  preamble   48 known BPSK symbols, different\
+      \ for every code (burst detection,\n             timing, carrier phase and frequency\
+      \ estimation at the receiver)\n  header     48 BPSK symbols: two Golay(24,12)\
+      \ codewords of 11-bit length,\n             2-bit modulation, 3-bit code rate,\
+      \ CRC-8 (64-QAM uses the modulation/rate\n             combinations no other\
+      \ modulation has)\n  payload    the LDPC Encoder's bits, Gray-mapped to BPSK\
+      \ (index 0-1), QPSK (2-5),\n             16-QAM (6-21) or 64-QAM (22-85) of\
+      \ the combined symbol table\n\nOutput metadata 'code' selects the lane (spreading\
+      \ code) downstream; 'pwr' (the\nburst's power, from the MAC) and 'at' (its start\
+      \ chip in a time slot) become stream\ntags that the Combiner applies.\n\"\"\"\
+      \nimport os\nimport sys\nimport numpy as np\nimport pmt\nfrom gnuradio import\
+      \ gr\n\n\ndef _project():\n    \"\"\"Make the wavelink package importable (this\
+      \ file is generated into grc/ or build/grc/).\"\"\"\n    here = os.path.dirname(os.path.abspath(globals().get(\"\
+      __file__\", os.path.join(os.getcwd(), \"x\"))))\n    for cand in (here, os.path.join(here,\
+      \ \"..\"), os.path.join(here, \"..\", \"..\"),\n                 os.getcwd(),\
+      \ os.path.join(os.getcwd(), \"..\")):\n        if os.path.isdir(os.path.join(cand,\
+      \ \"wavelink\")):\n            cand = os.path.abspath(cand)\n            if\
+      \ cand not in sys.path:\n                sys.path.insert(0, cand)\n        \
+      \    return True\n    return \"wavelink\" in sys.modules\n\n\ndef _register(node_id,\
+      \ role, obj):\n    try:\n        if _project():\n            from wavelink.grc_phy\
+      \ import register\n            register(node_id, role, obj)\n    except ImportError:\n\
+      \        pass                     # opened in GNU Radio Companion outside the\
+      \ project: ports only\n\n\nclass blk(gr.sync_block):\n    def __init__(self,\
+      \ gold_degree=5, preamble_bits=48, max_payload=1024, code_family=\"walsh\"):\n\
+      \        gr.sync_block.__init__(self, name=\"CDMA PHY Framer\", in_sig=None,\
+      \ out_sig=None)\n        self.args = (int(gold_degree), int(preamble_bits),\
+      \ int(max_payload), str(code_family))\n        self.port_in, self.port_out =\
+      \ pmt.intern(\"pdus\"), pmt.intern(\"pdus\")\n        self.message_port_register_in(self.port_in)\n\
+      \        self.message_port_register_out(self.port_out)\n        self.set_msg_handler(self.port_in,\
+      \ self.handle)\n        self.core = None\n\n    def start(self):\n        _project()\n\
+      \        from wavelink.grc_phy import FramerCore, phy_config\n        g, k,\
+      \ m, fam = self.args\n        self.core = FramerCore(phy_config(4e6, 2, g, k,\
+      \ m, codes=fam))\n        return True\n\n    def handle(self, msg):\n      \
+      \  if self.core is None:\n            self.start()\n        meta, vec = pmt.car(msg),\
+      \ pmt.cdr(msg)\n        code = pmt.to_long(pmt.dict_ref(meta, pmt.intern(\"\
+      code\"), pmt.from_long(0)))\n        mod = pmt.symbol_to_string(pmt.dict_ref(meta,\
+      \ pmt.intern(\"mod\"), pmt.intern(\"bpskc\")))\n        rate = pmt.to_long(pmt.dict_ref(meta,\
+      \ pmt.intern(\"rate\"), pmt.from_long(0)))\n        length = pmt.to_long(pmt.dict_ref(meta,\
+      \ pmt.intern(\"length\"), pmt.from_long(0)))\n        bits = np.asarray(pmt.u8vector_elements(vec),\
+      \ dtype=np.int8)\n        idx = self.core.indices(bits, length, code, mod, rate)\n\
+      \        out = pmt.dict_add(pmt.make_dict(), pmt.intern(\"code\"), pmt.from_long(code))\n\
+      \        for key in (\"pwr\", \"at\"):\n            v = pmt.dict_ref(meta, pmt.intern(key),\
+      \ pmt.PMT_NIL)\n            if not pmt.is_null(v):\n                out = pmt.dict_add(out,\
+      \ pmt.intern(key), v)\n        self.message_port_pub(self.port_out, pmt.cons(out,\
+      \ pmt.init_u8vector(len(idx), idx.tolist())))\n"
+    affinity: ''
+    alias: ''
+    code_family: code_family
+    comment: ''
+    gold_degree: gold_degree
+    max_payload: max_payload
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    preamble_bits: preamble_bits
+  states:
+    _io_cache: ('CDMA PHY Framer', 'blk', [('gold_degree', '5'), ('preamble_bits',
+      '48'), ('max_payload', '1024'), ('code_family', "'walsh'")], [('pdus', 'message',
+      1)], [('pdus', 'message', 1)], '', [])
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [48, 1240.0]
+    rotation: 0
+    state: enabled
+- name: imports
+  id: import_
+  parameters:
+    alias: ''
+    comment: ''
+    imports: 'from gnuradio.filter import firdes
+
+      import pmt'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [5400, 40.0]
+    rotation: 0
+    state: enabled
+- name: lane0_code
+  id: blocks_vector_source_x
+  parameters:
+    affinity: ''
+    alias: ''
+    comment: ''
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    repeat: 'True'
+    tags: '[]'
+    type: complex
+    vector: code_0
+    vlen: '1'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [1160, 916.0]
+    rotation: 0
+    state: enabled
+- name: lane0_len
+  id: blocks_tagged_stream_multiply_length
+  parameters:
+    affinity: ''
+    alias: ''
+    c: sf
+    comment: ''
+    lengthtagname: '"packet_len"'
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    type: complex
+    vlen: '1'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [1640, 868.0]
+    rotation: 0
+    state: enabled
+- name: lane0_map
+  id: digital_chunks_to_symbols_xx
+  parameters:
+    affinity: ''
+    alias: ''
+    comment: ''
+    dimension: '1'
+    in_type: byte
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    num_ports: '1'
+    out_type: complex
+    symbol_table: sym_table
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [888, 836.0]
+    rotation: 0
+    state: enabled
+- name: lane0_repeat
+  id: blocks_repeat
+  parameters:
+    affinity: ''
+    alias: ''
+    comment: ''
+    interp: sf
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    type: complex
+    vlen: '1'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [1160, 836.0]
+    rotation: 0
+    state: enabled
+- name: lane0_select
+  id: pdu_pdu_filter
+  parameters:
+    affinity: ''
+    alias: ''
+    comment: code 0 = broadcast
+    invert: 'False'
+    k: pmt.intern("code")
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    v: pmt.from_long(0)
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [344, 836.0]
+    rotation: 0
+    state: enabled
+- name: lane0_spread
+  id: blocks_multiply_xx
+  parameters:
+    affinity: ''
+    alias: ''
+    comment: ''
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    num_inputs: '2'
+    type: complex
+    vlen: '1'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [1432, 868.0]
+    rotation: 0
+    state: enabled
+- name: lane0_stream
+  id: pdu_pdu_to_tagged_stream
+  parameters:
+    affinity: ''
+    alias: ''
+    comment: ''
+    maxoutbuf: '0'
+    minoutbuf: '32768'
+    tag: packet_len
+    type: byte
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [616, 836.0]
+    rotation: 0
+    state: enabled
+- name: lane1_code
+  id: blocks_vector_source_x
+  parameters:
+    affinity: ''
+    alias: ''
+    comment: ''
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    repeat: 'True'
+    tags: '[]'
+    type: complex
+    vector: code_1
+    vlen: '1'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [1160, 1116.0]
+    rotation: 0
+    state: enabled
+- name: lane1_len
+  id: blocks_tagged_stream_multiply_length
+  parameters:
+    affinity: ''
+    alias: ''
+    c: sf
+    comment: ''
+    lengthtagname: '"packet_len"'
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    type: complex
+    vlen: '1'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [1640, 1068.0]
+    rotation: 0
+    state: enabled
+- name: lane1_map
+  id: digital_chunks_to_symbols_xx
+  parameters:
+    affinity: ''
+    alias: ''
+    comment: ''
+    dimension: '1'
+    in_type: byte
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    num_ports: '1'
+    out_type: complex
+    symbol_table: sym_table
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [888, 1036.0]
+    rotation: 0
+    state: enabled
+- name: lane1_repeat
+  id: blocks_repeat
+  parameters:
+    affinity: ''
+    alias: ''
+    comment: ''
+    interp: sf
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    type: complex
+    vlen: '1'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [1160, 1036.0]
+    rotation: 0
+    state: enabled
+- name: lane1_select
+  id: pdu_pdu_filter
+  parameters:
+    affinity: ''
+    alias: ''
+    comment: bursts for node 1
+    invert: 'False'
+    k: pmt.intern("code")
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    v: pmt.from_long(1)
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [344, 1036.0]
+    rotation: 0
+    state: enabled
+- name: lane1_spread
+  id: blocks_multiply_xx
+  parameters:
+    affinity: ''
+    alias: ''
+    comment: ''
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    num_inputs: '2'
+    type: complex
+    vlen: '1'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [1432, 1068.0]
+    rotation: 0
+    state: enabled
+- name: lane1_stream
+  id: pdu_pdu_to_tagged_stream
+  parameters:
+    affinity: ''
+    alias: ''
+    comment: ''
+    maxoutbuf: '0'
+    minoutbuf: '32768'
+    tag: packet_len
+    type: byte
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [616, 1036.0]
+    rotation: 0
+    state: enabled
+- name: lane2_code
+  id: blocks_vector_source_x
+  parameters:
+    affinity: ''
+    alias: ''
+    comment: ''
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    repeat: 'True'
+    tags: '[]'
+    type: complex
+    vector: code_2
+    vlen: '1'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [1160, 1316.0]
+    rotation: 0
+    state: enabled
+- name: lane2_len
+  id: blocks_tagged_stream_multiply_length
+  parameters:
+    affinity: ''
+    alias: ''
+    c: sf
+    comment: ''
+    lengthtagname: '"packet_len"'
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    type: complex
+    vlen: '1'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [1640, 1268.0]
+    rotation: 0
+    state: enabled
+- name: lane2_map
+  id: digital_chunks_to_symbols_xx
+  parameters:
+    affinity: ''
+    alias: ''
+    comment: ''
+    dimension: '1'
+    in_type: byte
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    num_ports: '1'
+    out_type: complex
+    symbol_table: sym_table
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [888, 1236.0]
+    rotation: 0
+    state: enabled
+- name: lane2_repeat
+  id: blocks_repeat
+  parameters:
+    affinity: ''
+    alias: ''
+    comment: ''
+    interp: sf
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    type: complex
+    vlen: '1'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [1160, 1236.0]
+    rotation: 0
+    state: enabled
+- name: lane2_select
+  id: pdu_pdu_filter
+  parameters:
+    affinity: ''
+    alias: ''
+    comment: bursts for node 2
+    invert: 'False'
+    k: pmt.intern("code")
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    v: pmt.from_long(2)
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [344, 1236.0]
+    rotation: 0
+    state: enabled
+- name: lane2_spread
+  id: blocks_multiply_xx
+  parameters:
+    affinity: ''
+    alias: ''
+    comment: ''
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    num_inputs: '2'
+    type: complex
+    vlen: '1'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [1432, 1268.0]
+    rotation: 0
+    state: enabled
+- name: lane2_stream
+  id: pdu_pdu_to_tagged_stream
+  parameters:
+    affinity: ''
+    alias: ''
+    comment: ''
+    maxoutbuf: '0'
+    minoutbuf: '32768'
+    tag: packet_len
+    type: byte
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [616, 1236.0]
+    rotation: 0
+    state: enabled
+- name: lane3_code
+  id: blocks_vector_source_x
+  parameters:
+    affinity: ''
+    alias: ''
+    comment: ''
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    repeat: 'True'
+    tags: '[]'
+    type: complex
+    vector: code_3
+    vlen: '1'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [1160, 1516.0]
+    rotation: 0
+    state: enabled
+- name: lane3_len
+  id: blocks_tagged_stream_multiply_length
+  parameters:
+    affinity: ''
+    alias: ''
+    c: sf
+    comment: ''
+    lengthtagname: '"packet_len"'
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    type: complex
+    vlen: '1'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [1640, 1468.0]
+    rotation: 0
+    state: enabled
+- name: lane3_map
+  id: digital_chunks_to_symbols_xx
+  parameters:
+    affinity: ''
+    alias: ''
+    comment: ''
+    dimension: '1'
+    in_type: byte
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    num_ports: '1'
+    out_type: complex
+    symbol_table: sym_table
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [888, 1436.0]
+    rotation: 0
+    state: enabled
+- name: lane3_repeat
+  id: blocks_repeat
+  parameters:
+    affinity: ''
+    alias: ''
+    comment: ''
+    interp: sf
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    type: complex
+    vlen: '1'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [1160, 1436.0]
+    rotation: 0
+    state: enabled
+- name: lane3_select
+  id: pdu_pdu_filter
+  parameters:
+    affinity: ''
+    alias: ''
+    comment: bursts for node 3
+    invert: 'False'
+    k: pmt.intern("code")
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    v: pmt.from_long(3)
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [344, 1436.0]
+    rotation: 0
+    state: enabled
+- name: lane3_spread
+  id: blocks_multiply_xx
+  parameters:
+    affinity: ''
+    alias: ''
+    comment: ''
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    num_inputs: '2'
+    type: complex
+    vlen: '1'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [1432, 1468.0]
+    rotation: 0
+    state: enabled
+- name: lane3_stream
+  id: pdu_pdu_to_tagged_stream
+  parameters:
+    affinity: ''
+    alias: ''
+    comment: ''
+    maxoutbuf: '0'
+    minoutbuf: '32768'
+    tag: packet_len
+    type: byte
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [616, 1436.0]
+    rotation: 0
+    state: enabled
+- name: lane4_code
+  id: blocks_vector_source_x
+  parameters:
+    affinity: ''
+    alias: ''
+    comment: ''
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    repeat: 'True'
+    tags: '[]'
+    type: complex
+    vector: code_4
+    vlen: '1'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [1160, 1716.0]
+    rotation: 0
+    state: enabled
+- name: lane4_len
+  id: blocks_tagged_stream_multiply_length
+  parameters:
+    affinity: ''
+    alias: ''
+    c: sf
+    comment: ''
+    lengthtagname: '"packet_len"'
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    type: complex
+    vlen: '1'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [1640, 1668.0]
+    rotation: 0
+    state: enabled
+- name: lane4_map
+  id: digital_chunks_to_symbols_xx
+  parameters:
+    affinity: ''
+    alias: ''
+    comment: ''
+    dimension: '1'
+    in_type: byte
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    num_ports: '1'
+    out_type: complex
+    symbol_table: sym_table
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [888, 1636.0]
+    rotation: 0
+    state: enabled
+- name: lane4_repeat
+  id: blocks_repeat
+  parameters:
+    affinity: ''
+    alias: ''
+    comment: ''
+    interp: sf
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    type: complex
+    vlen: '1'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [1160, 1636.0]
+    rotation: 0
+    state: enabled
+- name: lane4_select
+  id: pdu_pdu_filter
+  parameters:
+    affinity: ''
+    alias: ''
+    comment: bursts for node 4
+    invert: 'False'
+    k: pmt.intern("code")
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    v: pmt.from_long(4)
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [344, 1636.0]
+    rotation: 0
+    state: enabled
+- name: lane4_spread
+  id: blocks_multiply_xx
+  parameters:
+    affinity: ''
+    alias: ''
+    comment: ''
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    num_inputs: '2'
+    type: complex
+    vlen: '1'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [1432, 1668.0]
+    rotation: 0
+    state: enabled
+- name: lane4_stream
+  id: pdu_pdu_to_tagged_stream
+  parameters:
+    affinity: ''
+    alias: ''
+    comment: ''
+    maxoutbuf: '0'
+    minoutbuf: '32768'
+    tag: packet_len
+    type: byte
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [616, 1636.0]
+    rotation: 0
+    state: enabled
+- name: ldpc_dec
+  id: epy_block
+  parameters:
+    _source_code: "\"\"\"\nLDPC Decoder\n\nInput PDUs: the soft bits of one burst's\
+      \ payload from a stock Constellation Soft\nDecoder (log P(1)/P(0) per bit),\
+      \ metadata mod, rate, length and the receiver's\nmeasurements.  Undoes the bit\
+      \ interleaver and rate matching, then decodes the\n5G NR LDPC codeword with\
+      \ a layered normalised min-sum decoder (scale invariant,\nso it needs no noise\
+      \ estimate; early stop when every parity check is met;\nat most 'Max iterations').\
+      \  Uncoded frames get hard decisions.\n\nOutput PDU: the frame bytes incl. CRC-32\
+      \ (checked by the stock block after this),\nmetadata + fec_iters.\n\"\"\"\n\
+      import os\nimport sys\nimport numpy as np\nimport pmt\nfrom gnuradio import\
+      \ gr\n\n\ndef _project():\n    \"\"\"Make the wavelink package importable (this\
+      \ file is generated into grc/ or build/grc/).\"\"\"\n    here = os.path.dirname(os.path.abspath(globals().get(\"\
+      __file__\", os.path.join(os.getcwd(), \"x\"))))\n    for cand in (here, os.path.join(here,\
+      \ \"..\"), os.path.join(here, \"..\", \"..\"),\n                 os.getcwd(),\
+      \ os.path.join(os.getcwd(), \"..\")):\n        if os.path.isdir(os.path.join(cand,\
+      \ \"wavelink\")):\n            cand = os.path.abspath(cand)\n            if\
+      \ cand not in sys.path:\n                sys.path.insert(0, cand)\n        \
+      \    return True\n    return \"wavelink\" in sys.modules\n\n\ndef _register(node_id,\
+      \ role, obj):\n    try:\n        if _project():\n            from wavelink.grc_phy\
+      \ import register\n            register(node_id, role, obj)\n    except ImportError:\n\
+      \        pass                     # opened in GNU Radio Companion outside the\
+      \ project: ports only\n\n\nclass blk(gr.sync_block):\n    def __init__(self,\
+      \ node_id=1, max_iter=20):\n        gr.sync_block.__init__(self, name=\"LDPC\
+      \ Decoder\", in_sig=None, out_sig=None)\n        self.node_id = int(node_id)\n\
+      \        self.port_in, self.port_out = pmt.intern(\"pdus\"), pmt.intern(\"pdus\"\
+      )\n        self.message_port_register_in(self.port_in)\n        self.message_port_register_out(self.port_out)\n\
+      \        self.set_msg_handler(self.port_in, self.handle)\n        self.core\
+      \ = None\n        try:\n            if _project():\n                from wavelink.grc_phy\
+      \ import LdpcDecoderCore\n                self.core = LdpcDecoderCore(max_iter)\n\
+      \                _register(self.node_id, \"ldpc_decoder\", self.core)\n    \
+      \    except ImportError:\n            pass\n\n    def handle(self, msg):\n \
+      \       if self.core is None:\n            return\n        meta, vec = pmt.car(msg),\
+      \ pmt.cdr(msg)\n        get = lambda k, d: pmt.to_python(pmt.dict_ref(meta,\
+      \ pmt.intern(k), pmt.to_pmt(d)))  # noqa: E731\n        soft = np.asarray(pmt.f32vector_elements(vec),\
+      \ dtype=np.float32)\n        data, ok, it = self.core.decode(soft, int(get(\"\
+      length\", 0)), str(get(\"mod\", \"qpsk\")),\n                              \
+      \          int(get(\"rate\", 0)))\n        meta = pmt.dict_add(meta, pmt.intern(\"\
+      fec_iters\"), pmt.from_long(int(it)))\n        meta = pmt.dict_add(meta, pmt.intern(\"\
+      fec_ok\"), pmt.from_bool(bool(ok)))\n        self.message_port_pub(self.port_out,\
+      \ pmt.cons(meta, pmt.init_u8vector(len(data), list(data))))\n"
+    affinity: ''
+    alias: ''
+    comment: ''
+    max_iter: ldpc_max_iter
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    node_id: node_id
+  states:
+    _io_cache: ('LDPC Decoder', 'blk', [('node_id', '1'), ('max_iter', '20')], [('pdus',
+      'message', 1)], [('pdus', 'message', 1)], '', ['node_id'])
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [2328, 2176.0]
+    rotation: 0
+    state: enabled
+- name: ldpc_enc
+  id: epy_block
+  parameters:
+    _source_code: "\"\"\"\nLDPC Encoder\n\nForward error correction for the payload:\
+      \ the 5G NR LDPC code (3GPP TS 38.212,\nbase graph 1).  Each MAC frame + CRC-32\
+      \ is one codeword: filler bits up to\n22 x Z (Z = smallest 5G lifting size that\
+      \ fits), systematic encoding, then rate\nmatching to the code rate the link\
+      \ layer asked for (1/2, 2/3, 3/4 or 5/6; the\nfirst 2 Z bits are punctured as\
+      \ in 5G) and the 5G bit interleaver for the\nmodulation.  An uncoded frame ('16qam',\
+      \ 'qpsk', 'bpsk') passes as plain bits.\n\nInput PDU:  frame bytes, metadata\
+      \ code, mod = modulation-and-coding ('16qam-3/4')\nOutput PDU: one byte per\
+      \ coded bit (0/1), metadata code, mod, rate, length\n\"\"\"\nimport os\nimport\
+      \ sys\nimport numpy as np\nimport pmt\nfrom gnuradio import gr\n\n\ndef _project():\n\
+      \    \"\"\"Make the wavelink package importable (this file is generated into\
+      \ grc/ or build/grc/).\"\"\"\n    here = os.path.dirname(os.path.abspath(globals().get(\"\
+      __file__\", os.path.join(os.getcwd(), \"x\"))))\n    for cand in (here, os.path.join(here,\
+      \ \"..\"), os.path.join(here, \"..\", \"..\"),\n                 os.getcwd(),\
+      \ os.path.join(os.getcwd(), \"..\")):\n        if os.path.isdir(os.path.join(cand,\
+      \ \"wavelink\")):\n            cand = os.path.abspath(cand)\n            if\
+      \ cand not in sys.path:\n                sys.path.insert(0, cand)\n        \
+      \    return True\n    return \"wavelink\" in sys.modules\n\n\ndef _register(node_id,\
+      \ role, obj):\n    try:\n        if _project():\n            from wavelink.grc_phy\
+      \ import register\n            register(node_id, role, obj)\n    except ImportError:\n\
+      \        pass                     # opened in GNU Radio Companion outside the\
+      \ project: ports only\n\n\nclass blk(gr.sync_block):\n    def __init__(self,\
+      \ max_payload=1024):\n        gr.sync_block.__init__(self, name=\"LDPC Encoder\"\
+      , in_sig=None, out_sig=None)\n        self.max_payload = int(max_payload)\n\
+      \        self.port_in, self.port_out = pmt.intern(\"pdus\"), pmt.intern(\"pdus\"\
+      )\n        self.message_port_register_in(self.port_in)\n        self.message_port_register_out(self.port_out)\n\
+      \        self.set_msg_handler(self.port_in, self.handle)\n        self.core\
+      \ = None\n\n    def start(self):\n        _project()\n        from wavelink.grc_phy\
+      \ import LdpcEncoderCore, phy_config\n        self.core = LdpcEncoderCore(phy_config(4e6,\
+      \ 2, max_payload=self.max_payload))\n        return True\n\n    def handle(self,\
+      \ msg):\n        if self.core is None:\n            self.start()\n        meta,\
+      \ vec = pmt.car(msg), pmt.cdr(msg)\n        frame = bytes(pmt.u8vector_elements(vec))\n\
+      \        mcs = pmt.symbol_to_string(pmt.dict_ref(meta, pmt.intern(\"mod\"),\
+      \ pmt.intern(\"qpsk-1/2\")))\n        bits, mod, rate = self.core.encode(frame,\
+      \ mcs)\n        meta = pmt.dict_add(meta, pmt.intern(\"mod\"), pmt.intern(mod))\n\
+      \        meta = pmt.dict_add(meta, pmt.intern(\"rate\"), pmt.from_long(int(rate)))\n\
+      \        meta = pmt.dict_add(meta, pmt.intern(\"length\"), pmt.from_long(len(frame)))\n\
+      \        self.message_port_pub(self.port_out, pmt.cons(meta, pmt.init_u8vector(len(bits),\
+      \ bits.tolist())))\n"
+    affinity: ''
+    alias: ''
+    comment: ''
+    max_payload: max_payload
+    maxoutbuf: '0'
+    minoutbuf: '0'
+  states:
+    _io_cache: ('LDPC Encoder', 'blk', [('max_payload', '1024')], [('pdus', 'message',
+      1)], [('pdus', 'message', 1)], '', ['max_payload'])
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [1128, 684.0]
+    rotation: 0
+    state: enabled
+- name: mac_rx
+  id: epy_block
+  parameters:
+    _source_code: "\"\"\"\nPHY -> MAC (to app)\n\nExit point of the physical layer:\
+      \ frames that passed the CRC-32 check, with the\nreceiver's metadata (code,\
+      \ modulation and code rate, SNR, carrier offset,\nLDPC iterations).  The chat\n\
+      application's link layer installs a handler here; when the flowgraph is run\
+      \ on\nits own (e.g. from GNU Radio Companion) received frames are just printed.\n\
+      \"\"\"\nimport os\nimport sys\nimport numpy as np\nimport pmt\nfrom gnuradio\
+      \ import gr\n\n\ndef _project():\n    \"\"\"Make the wavelink package importable\
+      \ (this file is generated into grc/ or build/grc/).\"\"\"\n    here = os.path.dirname(os.path.abspath(globals().get(\"\
+      __file__\", os.path.join(os.getcwd(), \"x\"))))\n    for cand in (here, os.path.join(here,\
+      \ \"..\"), os.path.join(here, \"..\", \"..\"),\n                 os.getcwd(),\
+      \ os.path.join(os.getcwd(), \"..\")):\n        if os.path.isdir(os.path.join(cand,\
+      \ \"wavelink\")):\n            cand = os.path.abspath(cand)\n            if\
+      \ cand not in sys.path:\n                sys.path.insert(0, cand)\n        \
+      \    return True\n    return \"wavelink\" in sys.modules\n\n\ndef _register(node_id,\
+      \ role, obj):\n    try:\n        if _project():\n            from wavelink.grc_phy\
+      \ import register\n            register(node_id, role, obj)\n    except ImportError:\n\
+      \        pass                     # opened in GNU Radio Companion outside the\
+      \ project: ports only\n\n\nclass blk(gr.sync_block):\n    def __init__(self,\
+      \ node_id=1):\n        gr.sync_block.__init__(self, name=\"PHY -> MAC (to app)\"\
+      , in_sig=None, out_sig=None)\n        self.node_id = int(node_id)\n        self.port\
+      \ = pmt.intern(\"pdus\")\n        self.message_port_register_in(self.port)\n\
+      \        self.set_msg_handler(self.port, self.handle)\n        self.handler\
+      \ = None\n        _register(self.node_id, \"mac_rx\", self)\n\n    def handle(self,\
+      \ msg):\n        meta = pmt.to_python(pmt.car(msg)) or {}\n        data = bytes(pmt.u8vector_elements(pmt.cdr(msg)))\n\
+      \        if self.handler is not None:\n            self.handler(meta, data)\n\
+      \        else:\n            print(f\"[node {self.node_id}] rx {len(data)} B\
+      \  {meta.get('mcs') or meta.get('mod')} \"\n                  f\"code={meta.get('code')}\
+      \ Es/N0={meta.get('esn0_db', 0):.1f} dB\", flush=True)\n"
+    affinity: ''
+    alias: ''
+    comment: ''
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    node_id: node_id
+  states:
+    _io_cache: ('PHY -> MAC (to app)', 'blk', [('node_id', '1')], [('pdus', 'message',
+      1)], [], '', ['node_id'])
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [3408, 2180.0]
+    rotation: 0
+    state: enabled
+- name: mac_tx
+  id: epy_block
+  parameters:
+    _source_code: "\"\"\"\nMAC -> PHY (from app)\n\nEntry point of the physical layer.\
+      \  The chat application's link layer calls\nsubmit(frame, code, mod) on this\
+      \ block; it publishes the MAC frame as a PDU\nwhose metadata says which code\
+      \ to spread it with (= destination station,\n0 = broadcast) and which modulation\
+      \ and coding to use: bpsk | qpsk | 16qam | 64qam,\nplus an LDPC code rate, e.g.\
+      \ '16qam-3/4' (no rate = uncoded), and 'pwr': the\nburst's power in dB relative\
+      \ to full power (transmit power control, <= 0).\n'at' (TD-CDMA time slots):\
+      \ the chip index of the transmit stream at which the\nBurst Combiner must start\
+      \ this burst (a late burst is dropped, never shifted).\n\"\"\"\nimport os\n\
+      import sys\nimport numpy as np\nimport pmt\nfrom gnuradio import gr\n\n\ndef\
+      \ _project():\n    \"\"\"Make the wavelink package importable (this file is\
+      \ generated into grc/ or build/grc/).\"\"\"\n    here = os.path.dirname(os.path.abspath(globals().get(\"\
+      __file__\", os.path.join(os.getcwd(), \"x\"))))\n    for cand in (here, os.path.join(here,\
+      \ \"..\"), os.path.join(here, \"..\", \"..\"),\n                 os.getcwd(),\
+      \ os.path.join(os.getcwd(), \"..\")):\n        if os.path.isdir(os.path.join(cand,\
+      \ \"wavelink\")):\n            cand = os.path.abspath(cand)\n            if\
+      \ cand not in sys.path:\n                sys.path.insert(0, cand)\n        \
+      \    return True\n    return \"wavelink\" in sys.modules\n\n\ndef _register(node_id,\
+      \ role, obj):\n    try:\n        if _project():\n            from wavelink.grc_phy\
+      \ import register\n            register(node_id, role, obj)\n    except ImportError:\n\
+      \        pass                     # opened in GNU Radio Companion outside the\
+      \ project: ports only\n\n\nclass blk(gr.sync_block):\n    def __init__(self,\
+      \ node_id=1):\n        gr.sync_block.__init__(self, name=\"MAC -> PHY (from\
+      \ app)\", in_sig=None, out_sig=None)\n        self.node_id = int(node_id)\n\
+      \        self.port = pmt.intern(\"pdus\")\n        self.message_port_register_out(self.port)\n\
+      \        _register(self.node_id, \"mac_tx\", self)\n\n    def submit(self, frame,\
+      \ code, mod, gain_db=0.0, at=None):\n        meta = pmt.make_dict()\n      \
+      \  meta = pmt.dict_add(meta, pmt.intern(\"code\"), pmt.from_long(int(code)))\n\
+      \        meta = pmt.dict_add(meta, pmt.intern(\"mod\"), pmt.intern(str(mod)))\n\
+      \        meta = pmt.dict_add(meta, pmt.intern(\"pwr\"), pmt.from_double(float(gain_db)))\n\
+      \        if at is not None:\n            meta = pmt.dict_add(meta, pmt.intern(\"\
+      at\"), pmt.from_long(int(at)))\n        self.message_port_pub(self.port, pmt.cons(meta,\
+      \ pmt.init_u8vector(len(frame), list(frame))))\n"
+    affinity: ''
+    alias: ''
+    comment: ''
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    node_id: node_id
+  states:
+    _io_cache: ('MAC -> PHY (from app)', 'blk', [('node_id', '1')], [], [('pdus',
+      'message', 1)], '', ['node_id'])
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [48, 684.0]
+    rotation: 0
+    state: enabled
+- name: node_id
+  id: parameter
+  parameters:
+    alias: ''
+    comment: ''
+    hide: none
+    label: Node ID (= its code)
+    short_id: i
+    type: intx
+    value: '1'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [224, 24.0]
+    rotation: 0
+    state: enabled
+- name: note_about
+  id: note
+  parameters:
+    alias: ''
+    comment: ''
+    note: 'PHYSICAL LAYER of one WaveLink Chat station. The chat app compiles this
+      file with grcc, runs it and attaches its link layer to the ''MAC -> PHY'' and
+
+      ''PHY -> MAC'' blocks. Every station uses the same file with its own Node ID
+      (1-4 = its code). ANTSDR E200 with the Pluto (libiio) firmware, carrier 2.5
+
+      GHz, DS-CDMA with 32-chip Walsh codes under one scrambling sequence (code_family
+      ''walsh'', the default: orthogonal inside a TD-CDMA slot) or 31-chip
+
+      Gold codes (''gold'', for spread ALOHA), payload BPSK, QPSK, 16-QAM or 64-QAM
+      chosen per frame by the link layer.'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [32, 120.0]
+    rotation: 0
+    state: enabled
+- name: note_rx
+  id: note
+  parameters:
+    alias: ''
+    comment: ''
+    note: 'RECEIVER: ANTSDR -> RRC matched filter -> CDMA Despreader (preamble correlation
+      for this node''s code and the broadcast
+
+      code, carrier-offset estimate, DLL timing, despreading, Golay header, carrier
+      tracking) -> one branch per modulation:
+
+      Constellation Soft Decoder (soft bits) -> LDPC Decoder (min-sum) -> CRC-32 check
+      (bad frames dropped) -> MAC'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [48, 1920.0]
+    rotation: 0
+    state: enabled
+- name: note_tx
+  id: note
+  parameters:
+    alias: ''
+    comment: ''
+    note: 'TRANSMITTER: MAC frame -> CRC-32 -> LDPC Encoder (5G NR code, rate 1/2,
+      2/3, 3/4, 5/6 or uncoded, chosen per frame by
+
+      the link layer) -> CDMA PHY Framer (48 preamble symbols, Golay-coded header,
+      payload as constellation indices) -> one
+
+      lane per code: Chunks to Symbols (BPSK / QPSK / 16-QAM / 64-QAM), Repeat x sf
+      and Multiply by the code = spreading ->
+
+      Burst Combiner (adds the lanes, zero-fills) -> RRC pulse shaping -> ANTSDR at
+      2.5 GHz'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [48, 616.0]
+    rotation: 0
+    state: enabled
+- name: rx_bpsk_len
+  id: blocks_tagged_stream_multiply_length
+  parameters:
+    affinity: ''
+    alias: ''
+    c: '1'
+    comment: ''
+    lengthtagname: '"packet_len"'
+    maxoutbuf: '0'
+    minoutbuf: '32768'
+    type: float
+    vlen: '1'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [1784, 1996.0]
+    rotation: 0
+    state: enabled
+- name: rx_bpsk_pdu
+  id: pdu_tagged_stream_to_pdu
+  parameters:
+    affinity: ''
+    alias: ''
+    comment: ''
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    tag: packet_len
+    type: float
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [2056, 1996.0]
+    rotation: 0
+    state: enabled
+- name: rx_bpsk_select
+  id: pdu_pdu_filter
+  parameters:
+    affinity: ''
+    alias: ''
+    comment: BPSK bursts
+    invert: 'False'
+    k: pmt.intern("mod")
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    v: pmt.intern("bpsk")
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [976, 1996.0]
+    rotation: 0
+    state: enabled
+- name: rx_bpsk_soft
+  id: digital_constellation_soft_decoder_cf
+  parameters:
+    affinity: ''
+    alias: ''
+    comment: 1 soft bit per symbol
+    constellation: const_bpsk
+    maxoutbuf: '0'
+    minoutbuf: '32768'
+    npwr: '-1'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [1520, 2000.0]
+    rotation: 0
+    state: enabled
+- name: rx_bpsk_stream
+  id: pdu_pdu_to_tagged_stream
+  parameters:
+    affinity: ''
+    alias: ''
+    comment: 'buffer holds a whole burst
+
+      (1 KB BPSK-1/2 = 16.5k symbols)'
+    maxoutbuf: '0'
+    minoutbuf: '32768'
+    tag: packet_len
+    type: complex
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [1248, 1996.0]
+    rotation: 0
+    state: enabled
+- name: rx_bytes
+  id: pdu_pdu_to_tagged_stream
+  parameters:
+    affinity: ''
+    alias: ''
+    comment: ''
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    tag: packet_len
+    type: byte
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [2600, 2180.0]
+    rotation: 0
+    state: enabled
+- name: rx_crc
+  id: digital_crc32_bb
+  parameters:
+    affinity: ''
+    alias: ''
+    check: 'True'
+    comment: 'check + strip CRC-32
+
+      (bad frames dropped)'
+    lengthtagname: '"packet_len"'
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    packed: 'True'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [2872, 2172.0]
+    rotation: 0
+    state: enabled
+- name: rx_gain
+  id: parameter
+  parameters:
+    alias: ''
+    comment: ''
+    hide: none
+    label: RX gain (dB)
+    short_id: g
+    type: eng_float
+    value: '40'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [632, 104.0]
+    rotation: 0
+    state: enabled
+- name: rx_mf
+  id: fft_filter_xxx
+  parameters:
+    affinity: ''
+    alias: ''
+    comment: RRC matched filter
+    decim: '1'
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    nthreads: '1'
+    samp_delay: '0'
+    taps: rrc_taps
+    type: ccf
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [320, 1996.0]
+    rotation: 0
+    state: enabled
+- name: rx_pdu
+  id: pdu_tagged_stream_to_pdu
+  parameters:
+    affinity: ''
+    alias: ''
+    comment: ''
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    tag: packet_len
+    type: byte
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [3136, 2180.0]
+    rotation: 0
+    state: enabled
+- name: rx_qam16_len
+  id: blocks_tagged_stream_multiply_length
+  parameters:
+    affinity: ''
+    alias: ''
+    c: '4'
+    comment: ''
+    lengthtagname: '"packet_len"'
+    maxoutbuf: '0'
+    minoutbuf: '32768'
+    type: float
+    vlen: '1'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [1784, 2356.0]
+    rotation: 0
+    state: enabled
+- name: rx_qam16_pdu
+  id: pdu_tagged_stream_to_pdu
+  parameters:
+    affinity: ''
+    alias: ''
+    comment: ''
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    tag: packet_len
+    type: float
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [2056, 2356.0]
+    rotation: 0
+    state: enabled
+- name: rx_qam16_select
+  id: pdu_pdu_filter
+  parameters:
+    affinity: ''
+    alias: ''
+    comment: 16QAM bursts
+    invert: 'False'
+    k: pmt.intern("mod")
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    v: pmt.intern("16qam")
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [976, 2356.0]
+    rotation: 0
+    state: enabled
+- name: rx_qam16_soft
+  id: digital_constellation_soft_decoder_cf
+  parameters:
+    affinity: ''
+    alias: ''
+    comment: 4 soft bits per symbol
+    constellation: const_16qam
+    maxoutbuf: '0'
+    minoutbuf: '32768'
+    npwr: '-1'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [1520, 2352.0]
+    rotation: 0
+    state: enabled
+- name: rx_qam16_stream
+  id: pdu_pdu_to_tagged_stream
+  parameters:
+    affinity: ''
+    alias: ''
+    comment: 'buffer holds a whole burst
+
+      (1 KB BPSK-1/2 = 16.5k symbols)'
+    maxoutbuf: '0'
+    minoutbuf: '32768'
+    tag: packet_len
+    type: complex
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [1248, 2356.0]
+    rotation: 0
+    state: enabled
+- name: rx_qam64_len
+  id: blocks_tagged_stream_multiply_length
+  parameters:
+    affinity: ''
+    alias: ''
+    c: '6'
+    comment: ''
+    lengthtagname: '"packet_len"'
+    maxoutbuf: '0'
+    minoutbuf: '32768'
+    type: float
+    vlen: '1'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [1784, 2532.0]
+    rotation: 0
+    state: enabled
+- name: rx_qam64_pdu
+  id: pdu_tagged_stream_to_pdu
+  parameters:
+    affinity: ''
+    alias: ''
+    comment: ''
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    tag: packet_len
+    type: float
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [2056, 2532.0]
+    rotation: 0
+    state: enabled
+- name: rx_qam64_select
+  id: pdu_pdu_filter
+  parameters:
+    affinity: ''
+    alias: ''
+    comment: 64QAM bursts
+    invert: 'False'
+    k: pmt.intern("mod")
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    v: pmt.intern("64qam")
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [976, 2540.0]
+    rotation: 0
+    state: enabled
+- name: rx_qam64_soft
+  id: digital_constellation_soft_decoder_cf
+  parameters:
+    affinity: ''
+    alias: ''
+    comment: 6 soft bits per symbol
+    constellation: const_64qam
+    maxoutbuf: '0'
+    minoutbuf: '32768'
+    npwr: '-1'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [1520, 2536.0]
+    rotation: 0
+    state: enabled
+- name: rx_qam64_stream
+  id: pdu_pdu_to_tagged_stream
+  parameters:
+    affinity: ''
+    alias: ''
+    comment: 'buffer holds a whole burst
+
+      (1 KB BPSK-1/2 = 16.5k symbols)'
+    maxoutbuf: '0'
+    minoutbuf: '32768'
+    tag: packet_len
+    type: complex
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [1248, 2532.0]
+    rotation: 0
+    state: enabled
+- name: rx_qpsk_len
+  id: blocks_tagged_stream_multiply_length
+  parameters:
+    affinity: ''
+    alias: ''
+    c: '2'
+    comment: ''
+    lengthtagname: '"packet_len"'
+    maxoutbuf: '0'
+    minoutbuf: '32768'
+    type: float
+    vlen: '1'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [1784, 2180.0]
+    rotation: 0
+    state: enabled
+- name: rx_qpsk_pdu
+  id: pdu_tagged_stream_to_pdu
+  parameters:
+    affinity: ''
+    alias: ''
+    comment: ''
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    tag: packet_len
+    type: float
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [2056, 2180.0]
+    rotation: 0
+    state: enabled
+- name: rx_qpsk_select
+  id: pdu_pdu_filter
+  parameters:
+    affinity: ''
+    alias: ''
+    comment: QPSK bursts
+    invert: 'False'
+    k: pmt.intern("mod")
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    v: pmt.intern("qpsk")
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [976, 2172.0]
+    rotation: 0
+    state: enabled
+- name: rx_qpsk_soft
+  id: digital_constellation_soft_decoder_cf
+  parameters:
+    affinity: ''
+    alias: ''
+    comment: 2 soft bits per symbol
+    constellation: const_qpsk
+    maxoutbuf: '0'
+    minoutbuf: '32768'
+    npwr: '-1'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [1520, 2176.0]
+    rotation: 0
+    state: enabled
+- name: rx_qpsk_stream
+  id: pdu_pdu_to_tagged_stream
+  parameters:
+    affinity: ''
+    alias: ''
+    comment: 'buffer holds a whole burst
+
+      (1 KB BPSK-1/2 = 16.5k symbols)'
+    maxoutbuf: '0'
+    minoutbuf: '32768'
+    tag: packet_len
+    type: complex
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [1248, 2180.0]
+    rotation: 0
+    state: enabled
+- name: tx_atten
+  id: parameter
+  parameters:
+    alias: ''
+    comment: ''
+    hide: none
+    label: TX attenuation (dB)
+    short_id: a
+    type: eng_float
+    value: '10'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [736, 104.0]
+    rotation: 0
+    state: enabled
+- name: tx_buffer
+  id: parameter
+  parameters:
+    alias: ''
+    comment: ''
+    hide: none
+    label: TX buffer (samples)
+    short_id: b
+    type: intx
+    value: '65536'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [1080, 104.0]
+    rotation: 0
+    state: enabled
+- name: tx_crc
+  id: digital_crc32_bb
+  parameters:
+    affinity: ''
+    alias: ''
+    check: 'False'
+    comment: append CRC-32
+    lengthtagname: '"packet_len"'
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    packed: 'True'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [584, 684.0]
+    rotation: 0
+    state: enabled
+- name: tx_gain
+  id: blocks_multiply_const_vxx
+  parameters:
+    affinity: ''
+    alias: ''
+    comment: ''
+    const: tx_scale
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    type: complex
+    vlen: '1'
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [2504, 1236.0]
+    rotation: 0
+    state: enabled
+- name: tx_pdu
+  id: pdu_tagged_stream_to_pdu
+  parameters:
+    affinity: ''
+    alias: ''
+    comment: ''
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    tag: packet_len
+    type: byte
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [856, 684.0]
+    rotation: 0
+    state: enabled
+- name: tx_rrc
+  id: interp_fir_filter_xxx
+  parameters:
+    affinity: ''
+    alias: ''
+    comment: 'RRC pulse shaping
+
+      (chips -> samples)'
+    interp: sps
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    samp_delay: '0'
+    taps: rrc_taps
+    type: ccf
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [2240, 1232.0]
+    rotation: 0
+    state: enabled
+- name: tx_stream
+  id: pdu_pdu_to_tagged_stream
+  parameters:
+    affinity: ''
+    alias: ''
+    comment: ''
+    maxoutbuf: '0'
+    minoutbuf: '0'
+    tag: packet_len
+    type: byte
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [320, 684.0]
+    rotation: 0
+    state: enabled
+- name: uri
+  id: parameter
+  parameters:
+    alias: ''
+    comment: ''
+    hide: none
+    label: ANTSDR URI
+    short_id: u
+    type: str
+    value: ip:192.168.1.10
+  states:
+    bus_sink: false
+    bus_source: false
+    bus_structure: null
+    coordinate: [352, 24.0]
+    rotation: 0
+    state: enabled
+
+connections:
+- [antsdr_rx, '0', rx_mf, '0']
+- [combiner, '0', tx_rrc, '0']
+- [despreader, pdus, rx_bpsk_select, pdus]
+- [despreader, pdus, rx_qam16_select, pdus]
+- [despreader, pdus, rx_qam64_select, pdus]
+- [despreader, pdus, rx_qpsk_select, pdus]
+- [framer, pdus, lane0_select, pdus]
+- [framer, pdus, lane1_select, pdus]
+- [framer, pdus, lane2_select, pdus]
+- [framer, pdus, lane3_select, pdus]
+- [framer, pdus, lane4_select, pdus]
+- [lane0_code, '0', lane0_spread, '1']
+- [lane0_len, '0', combiner, '0']
+- [lane0_map, '0', lane0_repeat, '0']
+- [lane0_repeat, '0', lane0_spread, '0']
+- [lane0_select, pdus, lane0_stream, pdus]
+- [lane0_spread, '0', lane0_len, '0']
+- [lane0_stream, '0', lane0_map, '0']
+- [lane1_code, '0', lane1_spread, '1']
+- [lane1_len, '0', combiner, '1']
+- [lane1_map, '0', lane1_repeat, '0']
+- [lane1_repeat, '0', lane1_spread, '0']
+- [lane1_select, pdus, lane1_stream, pdus]
+- [lane1_spread, '0', lane1_len, '0']
+- [lane1_stream, '0', lane1_map, '0']
+- [lane2_code, '0', lane2_spread, '1']
+- [lane2_len, '0', combiner, '2']
+- [lane2_map, '0', lane2_repeat, '0']
+- [lane2_repeat, '0', lane2_spread, '0']
+- [lane2_select, pdus, lane2_stream, pdus]
+- [lane2_spread, '0', lane2_len, '0']
+- [lane2_stream, '0', lane2_map, '0']
+- [lane3_code, '0', lane3_spread, '1']
+- [lane3_len, '0', combiner, '3']
+- [lane3_map, '0', lane3_repeat, '0']
+- [lane3_repeat, '0', lane3_spread, '0']
+- [lane3_select, pdus, lane3_stream, pdus]
+- [lane3_spread, '0', lane3_len, '0']
+- [lane3_stream, '0', lane3_map, '0']
+- [lane4_code, '0', lane4_spread, '1']
+- [lane4_len, '0', combiner, '4']
+- [lane4_map, '0', lane4_repeat, '0']
+- [lane4_repeat, '0', lane4_spread, '0']
+- [lane4_select, pdus, lane4_stream, pdus]
+- [lane4_spread, '0', lane4_len, '0']
+- [lane4_stream, '0', lane4_map, '0']
+- [ldpc_dec, pdus, rx_bytes, pdus]
+- [ldpc_enc, pdus, framer, pdus]
+- [mac_tx, pdus, tx_stream, pdus]
+- [rx_bpsk_len, '0', rx_bpsk_pdu, '0']
+- [rx_bpsk_pdu, pdus, ldpc_dec, pdus]
+- [rx_bpsk_select, pdus, rx_bpsk_stream, pdus]
+- [rx_bpsk_soft, '0', rx_bpsk_len, '0']
+- [rx_bpsk_stream, '0', rx_bpsk_soft, '0']
+- [rx_bytes, '0', rx_crc, '0']
+- [rx_crc, '0', rx_pdu, '0']
+- [rx_mf, '0', despreader, '0']
+- [rx_pdu, pdus, mac_rx, pdus]
+- [rx_qam16_len, '0', rx_qam16_pdu, '0']
+- [rx_qam16_pdu, pdus, ldpc_dec, pdus]
+- [rx_qam16_select, pdus, rx_qam16_stream, pdus]
+- [rx_qam16_soft, '0', rx_qam16_len, '0']
+- [rx_qam16_stream, '0', rx_qam16_soft, '0']
+- [rx_qam64_len, '0', rx_qam64_pdu, '0']
+- [rx_qam64_pdu, pdus, ldpc_dec, pdus]
+- [rx_qam64_select, pdus, rx_qam64_stream, pdus]
+- [rx_qam64_soft, '0', rx_qam64_len, '0']
+- [rx_qam64_stream, '0', rx_qam64_soft, '0']
+- [rx_qpsk_len, '0', rx_qpsk_pdu, '0']
+- [rx_qpsk_pdu, pdus, ldpc_dec, pdus]
+- [rx_qpsk_select, pdus, rx_qpsk_stream, pdus]
+- [rx_qpsk_soft, '0', rx_qpsk_len, '0']
+- [rx_qpsk_stream, '0', rx_qpsk_soft, '0']
+- [tx_crc, '0', tx_pdu, '0']
+- [tx_gain, '0', antsdr_tx, '0']
+- [tx_pdu, pdus, ldpc_enc, pdus]
+- [tx_rrc, '0', tx_gain, '0']
+- [tx_stream, '0', tx_crc, '0']
+
+metadata:
+  file_format: 1
+  grc_version: 3.10.12.0

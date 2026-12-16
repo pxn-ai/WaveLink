@@ -25,7 +25,7 @@ compiles it with `grcc`, runs it, and attaches its link layer and web UI to the 
  │ files · emoji · themes · radio│
  │ dashboard (constellation,     │
  │ spectrum, counters)           │
- │ game center: UNO, Gold Code GP│
+ │ game center: UNO, Slot Rush   │
  └──────────────┬────────────────┘
  ┌──────────────┴────────────────┐
  │ Application    node.py        │  message envelope, AES-256-GCM, group fan-out, read receipts,
@@ -57,7 +57,7 @@ compiles it with `grcc`, runs it, and attaches its link layer and web UI to the 
 | Error correction (extra) | **LDPC** (3GPP 5G NR base graph 1) on every payload, soft-decision min-sum decoding; extended **Golay (24,12)** on the header. **2.9× goodput** on a 14 dB link, ~9 dB coding gain at rate ½ (section 2.2) |
 | ACK-based reliable delivery | Selective-repeat ARQ: cumulative + selective (SACK) acknowledgements, fast loss detection, timeouts, duplicate detection. With TD-CDMA the ACKs ride in the slot headers and a group message is acknowledged by every member |
 | Payloads: text, images, audio | Text with an emoji palette; photos at a chosen quality (480, 640 or 1280 px WebP/JPEG, or the original); voice notes or audio files at a chosen quality (Opus 12 or 24 kb/s, or as recorded); plus any file, each cancellable from either end |
-| Application | Chat with 1:1 chats, an "Everyone" group, delivery and read ticks, messages in the order they were sent, new-message highlights, profile pictures shared over the air, per-station themes, wallpapers and sounds (section 4.2), tic-tac-toe, and a **game center** with **UNO** and a real-time **street race with combat pickups**, each for 2–4 stations (section 4.1) |
+| Application | Chat with 1:1 chats, an "Everyone" group, delivery and read ticks, messages in the order they were sent, new-message highlights, profile pictures shared over the air, per-station themes, wallpapers and sounds, mobile layout/keyboard sync (section 4.2), tic-tac-toe, and a **game center** with **UNO** and **Slot Rush** (a 5-biome real-time street race with RF pickups, 3 cameras including Bird's-Eye, live read-only Spectator Mode, and mobile touch controls), each for 2–4 stations (section 4.1) |
 | **Bonus**: encryption | `--key <passphrase>` → AES-256-GCM, scrypt KDF, addresses authenticated as AAD; unencrypted messages refused |
 | **Bonus**: priority handling | 4 classes (control/ACK > urgent ⚡ > normal > bulk media); urgent text overtakes an image in the sender's next slot |
 | **Bonus**: graphical dashboard | Radio panel: constellation, spectrum, Eb/N0, chip SNR, CFO, counters, queues, links; the TD-CDMA slot plan, timing (TX → RX offset, clock drift, late bursts), the relay switch and routes, group-message ACKs per member |
@@ -329,6 +329,54 @@ transfers with spread ALOHA, for TD-CDMA see section 3.5):
 | 10 MB file, 28 dB (before FEC was added; same rung) | 340 s (5 min 40 s), 235 kb/s goodput, intact, 0 retransmissions |
 | **1 MB file, Es/N0 31 dB, `--mod 64qam`** (final code; spread ALOHA, Gold codes) | **23.2 s, 345 kb/s goodput, 0 retransmissions** (uncoded 64-QAM): 1.46× uncoded 16-QAM's 236 kb/s |
 
+### 2.3 The native radio engine (`--native-io`)
+
+With gr-iio's Pluto blocks a burst waits behind libiio's 4 kernel buffers plus the one being filled: 5 × 65,536
+samples, ~82 ms at 4 MS/s. The queue is that deep because the flowgraph's Python blocks can stall for tens of ms
+(they wait for the GIL) and a dry DAC moves every later sample (a timing slip). `--native-io` replaces the two radio
+blocks with stand-ins (`wavelink/native_io.py`) that hand the samples to a small C++ engine
+(`wavelink/native/engine.cpp`), which drives the ANTSDR through libiio itself, from two threads of its own:
+
+```
+flowgraph TX output ──► bulk ring (each sample on its own index) ──┐
+                                                                    ├─► TX thread: one 8192-sample device buffer
+car update (LateTx: chips, shaped by the engine as the flowgraph's ─┘   at a time, 3 queued (6 ms) ──► libiio push
+ RRC interpolator and TX scale would)
+libiio refill (8192 samples) ──► RX thread ──► RX ring (1 s) ──► flowgraph RX input
+```
+
+- **The device queue can be small** because the thread that feeds it never waits for Python: when the flowgraph is
+  late, the engine sends zeros in its place and keeps every later sample on its own index, so a stall costs the
+  bursts it covers but not the timing. The flowgraph may run up to 30 ms ahead; the engine watches how much of that
+  its stalls eat and keeps the lead at the most eaten in the last 10 s plus 10 ms (a lost burst adds 10 ms; up to
+  120 ms), shrinking 2 ms a second.
+- **Car updates skip the queue.** `LateTx` builds a car update about one device buffer plus its margin before its
+  start sample and puts it straight into the engine, which shapes the chips exactly as the flowgraph's
+  Interpolating FIR Filter and TX scale would (checked sample for sample in `tests/test_native_io.py`) and adds them
+  to the device buffer that holds their samples.
+- **The receive side never blocks on Python either**: the RX thread empties each device buffer at once into a 1 s
+  ring; a flowgraph that falls further behind than that gets zeros for what was lost, so its sample count (the
+  TD-CDMA timing) stays right.
+- **Timing slips are counted** from the DMA cores' status register (TX underflow, RX overflow, the register gr-iio
+  checks) and the TD-CDMA layer measures its TX → RX offset again after one, as after a gr-iio underrun.
+- **Nothing on the radio changes:** the engine makes the same libiio calls as gr-iio (LOs, rate with libad9361's
+  *Auto* filter, bandwidths, gain, attenuation, tracking loops; fc32 ↔ int16 with gr-iio's scaling), only with
+  smaller buffers. It loads libiio 0.x and libad9361 at run time, so it builds with just a C++ compiler:
+  `python3 -m wavelink build-native` once per PC (section 5.0). Without a compiler or libiio 0.x, `--native-io`
+  says so and the station runs gr-iio's blocks.
+- **Real-time threads.** The engine's two threads ask for real-time priority (they are tiny and always block or
+  sleep): the time-constraint policy audio threads use on macOS (no privileges needed), SCHED_FIFO on Linux where
+  allowed (rtprio in `/etc/security/limits.conf`, or root); the dashboard shows whether they got it (`rt_tx`,
+  `rt_rx`). `--realtime` does the same for GNU Radio's threads.
+- The same stand-ins plug into the fake ANTSDRs (`--uri fake:`), which is how the tests run them.
+
+Measured on the fake ANTSDRs, two stations on one PC, game mode off: on a MacBook Air M1 at full speed, car-update
+age 162 / 145 ms with gr-iio's blocks → **53 / 55 ms** with `--native-io` (no update lost against 17, no underruns
+or RX overflows against 2 and 40 per station); on a 2-core VM with the air at half speed (ages in wall-clock ms,
+twice the air time) 292 / 287 → 115 / 122 ms, and with game mode on 311 / 317 → 131 / 128 ms at the same updates
+per second. The stand-in blocks are Python blocks, so a station with `--native-io` uses a little more CPU than with
+gr-iio's C++ blocks (0.15–0.2 of a core on that VM); two such stations at full speed were too much for it.
+
 ## 3. Link layer (MAC)
 
 Two ways to share the air, chosen with `--mac` (every station must use the same one):
@@ -384,6 +432,32 @@ Two ways to share the air, chosen with `--mac` (every station must use the same 
   down, and leave room in an idle slot for a beacon or a short message without asking for more (while every wish
   fits into those padded slots the plan is not changed at all). A cycle longer than 700 ms gets its data slots
   shortened in proportion.
+- **Game mode** (`--game-mode on`, the default; it is the lead's switch). While a Slot Rush race is on (and nobody
+  plays Code Lyoko, whose packets are bigger), every racer's slot is its header plus one car update and everybody
+  else's just a header, and the cycle is not padded to 100 ms: each car updates once per cycle. Racers say so in a
+  *game* section of their headers (older stations skip it), and the lead knows its own races' players at once.
+  - *A second code.* The car update goes out on code 5 (`GAME_CODE`) *at the same time* as the header on code 0,
+    so a racer's slot is as long as the longer of the two instead of both. Every station says in its header that
+    its receiver also searches code 5 (it does so only while game mode puts cars there); as long as one doesn't,
+    the car follows the header on code 0 as before. Two codes in a slot need no power back-off.
+  - *Built at the last moment.* The slot keeps room for the car update, and the station asks the game for the
+    car's newest state only just before the transmit chain gets to it: `grc_phy.LateTx` encodes it in numpy
+    exactly as the flowgraph would (CRC-32, LDPC, framer, symbols × code) and puts the chips straight into the Burst
+    Combiner, skipping the flowgraph's encoder chain and the TX lead. With the native radio engine (`--native-io`,
+    section 2.3) it skips the TX buffers too: it goes into the next device buffer, about 10 ms before it is on air.
+    A burst that would miss its chip is not sent; its events go out with the next one.
+  - *16-QAM on strong links.* While every station hears the racer well enough for 16-QAM ⅔ (kept while 16-QAM ½
+    holds), its car updates go at 16-QAM ½: about half the airtime of QPSK ½.
+  - *Short messages still go.* A slot whose owner has short messages queued (up to 2 fragments: the race's live
+    announcement, the lobby, chat) gets 12 ms more until they are out; files and beacons wait for the race to end.
+  - *Shorter encryption.* With `--key`, car updates are sealed with an 8-byte nonce and an 8-byte tag (AES-256-GCM;
+    everything else keeps 12 + 16 bytes): 12 bytes and ~1.5 ms of airtime less per update.
+  - A car update carries at most 2 events, newest first (each still goes out in 1 + 4 updates). In a game-mode
+    header the ACK records come before the optional sections; a member repeats the lead's plan (for a station that
+    can't hear the lead) only if it fits, and a lead that doesn't race has room for the next plan too (a racing
+    lead's car update makes way for it while a station joins or leaves).
+  - Measured cycles (simulator): 3 stations without a key 52.25 ms (19 updates per car per second, 10 before game
+    mode), with `--key` and 16-QAM 45.75 ms (22); 2 stations with `--key` on the fake ANTSDRs 43.4 ms (23).
 - **Leaving.** A station whose headers stop for 6 cycles and 1.5 s loses its slot (another member reporting that
   it hears the station counts too); back on the air, it asks for a slot in every join slot and has one at the next
   plan change. If the *lead* goes silent for 2 cycles, the next lowest address takes over (the cycle numbering and
@@ -440,10 +514,10 @@ the PC's clock and its buffering jitter (tens of milliseconds) never enter it.
 |---|---|---|
 | Preamble timing error (receive index of a burst) | ≈ 0.25 sample RMS (worst seen 0.6) at Es/N0 ≥ 6 dB | numpy simulator, `tests/test_modem.py` |
 | TX → RX offset D of a station | constant to the sample over 10 minutes with clocks 50 ppm apart; jumps by exactly a TX underrun's gap, and by minus a lost RX buffer | `tests/test_tdma_phy.py`, `tests/test_edge.py` 5, 6 |
-| Handing a burst to the flowgraph → it reaches the Burst Combiner | 62 ms idle, 70–102 ms loaded (lanes, LDPC Encoder and Framer are message-driven) | GNU Radio simulator (GNU Radio 3.10.12) |
-| Burst Combiner → antenna | the TX buffers: libiio keeps 4 kernel buffers + the one being filled, 5 × 65,536 samples at 4 MS/s ≈ 82 ms (all of it inside D) | libiio default of 4 kernel buffers (Analog Devices wiki, *libiio tips & tricks*); ANTSDR E200 with its Pluto-compatible firmware |
+| Handing a burst to the flowgraph → it reaches the Burst Combiner | 62 ms idle, 70–102 ms loaded in the GNU Radio simulator (lanes, LDPC Encoder and Framer are message-driven); on the ANTSDRs 12–25 ms for small bursts, 57–90 ms for a file's big ones | GNU Radio simulator (GNU Radio 3.10.12); ANTSDRs with `tools/race_latency.py` (8 Dec 2026) |
+| Burst Combiner → antenna | the TX buffers: libiio keeps 4 kernel buffers + the one being filled, 5 × 65,536 samples at 4 MS/s ≈ 82 ms (all of it inside D). With `--native-io`: 3 × 8192 samples queued + the one being filled, 6–8 ms for a car update (section 2.3) | libiio default of 4 kernel buffers (Analog Devices wiki, *libiio tips & tricks*); ANTSDR E200 with its Pluto-compatible firmware |
 | TX underruns by TX buffer size: 16 k / 32 k / 64 k / 128 k samples | 27 / 13 / 0 / 0 per run → the default `--tx-buffer` is now 65,536 | GNU Radio simulator |
-| How early a slot's bursts are handed over (before their first sample) | numpy simulator 4 ms; numpy PHY on an ANTSDR one TX buffer + 12 ms; flowgraph 150 ms to start with, adapting: +30 ms after a late burst, −5 ms per second while > 80 ms are left, 120–450 ms | `radio_base.py`, `grc_phy.py` |
+| How early a slot's bursts are handed over (before their first sample) | numpy simulator 4 ms; numpy PHY on an ANTSDR one TX buffer + 12 ms; flowgraph: the slowest burst's measured way to the Burst Combiner over the last 5 s + 30 ms spare, at least 40 ms, at most 450 ms (150 ms to start with): 40–50 ms in a race, 87–116 ms while sending a file. Until 8 Dec 2026: +30 ms after a late burst, −5 ms per second while > 80 ms were left, 120–450 ms (car updates ~75 ms older) | `radio_base.py`, `grc_phy.py` |
 | Signal-to-interference between codes of one transmitter | 32-chip Walsh × scrambling: none (Es/N0 41–45 dB with 1–4 codes at 45 dB SNR, the receiver's own accuracy). 31-chip Gold: 39.9 / 29.4 / 25.3 dB with 1 / 2 / 3 codes for codes without node 1's, but **~13 dB** for node 1 next to codes 0, 2 or 4 (cross-correlation 7/31) | numpy simulator, `tests/test_modem.py` |
 | Airtime of a 1 KB frame (4 MS/s, 2 Mchip/s, Walsh codes; Gold 3 % less) | 64-QAM 23.4 ms, 64-QAM ⅚ 27.8 ms, 16-QAM 34.3 ms, 16-QAM ⅚ 40.9 ms, QPSK ½ 132.6 ms | `modem.py` |
 | Slot header | 21–61 bytes, 4.7–9.9 ms; a lead header announcing a plan change in a 4-station network 106 bytes, 15.6 ms | numpy simulator (airtimes with Walsh codes) |
@@ -704,31 +778,51 @@ timestamp, group, filename and mime type.
   a sender whose transfer failed tells the receiver to drop the partial message.
 - **History:** stored in `data/node<N>/history.jsonl`, with media files in `data/node<N>/media/`.
 
-### 4.1 Game center (`wavelink/games/`)
+### 4.1 Game Picker and Game Lobby
 
-The gamepad button at the top of the chat list opens the game center. It has two games, each for 2, 3 or 4
-stations, played with the keyboard:
+Open **Game Picker** with the gamepad button in the chat list. Swipe horizontally, use the trackpad,
+or press **←** and **→** to browse. Select the centre game or press **Enter** to open its **Game Lobby**.
+Choose up to three online stations and press **Send invites**. In the chat list or an open conversation,
+choose **Join** or **Not now** on an invitation, or **Watch** on a live match. These actions are also
+available in the game’s lobby, where you can reopen an existing room.
 
-| | UNO | Gold Code GP |
+| Game | Players | After invitations |
 |---|---|---|
-| Game | The card game, standard rules (no house rules) | A top-down street race through a rain-soaked night city, 2, 3 or 5 laps, with combat pickups |
-| Who decides | The host's station: it shuffles, deals, keeps every hand and checks every move | Each station drives its own car. A hit is decided by the station of the car that was hit |
-| On the air | Reliable game messages (ARQ), one view per player per move | One unacknowledged datagram per car per cycle, in its station's slot, on the broadcast code |
-| Look | Plum velvet table with brass trim, original card faces set in Lilita One | Sodium street lamps and neon on wet asphalt in the rain, Chakra Petch HUD |
+| **UNO** | 2–4 | The host starts once another player joins. |
+| **Slot Rush** | 2–4 | The host chooses a location and 2, 3 or 5 laps. The backdrop previews the location. |
+| **Code Lyoko** | 1–4 | The host chooses a starting sector and **PvP** or **XANA**. Everyone chooses a warrior, then the host starts. **Play solo** goes straight to XANA setup. |
 
-**Rooms.** Pick players on a game's poster and press *Invite*. The others get an invitation (a toast, a dot on the
-gamepad icon and a card in the game center) and press *Join*; the host starts once at least one has joined (stations
-that haven't answered stay out). Invitations, answers, the lobby, the start and the end go as `gc` messages:
+PvP needs at least two players. In XANA, each warrior can be used once. The mode numbers on the radio
+remain 0 for PvP and 1 for XANA. Slot Rush and Lyoko wait for the joined stations to synchronise clocks.
+
+The menu code lives in `wavelink/web/static/`. `games.js` routes room events, `game-picker.js` builds the
+screens, and `game-picker.css` styles them. `game-preview.js` uses the shell and tunnel meshes from
+the Blender export in `models/lyoko/carthage/` for the picker and Random. The five fixed backgrounds
+live in `sectors/`. The lobby shows each warrior in the model’s original pose.
+
+| | UNO | Slot Rush |
+|---|---|---|
+| Game | The card game, standard rules (no house rules) | A top-down race across 5 procedural RF-themed biomes (+ Random), 2, 3 or 5 laps, with RF combat pickups |
+| Who decides | The host's station: it shuffles, deals, keeps every hand and checks every move (and rejects non-seated intents) | Each station drives its own car. A hit is decided by the station of the car that was hit |
+| On the air | Reliable game messages (ARQ), one view per player per move; sanitized public state (`uno_pub`) for spectators | One unacknowledged 28-byte datagram per car per cycle (+13 B/event), in its station's slot, on the broadcast code; spectators listen passively with zero extra RF airtime |
+| Look | Plum velvet table with brass trim, original card faces set in Lilita One | 5 static 512 px-tiled biomes (`Neon Rain City`, `PCB Speedway`, `AWGN Desert`, `Carrier Peak`, `Sunset Coast`), custom per-biome vehicles, Chakra Petch HUD |
+
+**Rooms, Live Now & Spectator Mode.** Players who have yet to answer an invitation stay out when the host starts.
+Invitations, answers, the lobby, the start and the end go as `gc` messages:
 reliable, sent at high priority so they overtake chat and file traffic, and not stored in the chat history. A player
-who leaves is announced and the game goes on without them. **Chat** in the game center's top bar (with the number of
-unread messages) opens a panel at the side: pick a chat, read, and send, while the game goes on behind it. Keys typed
-in the panel never reach the game (so typing "d" doesn't draw a UNO card); in the race your car rolls on without
+who leaves is announced and the game goes on without them. When a game is active, the host broadcasts compact public `gc` `live` announcements on broadcast code 0 (on start, host handover, rematch, every ~5 s, and in reply to a lightweight `spectate_req`; stale entries expire locally after ~10 s), populating a **Live Now** list with a one-click **Watch** button on any non-seated station:
+- **Slot Rush spectators** read the existing code-0 `DGRAM` stream directly—adding **zero extra steady-state RF airtime**, never transmitting car datagrams or running local hit detection, and never affecting finish timers or rematches. The spectator view starts in **Bird's-Eye** mode framing the whole track, with scroll/pinch zoom and drag/touch pan, `Full Track` (`F`), click/tap-to-follow on any car or leaderboard row, and an `Auto-Chase` (`V`) toggle.
+- **UNO spectators** receive code-0 `uno_pub` updates containing only public table state (card counts, discard top, active colour/direction, turn, scores, away status)—strictly stripped of all player hands, deck order, and the hidden host-handover copy. On the host, `hub.py` enforces seat-membership checks so any move or action intent from a non-seated address is rejected and ignored. Leaving spectator mode is local and never disrupts active players.
+**Chat** in the lobby or in-game top bar (with the number of
+unread messages) opens a panel at the side: pick a chat, read, and send, while the game or spectator view goes on behind it. Keys typed
+in the panel never reach the game or spectator camera (so typing "d" or "v" doesn't draw a UNO card or toggle follow); in the race your car rolls on without
 steering while you type, and the other stations keep hearing it. <kbd>Esc</kbd> closes the panel. The **+** button
 beside the panel's message box opens a tray with **Voice** (a voice note, recorded in the panel), **Camera**,
 **File**, **Emoji** and **Priority** (the next message, photo, file or voice note goes out urgent); whatever they
 send goes to the chat open in the panel, and their sheets (photo quality, camera) open over the game while it keeps
 running. **Radio** in the same bar opens the radio dashboard (live tiles, constellation, spectrum, links, queue) as a
-panel on the left, over the game; on a phone the dashboard and the chat panel take turns at the bottom of the screen.
+panel on the left, over the game; on a phone the dashboard and the chat panel take turns at the bottom of the screen,
+and mobile race/UNO touch controls auto-hide and release inputs whenever either drawer is open.
 Keys go to the game unless they are meant for something on top of it (a text box, the chat panel, the dashboard or a
 sheet). Closing the game center (<kbd>Esc</kbd>) keeps a running game going behind the chat; the gamepad icon brings
 it back.
@@ -760,16 +854,16 @@ know yet are recognised as older and it steps down.
   queue while the lane holds a window of file frames (up to 0.6 s). If the player's next view is ready by then, the
   host withdraws the old one and sends one view that carries the events of both, so only the newest state goes on
   the air and no event is lost.
-- Keys: <kbd>←</kbd>/<kbd>→</kbd> choose a card, <kbd>Enter</kbd> play, <kbd>D</kbd> draw, <kbd>P</kbd> keep the
+- Keys (desktop): <kbd>←</kbd>/<kbd>→</kbd> choose a card, <kbd>Enter</kbd> play, <kbd>D</kbd> draw, <kbd>P</kbd> keep the
   card you drew, <kbd>U</kbd> call UNO, <kbd>C</kbd> catch, <kbd>1</kbd>–<kbd>4</kbd> or <kbd>R</kbd><kbd>Y</kbd>
   <kbd>G</kbd><kbd>B</kbd> pick a colour, <kbd>N</kbd> deal the next round (host).
+- Mobile touch controls (`@media (hover: none) and (pointer: coarse)` only): horizontally scrollable fanned hand with scroll-snap, tap-to-select / tap-again-to-play cards, a `≥44 px` action bar (`Play`, `Draw`, `Keep`, `UNO!`, `Catch`, `Deal`), and a 2×2 Wild colour grid with desktop `<kbd>` badges hidden.
 
-**Gold Code GP.**
-- The circuit is generated from the room's seed (a closed spline through 9–12 random points, rejected and redrawn
-  if a corner is too tight or two parts of the track come too close), so every station builds the same track and
-  city without sending them. A new track every race.
+**Slot Rush.**
+- **Five procedural biomes & vehicles.** The host picks a biome after inviting players (`0` Neon Rain City, `1` PCB Speedway with copper traces and ZYNQ-7020 / AD9361 / LDPC ICs, `2` AWGN Desert dunes and salt-flat canyon, `3` Carrier Peak alpine switchbacks and relay towers, `4` Sunset Coast synthwave ocean highway, or `255` Random resolved deterministically by the host alongside the track seed). Every station bakes the exact same track and static biome scenery offline into 512 px tiles with a 2 px overlap. Each biome sets distinct local 120 Hz handling multipliers (acceleration, grip, drag, turn rate) and renders a matching Canvas 2D vehicle silhouette sharing the exact same collision hitbox—zero changes to the on-air packet format or network geometry.
 - Each station runs its own car's physics at 120 steps per second in the browser and posts the car's state to its
-  station 20 times a second. The station keeps the last one (with the lap start, best lap and event counter), so a
+  station with every frame (up to 60 times a second; the web server sends its answers without Nagle's 40 ms
+  delay), so the state a car update takes at the last moment is at most a frame old. The station keeps the last one (with the lap start, best lap and event counter), so a
   page reloaded mid-race opens straight into the race and the car carries on where it was, laps and pickup kept.
   An event id counts as seen for 10 s only, so ids that wrap at 256 or restart after a reload still get through.
 - **On the air.** The station puts the newest state on the air as a 28-byte datagram (+13 bytes per event; with one
@@ -780,10 +874,12 @@ know yet are recognised as older and it steps down.
   time slots of its own on the broadcast code: seat *k* of *N* transmits at *S₀ + k·P/N + m·P* on the host's radio
   clock, with *P* = max(1/15 s, *N* × airtime × 1.7), so the cars' bursts never overlap and no station is
   transmitting (deaf) while another car's update is on the air: 15 updates a second with 2, 3 or 4 cars (with
-  `--key` the frame is 80 bytes, 11.4 ms: still 15 a second for 2–3 cars, 12.9 for four).
+  `--key` the frame is 80 bytes, 11.4 ms: still 15 a second for 2–3 cars, 12.9 for four). Spectators read the existing code-0 `DGRAM` broadcasts passively without transmitting anything.
 - **Clocks.** The countdown, the timestamps and finish times use the host's clock. Each other player measures its
   offset with datagram pings, keeping the sample with the shortest round trip; the host can only start the race once
-  every player is synchronised. With spread ALOHA the same pings synchronise the radio clock the race's slots use.
+  every player is synchronised. With TD-CDMA the pings and pongs are built at the last moment and carry the times
+  they left and reached the antennas (the radio's sample counts), so the TX and RX buffers don't count as round
+  trip. With spread ALOHA the same pings synchronise the radio clock the race's slots use.
   On the ANTSDRs that is the same clock; in the simulator it is the simulated air's sample counter, which falls
   behind real time when the PC can't keep up, so there a burst is handed to the simulated radio up to 20 ms early
   with its exact start sample.
@@ -794,19 +890,16 @@ know yet are recognised as older and it steps down.
   spinning, stunned, slow or sideways car gets a short straight-line guess instead. When a new state disagrees
   with the prediction, the difference is blended out along the track over 0.16 s. The sender also posts a smoothed
   yaw rate. The HUD shows, per car, the updates heard per second and the age of the last one.
-- **Camera.** North up (the car turns, the camera looks ahead of it) or chase (<kbd>V</kbd>, or the button in the
-  top bar, or Settings): the car stays at two thirds of the screen height pointing up and the city turns around it.
-  The camera follows the car's heading with a short lag (longer for a big turn, and it holds still while the car
-  spins after a hit). Names stay upright; the minimap stays north up and shows your car as an arrow. The static
-  city is drawn once into 512 px tiles with a 2 px overlap, so turned tiles leave no seams. Without a GPU, a turned
-  picture costs the browser more, so the canvas drops to 90, 80 or 70 % of the screen resolution while the frame
-  rate is under 45 and goes back up when there is time to spare.
+- **Camera.** Cycles `North-Up` → `Chase` → `Bird's-Eye` (<kbd>V</kbd>, top-bar button, Settings, or mobile `Cam` button):
+  - *North-Up:* the car turns and the camera looks ahead along its velocity.
+  - *Chase:* the car stays at two thirds of the screen height pointing up and the world turns around it, with a short heading lag (holding still while the car spins after a hit). Names stay upright and the minimap stays north up.
+  - *Bird's-Eye:* zoomed out to frame the entire track upright so the player sees every rival and pickup at once; spectators also get drag/touch panning, wheel/pinch zoom, click/tap-to-follow, `Full Track` (`F`), and `Auto-Chase` (`V`).
+  - The static world is drawn once into 512 px tiles with a 2 px overlap, so turned or zoomed tiles leave no seams. Without a GPU, a turned picture drops to 90, 80 or 70 % resolution while below 45 fps and restores when spare frame time returns.
 - **Sounds:** countdown beeps and the green light, an engine that follows speed and throttle, pickups, missile,
   mine, explosions, EMP, shield, boost and boost pads, scraping the rails, lap and finish (section 4.2).
-- **Pickups** come from holo caches on the track, weighted by position (the last car gets more missiles, the
-  leader more mines and shields): seeker missile (follows the track and locks on to the car ahead), plasma mine
-  (dropped behind you), EMP (stuns every car within 280 px for 1.4 s), shield (blocks the next hit), boost. Boost
-  pads on the track give a short boost too.
+- **Pickups** come from holo caches on the track, weighted by position (the last car gets more seekers, the
+  leader more mines and shields): **Carrier Seeker** (homing missile following the track onto the car ahead), **ISI Mine**
+  (dropped behind you), **RF Jammer** (stuns every car within 280 px for 1.4 s), **Walsh Shield** (hexagonal barrier blocking the next hit), and **64-QAM Overdrive** (speed boost). Boost pads on the track give a short surge too.
 - **Events** (missile fired, mine dropped, EMP, hit, finish) ride in the state packets and are repeated in the
   next 4 packets, so one lost packet loses nothing; receivers drop the copies.
 - **Hits are decided by the victim's station**, which knows exactly where its car was. It simulates the incoming
@@ -815,9 +908,10 @@ know yet are recognised as older and it steps down.
   every station shows the explosion and removes the projectile.
 - Each finish time goes to every station both as an event and as a reliable message. The host publishes the
   results when everyone has finished, 25 s after the first car finishes, or when fewer than two cars are left. The
-  host can start a rematch on a new track from the results.
-- Keys: arrows or <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> to drive, <kbd>Space</kbd> to use the pickup,
-  <kbd>V</kbd> to switch the camera.
+  host can start a rematch on a new track from the results (carrying a fresh seed and biome resolution if set to Random).
+- Keys (desktop): arrows or <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> to drive, <kbd>Space</kbd> to use the pickup,
+  <kbd>V</kbd> to cycle the camera.
+- Mobile touch controls (`@media (hover: none) and (pointer: coarse)` only): multi-touch HUD with a left-thumb horizontal slide steering pad (thumbstick nub + live steer fill), independent right-thumb **Brake** and **Gas** pedals, optional **Auto-Gas** toggle, contextual **Pickup** trigger, and **Cam** button—automatically hiding and resetting inputs whenever mobile Chat or Radio drawers open. Desktop UI leaves all touch overlays hidden (`display: none`).
 
 **Measured** (`tests/test_games.py`, numpy simulator, Es/N0 25 dB; TD-CDMA unless marked):
 
@@ -867,8 +961,8 @@ your own name or picture):
 | Chat wallpaper | seven patterns drawn in CSS from the palette (plain, Gold-code chips, QAM constellation, waves, rain, dusk, velvet) or your own photo, cropped, turned and adjusted in the wallpaper editor, with a fit (crop to fit, fit inside, stretch to fit, normal) and a dimmer | this station only (`data/node<N>/wallpaper.*`, and the original as `wallsrc.*`) |
 | Sounds | sound effects on or off, volume; background music (four built-in loops or your own MP3) with its own volume | profile.json; an uploaded MP3 stays on this station (`data/node<N>/music.*`) |
 | Photos and audio | choose the quality each time, or always send at a default | profile.json |
-| Gold Code GP | north-up or chase camera | profile.json |
-| Buttons | Game center, Radio and Settings next to your name, or in a bar with their names at the bottom of the chat list | profile.json |
+| Slot Rush | north-up, chase, or bird's-eye camera | profile.json |
+| Buttons | Game Picker, Radio and Settings next to your name, or in a bar with their names at the bottom of the chat list | profile.json |
 
 Each station keeps its own settings, so two people at two stations can have different looks.
 
@@ -909,6 +1003,8 @@ The empty screen shows the logo sending out waves over a slow aurora, with who i
 the compositor where they can (transform and opacity) and pause behind the game center; with every effect running
 an idle page keeps the main thread about 5 % busy in a headless browser without a GPU (under 1 % with them off).
 The switch in Settings, or the system's "reduce motion", stops all motion; the shading stays.
+
+**Mobile layout & viewport isolation** (scoped exclusively to touch/mobile viewports via `@media (hover: none) and (pointer: coarse)` and `max-width: 720px`, leaving desktop layouts unchanged): the outer shell locks to the visual viewport (`position: fixed; inset: 0; height: 100dvh; overscroll-behavior: none`) and syncs CSS variables `--app-height` and `--app-offset-top` from `window.visualViewport` so opening or closing the on-screen keyboard keeps the header and composer pinned with `env(safe-area-inset-*)` padding. Text inputs use `font-size: 16px` on touch screens to prevent iOS Safari focus auto-zoom, scrolling is confined to inner lists (`touch-action: pan-y; overscroll-behavior-y: contain`), and custom `touch-action: none` gestures remain enabled on the Wallpaper Editor crop canvas and Slot Rush spectator map for two-finger pinch-to-zoom.
 
 **Emoji palette** (the smiley in the composer): 1,167 emoji in nine groups, including a "Radio" group (📡 📶 🛰 …).
 Search by the Unicode names plus a few aliases ("lol", "fire", "antenna"), recently used first (kept in the
@@ -979,7 +1075,12 @@ sudo apt install gnuradio python3-numpy          # GNU Radio 3.10+: includes grc
 grcc --help | head -1                            # the app compiles grc/cdma_phy.grc with this at start
 python3 -c "from gnuradio import iio; print('gr-iio ok')"
 pip install cryptography                         # only needed for --key (encryption)
+sudo apt install g++                             # only for --native-io (section 2.3), then once:
+python3 -m wavelink build-native                 # builds wavelink/native/libwavelink_native.so, checks libiio
 ```
+
+On macOS with radioconda: `source /path/to/radioconda/bin/activate`, `xcode-select --install` once (Apple's C++
+compiler), then `python3 -m wavelink build-native`.
 
 There are no other dependencies: the web server is pure Python standard library, and the UI loads nothing from the
 internet. Copy this whole folder to each PC and keep `grc/`, `tools/` and `wavelink/` together.
@@ -1047,6 +1148,12 @@ Useful flags:
 | `--codes` | `walsh` (`gold` with `--mac aloha`) | Spreading codes (flowgraph parameter *Codes*): `walsh` = 32-chip Walsh codes × one scrambling sequence, orthogonal inside a time slot; `gold` = 31-chip Gold codes. Spread ALOHA needs Gold codes. Every station must use the same |
 | `--relay` | `on` | TD-CDMA: pass on messages for stations that can't hear each other, and use relays (section 3.2); also a switch on the dashboard |
 | `--tx-buffer` | 65536 | ANTSDR TX buffer in samples (16 ms; no underruns measured in the GNU Radio simulator). Raise it if the dashboard shows TX underruns; it only changes the TX → RX offset, which TD-CDMA measures |
+| `--game-mode` | `on` | TD-CDMA, while a Slot Rush race is on: slots of a header + one car update on code 5 beside it, no 100 ms minimum cycle (section 3.1). `off` keeps the normal plan; it is the lead's setting |
+| `--native-io` | off | The native radio engine (section 2.3): small device buffers and car updates straight into the next one (car updates ~60 % younger on the fake ANTSDRs). Build it first: `python3 -m wavelink build-native` |
+| `--native-kbuf`, `--native-tx-buffer` | 3, 8192 | `--native-io`: TX device buffers queued, and samples per buffer (2 ms). Raise `--native-kbuf` to 4 or 5 if the dashboard shows TX underruns |
+| `--native-ahead` | 30 ms | `--native-io`: how far the flowgraph may run ahead of the device to start with (it follows the flowgraph's stalls by itself) |
+| `--realtime` | off | Real-time priority for GNU Radio's threads (Linux: SCHED_FIFO, needs rtprio in `/etc/security/limits.conf` or sudo) and a 1 ms Python thread switch. The native engine's threads ask for it in any case |
+| `--tx-lead-min`, `--tx-lead-spare` | 40 ms, 30 ms | TD-CDMA: the transmit lead's floor, and the spare it keeps over the slowest burst's way to the Burst Combiner. `--tx-lead-min 120 --tx-lead-spare 80` is the lead before 8 Dec 2026 (car updates ~75 ms older); `--low-latency` is the same as the defaults |
 | `--ack-gap` | 0.15 s | Spread ALOHA: minimum pause after an ACK request, so the receiver can answer while the sender is silent. The link layer stretches it automatically to the measured round-trip time. |
 | `--hd-defer` | 0.25 s | Spread ALOHA: holds new transmissions while a burst for us is arriving, to limit self-interference |
 | `--power-control` | `on` | Transmit power control (section 3.4); `off` = every frame at full power |
@@ -1110,8 +1217,10 @@ The last line is an alternative to the first, not a second air: one air per name
 stops with an error (`fake-air --name lab` and `--uri fake:lab` run a separate one). The air and its stations share
 their samples through files in `/dev/shm` on Linux; macOS has no `/dev/shm`, so there they use a temporary folder
 (`WAVELINK_SHM_DIR=DIR` picks the folder on any system: the air and its stations must use the same one). On macOS,
-activate the Python that has GNU Radio in every terminal first (radioconda: `source <radioconda>/bin/activate`);
-Homebrew's `python3` has no GNU Radio.
+activate Radioconda with `source /path/to/radioconda/bin/activate` or use
+`/path/to/radioconda/bin/python3` in the commands above. Even with `--uri fake:`, each station needs GNU Radio.
+If the shell picks a Python without GNU Radio, `run` with the GRC flowgraph and `grc-sim` retry with the
+active Conda environment's Python when that environment also contains `grcc`.
 
 With a `fake:` URI the app swaps the flowgraph's two ANTSDR blocks for stand-ins with the same arguments and setters
 that behave like gr-iio's towards GNU Radio: the sink takes whole `tx_buffer` buffers into a queue of 4 (libiio's
@@ -1210,10 +1319,7 @@ yet, and the files have not been opened in the GRC GUI on a lab PC.
     Bob's dashboard: they wait; on again: they continue.
 13. **Leaving.** Close Dave's app: his slot is freed after 3 cycles. Close the lead's app during a transfer: the next
     station takes over within half a second and the transfer goes on. Start it again: it joins as a member.
-14. **Game center.** Four-player UNO (point out that each screen shows only its own hand: the host holds the
-    deck), then a race; the car states ride in every station's slot. Take one station off the air for 10 s
-    (disconnect its antennas): it is *away*, UNO pauses with a countdown and the race shows its car as a ghost, and
-    it carries on when it is back. Press V on one station for the chase camera.
+14. **Game center.** Play 3-station UNO while the 4th station (or a phone) taps **Live Now → Watch** to spectate (point out that players see only their own hand while spectators see the sanitized public table with zero hands leaked, and can use touch swipe/tap on mobile). Then start **Slot Rush**, select **PCB Speedway** (one of 5 RF biomes), cycle <kbd>V</kbd> through `North-Up` → `Chase` → `Bird's-Eye` (and drive with the left-thumb steering pad / gas pedals on mobile), watch passively from the 4th station in free zoom/pan **Bird's-Eye** + `Auto-Chase` with zero extra RF airtime, and take one car off the air for 10 s to show the *away* countdown / frozen ghost and recovery.
 15. **Chat touches.** Give one station a photo as its picture: the others show it after its next beacon (one
     `prof` request each). Send a photo at HD, then a text right after: the text arrives first and the photo slides
     up into its place, marked late. Start a large file and stop it from the receiver's ✕.
@@ -1241,36 +1347,44 @@ python3 -m tests.test_profiles fast   # every modulation/code rate: SNR sweep, a
 python3 -m tests.test_bigfile 1 fast 14 auto auto   # 1 MB at 14 dB with adaptive LDPC (last arg off = uncoded;
                                                     # 1 fast 31 64qam: uncoded 64-QAM)
 python3 -m tests.test_link         # MAC over simulated air (spread ALOHA): concurrency, priority, lossy link
+python3 -m tests.test_native_io    # needs GNU Radio + a C++ compiler: the native radio engine (--native-io) on the
+                                   # fake air: shaping = the flowgraph's, bursts on exact samples, a stalled
+                                   # flowgraph loses samples not timing, RX counts kept; two stations racing
+                                   # (6 --speed 0.5 on a 2-core PC)
 python3 -m tests.test_tdma_phy     # the time slots' timing base: bursts on exact samples (numpy PHY, and the
                                    # flowgraph's blocks with stand-ins for GNU Radio), receive sample indices,
                                    # the TX -> RX offset under clock drift, TX underruns and lost RX buffers
 python3 -m tests.test_edge         # TD-CDMA edge cases on the simulated air (30-50 min; --quick is shorter;
                                    # or pick some: test_edge 3 9 12). Table below
 python3 -m tests.test_uno          # UNO rules engine: every rule, a player leaving, 300 random games (always 108 cards)
-python3 -m tests.test_games 3      # game center over the simulated air, 2-4 stations: a UNO round, a player leaving,
-                                   # a race (--transfer 400: a file transfer during UNO, --key: encrypted,
+python3 -m tests.test_games 3      # game center over the simulated air, 2-4 stations: UNO, a player leaving,
+                                   # a race, and Spectator Mode (0-DGRAM race spectator, zero-leak UNO + handover)
+                                   # (--transfer 400: a file transfer during UNO, --key: encrypted,
                                    # --mac aloha: the earlier link layer)
 python3 -m tests.test_features     # profile pictures over the air, cancelling a transfer on either end, clock offsets,
                                    # names and pictures passed on by a relay, long names in beacons
 python3 -m tests.test_power        # transmit power control: the link layer's loop, the flowgraph blocks carrying each
                                    # burst's power (stand-ins for GNU Radio), and near-far on the simulated air with
                                    # and without it, spread ALOHA (a few minutes; --quick skips the simulation)
-python3 -m wavelink sim --nodes 3 & python3 -m tests.ui_games 3   # optional, needs Playwright: UNO, a race and a
-                                   # rematch (chase camera), played with the keyboard on every station, a chat
-                                   # message sent from the race and the radio dashboard opened over it;
-                                   # screenshots in build/ui-shots/
+python3 -m wavelink sim --nodes 3 & python3 -m tests.ui_games 3   # optional, needs Playwright: UNO, a race across all
+                                   # 5 biomes (north-up, chase, bird's-eye), rematch, Live Now spectator flows (race +
+                                   # UNO), chat and radio dashboard over the game; screenshots in build/ui-shots/
 python3 -m wavelink sim --nodes 2 & python3 -m tests.ui_features   # optional, needs Playwright and Pillow: themes,
                                    # the wallpaper editor (crop, turn, adjust, four fits, editing again from the
                                    # original), pictures, emoji, photo/voice quality (fake microphone), cancel, a
                                    # late message, new-message arrow, sounds, buttons at the bottom, camera (fake
                                    # camera), background music, chatting during UNO, the + tray (voice, camera,
                                    # file, emoji, priority over the game), the radio dashboard in the game center:
-                                   # 65 checks
+                                   # 65/65 checks
+python3 -m wavelink sim --nodes 3 & python3 -m tests.ui_mobile     # optional, needs Playwright and Pillow: desktop
+                                   # non-touch guard + mobile portrait (390x844) and landscape (844x390) chat scroll
+                                   # / visualViewport lock, wallpaper pinch-zoom, Slot Rush active & spectator touch
+                                   # controls, and UNO swipe / tap-to-play / zero-overflow checks
 python3 -m tests.test_gr_backend   # numpy-PHY GNU Radio backend against a fake GR (API-shape test)
 python3 -m tests.test_tx_underrun  # mid-burst TX underruns on a fake ANTSDR with a busy interpreter, per TX buffer size
-python3 -m tests.test_hardening    # input checks (files, --key, chats, names, game states, zip bombs, replays),
-                                   # ACK sections > 255 bytes, malformed frames, restarts and stalled transfers on the
-                                   # simulated air, the web server's headers; about a minute (parts: 1 2 3 4)
+python3 -m tests.test_hardening    # input checks (files, --key, chats, names, game states, spectator seat-membership
+                                   # rejection, zip bombs, replays), ACK sections > 255 bytes, malformed frames,
+                                   # restarts and stalled transfers on the simulated air, web server headers (42/42 checks)
 python3 -m wavelink sim --nodes 3 & python3 -m tests.scenario_api   # full app scenario through the web API
                                    # (it waits until the stations have heard each other)
 ```
@@ -1347,6 +1461,13 @@ on a physical E200 yet, so expect to tune gains in the first lab session.
   red blocks, or restore the shipped file.
 - **`No module named 'gnuradio.iio'` / PlutoSDR block errors.** gr-iio is missing (Ubuntu: `gnuradio` 3.10 includes
   it; on older packaging install `gr-iio`). `iio_info -u ip:192.168.1.10` must list the device.
+- **`--native-io: the native radio engine can't run here (...)`.** The station runs gr-iio's blocks instead. *No C++
+  compiler*: `sudo apt install g++` (macOS: `xcode-select --install`), then `python3 -m wavelink build-native`.
+  *libiio has no libiio 0.x API*: the engine needs the libiio 0.x that gr-iio uses (radioconda and Ubuntu's
+  `libiio0` have it). With `--native-io` the dashboard's *native_io* entry shows the engine's counters: TX
+  underruns (raise `--native-kbuf` to 4 or 5), bursts the flowgraph lost by falling behind (`bulk_lost`; the
+  engine gives it more lead by itself), RX samples lost (`rx_lost_samples`: the PC is far too slow), and whether its
+  threads got real-time priority (`rt_tx`, `rt_rx`).
 - **"the GNU Radio PHY has code lanes for node ids 1-4".** Use `--id` 1 to 4.
 - **GNU Radio's own messages.** The app shows only GNU Radio's warnings and errors. Its INFO lines (such as
   `pdu_to_tagged_stream :info: set_min_output_buffer on block 7 to 32768`, one per block that asks for a large
@@ -1482,8 +1603,8 @@ on a physical E200 yet, so expect to tune gains in the first lab session.
   station, but a player who digs into their station's memory could read the other hands. With spread ALOHA, race datagrams share the broadcast code with beacons and
   occasionally collide with them, and on the GNU Radio PHY a game message can't overtake file frames already in its
   code lane (up to 0.6 s); with TD-CDMA neither happens. While file transfers stretch the TD-CDMA cycle, every
-  car is heard less often (4.1 updates a second at 242 ms, 2.1 at 472 ms, against 10 when idle). There is no
-  spectator mode, and no computer players. Not yet tested on `grc-sim` or the ANTSDRs.
+  car is heard less often (4.1 updates a second at 242 ms, 2.1 at 472 ms, against 10 when idle). There are no
+  computer players (live read-only spectating is supported for both UNO and Slot Rush). Not yet tested on `grc-sim` or the ANTSDRs.
 - **Message order.** The clock-offset estimate includes the shortest delivery time (tens of milliseconds, up to
   ~0.1 s with TD-CDMA) and follows a clock that is reset only after the old samples age out (5 minutes), so for a
   few minutes after a station's clock jumps its messages can be placed by up to the jump. Running NTP on the lab PCs
@@ -1492,14 +1613,14 @@ on a physical E200 yet, so expect to tune gains in the first lab session.
   new photo before its next beacon (up to 5 s). The wallpaper stays on its station. Voice-note re-encoding needs
   WebCodecs (Chrome, Edge, Firefox 130+); other browsers fall back to re-recording the clip in real time.
 
-## 10. Suggested split for a group of four
+## 10. Team members and work split
 
-| Member | Owns |
-|---|---|
-| A | PHY DSP and coding: `codes.py`, `modem.py`, `ldpc.py`, `golay.py`, BER/FER measurements, hardware gain tuning |
-| B | GNU Radio and hardware: `grc/cdma_phy.grc`, `grc_phy.py`, ANTSDR firmware/IPs, `tx`/`rx` mid-eval demo |
-| C | Link layer: `mac.py`, `tdma.py` (time slots, relaying), ARQ, adaptive modulation-and-coding table, power control, priority tests, the simulators |
-| D | Application and UI: `node.py`, `web/`, `games/` (game center), encryption, dashboard, demo script |
+| Member | Index No. | Owns |
+|---|---|---|
+| K. A. P. R. Kaluarachchi | 240313D | PHY DSP and coding: `codes.py`, `modem.py`, `ldpc.py`, `golay.py`, BER/FER measurements, hardware gain tuning |
+| W.D.D.S.V. Rathnasiri | 240559K | GNU Radio and hardware: `grc/cdma_phy.grc`, `grc_phy.py`, ANTSDR firmware/IPs, `tx`/`rx` mid-eval demo |
+| R.R. Karunaratna | 240334R | Link layer: `mac.py`, `tdma.py` (time slots, relaying), ARQ, adaptive modulation-and-coding table, power control, priority tests, the simulators |
+| M.G.A.S.Karunananda | 240325P | Application and UI: `node.py`, `web/`, `games/` (game center, Slot Rush, spectator mode, mobile touch UI), encryption, dashboard, demo script |
 
 ## Project layout
 
@@ -1543,7 +1664,7 @@ tools/
   make_logo.py   cuts the team logo out of its background: web/static/wavelink-*.png and assets/
   gen_emoji.py   builds web/static/emoji.js (the palette's emoji and names) from Unicode data
 tests/           LDPC, GRC flowgraph, GRC goodput, GRC cores + interop, modem, profiles, big file, link,
-                 TD-CDMA timing base, TD-CDMA edge cases, fake ANTSDRs, power control, TX underruns,
-                 GR backend, API scenario, UNO rules, game center (simulated air), game center in the browser,
-                 station features, chat features in the browser
+                 TD-CDMA timing base, TD-CDMA edge cases, fake ANTSDRs, power control, TX underruns, hardening,
+                 GR backend, API scenario, UNO rules, game center + spectators (simulated air), game center +
+                 spectators in the browser, mobile touch & viewport UI, station features, chat features in the browser
 ```

@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+data/
+build/
+*.zip
+grc/*.py
+!wavelink/web/static/*.png
+!wavelink/web/static/FONTS-OFL.txt
+!assets/*.png
+!requirements.txt
+!wavelink/web/static/models/lyoko/README.txt
+!wavelink/web/static/vendor/THREE-LICENSE.txt

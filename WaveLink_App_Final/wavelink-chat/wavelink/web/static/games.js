@@ -1,13 +1,51 @@
 "use strict";
-/* Game center shell: the two posters, invitations and lobbies.  The games themselves live in
-   uno.js (UNO) and race.js (Gold Code GP); they register in GC.mods.  Uses app.js globals
-   ($, S, api, toast, esc, hue, contactName). */
+/* Game center shell: picker, invitations, live spectators, and lobbies.  The games live in
+   uno.js (UNO), race.js (Slot Rush), and lyoko.js (Code Lyoko); they register in GC.mods.
+   Uses app.js globals ($, S, api, toast, esc, hue, contactName). */
 
 const GC = {
-  snap: null, open: false, focus: null, mods: {}, laps: 3,
-  pick: { uno: new Set(), race: new Set() },
-  clocks: {}, anim: 0, mounted: null,
+  snap: null, open: false, focus: null, mods: {},
+  game: "lyoko", inviting: false, warriorRoom: null,
+  saving: null, pick: { uno: new Set(), race: new Set(), lyoko: new Set() },
+  clocks: {}, mounted: null,
 };
+const GC_BIOMES = [
+  [255, "Random", "Random"],
+  [0, "Neon Rain City (Classic)", "Neon Rain City"],
+  [1, "PCB Speedway", "PCB Speedway"],
+  [2, "AWGN Desert", "AWGN Desert"],
+  [3, "Carrier Peak", "Carrier Peak"],
+  [4, "Sunset Coast", "Sunset Coast"],
+];
+GC.biomeName = (b) => (GC_BIOMES.find((x) => x[0] === b) || GC_BIOMES[0])[2];
+const GC_LYOKO_MODES = [
+  [0, "PvP"],
+  [1, "XANA"],
+];
+const GC_LYOKO_SECTORS = [
+  [255, "Random", "Random"],
+  [0, "Forest", "Forest Sector"],
+  [1, "Desert", "Desert Sector"],
+  [2, "Ice", "Ice Sector"],
+  [3, "Mountain", "Mountain Sector"],
+  [4, "Sector 5", "Sector 5 (Carthage)"],
+];
+const GC_LYOKO_CHARS = [
+  [0, "Odd", "#a855f7"],
+  [1, "Aelita", "#ff5fa2"],
+  [2, "Yumi", "#f43f5e"],
+  [3, "Ulrich", "#eab308"],
+  [4, "William", "#38bdf8"],
+];
+GC.lyokoModeName = (m) => (GC_LYOKO_MODES.find((x) => x[0] === m) || GC_LYOKO_MODES[0])[1];
+GC.sectorName = (s) => (GC_LYOKO_SECTORS.find((x) => x[0] === s) || GC_LYOKO_SECTORS[0])[2];
+// Read the game definitions at render time, after the Lyoko scripts load.
+GC.lyokoLoadout = (id) => {
+  const warrior=LY_CHARS[id];
+  const transport=LY_PICKUPS[OWN_VEHICLE[id]] || "Ride-along";
+  return [warrior.weapon,warrior.skill,transport].join(" · ");
+};
+GC.charName = (c) => (GC_LYOKO_CHARS.find((x) => x[0] === c) || GC_LYOKO_CHARS[0])[1];
 const GC_STATUS = {
   invited: "invited", joined: "in", declined: "said no", left: "left", missed: "didn't answer", gone: "went off the air",
 };
@@ -36,6 +74,10 @@ GC.onEvent = function (ev, data) {
 };
 
 GC.room = (rid) => GC.snap?.rooms.find((r) => r.r === rid) || null;
+GC.watching = () => {
+  const w = GC.snap?.watching;
+  return w ? (GC.snap?.live || []).find((x) => x.r === w) || null : null;
+};
 GC.me = () => S.me?.addr;
 GC.name = (room, a) => room?.names?.[a] || contactName(a);
 
@@ -45,6 +87,7 @@ GC.autoOpen = function (before, now) {
     const old = before?.rooms.find((x) => x.r === r.r);
     if (r.state === "playing" && r.me_seat !== null && (!old || old.state !== "playing")) {
       GC.focus = r.r;
+      if (now.watching) GC.post({ a: "unwatch" }).catch(() => {});
       if (!GC.open) GC.show(true);
     }
   }
@@ -65,7 +108,11 @@ GC.show = function (open) {
   if (typeof NAV !== "undefined") NAV.mark();
   if (!open && typeof GCCHAT !== "undefined") GCCHAT.hidePopups();
   // a running game stays mounted behind the chat (the race keeps your car where it is)
-  if (!open) { cancelAnimationFrame(GC.anim); return; }
+  if (!open) {
+    GC.stopPreview();
+    GC.inviting = false;
+    $("#gcBtn").focus({preventScroll:true});
+  }
   GC.render();
 };
 
@@ -76,18 +123,35 @@ GC.unmount = function () {
 
 GC.render = function () {
   const rooms = GC.snap?.rooms || [];
-  const invites = rooms.filter((r) => r.state === "invited").length;
-  $("#gcBtn .dot").hidden = !invites;
-  if (!GC.open || !GC.snap) return;
+  const invites = rooms.filter((r) => r.state === "invited");
+  $("#gcBtn .dot").hidden = !invites.length;
+  if (!GC.open) return GC.renderChatBanner(invites);
+  if (!GC.snap) return;
   const room = GC.current();
-  const inGame = room && room.me_seat !== null && (room.state === "playing" || (room.state === "over" && room.g === "race"));
+  const inGame = room && room.me_seat !== null && (room.state === "playing" || (room.state === "over" && (room.g === "race" || room.g === "lyoko")));
   if (inGame) {
-    if (GC.mounted?.r !== room.r) { GC.unmount(); GC.mounted = { r: room.r, g: room.g }; cancelAnimationFrame(GC.anim); }
+    GC.inviting = false;
+    GC.warriorRoom = null;
+    if (!GC.mods[room.g]) return;
+    if (GC.mounted?.r !== room.r || GC.mounted?.spec) { GC.unmount(); GC.mounted = { r: room.r, g: room.g, spec: false }; GC.stopPreview(); }
     GC.mods[room.g].show(room, $("#gcBody"));
     return;
   }
+  const watchRoom = !room ? GC.watching() : null;
+  if (watchRoom) {
+    GC.inviting = false;
+    if (!GC.mods[watchRoom.g]) return;
+    if (GC.mounted?.r !== watchRoom.r || !GC.mounted?.spec) { GC.unmount(); GC.mounted = { r: watchRoom.r, g: watchRoom.g, spec: true }; GC.stopPreview(); }
+    GC.mods[watchRoom.g].show(watchRoom, $("#gcBody"));
+    return;
+  }
   if (GC.mounted) GC.unmount();
-  if (room) GC.renderLobby(room); else GC.renderHome();
+  if (room) {
+    GC.game = room.g;
+    GC.inviting = false;
+    GC.renderLobby(room);
+  } else if (GC.inviting) GC.renderInvites();
+  else GC.renderHome();
 };
 
 // ------------------------------------------------------------------ top bar
@@ -113,6 +177,7 @@ GC.keysToGame = function (e) {
 };
 
 GC.wire = function (root) {
+  const fromChat = root.id === "gameBanner";
   root.querySelectorAll("[data-act]").forEach((b) => {
     b.onclick = async () => {
       const a = b.dataset.act, rid = b.dataset.r;
@@ -124,137 +189,104 @@ GC.wire = function (root) {
           if (!S.dashOpen && GC.narrow() && GCCHAT.open) GCCHAT.close();
           showDash(!S.dashOpen); b.blur();
         }
-        else if (a === "home") { GC.focus = null; GC.render(); }
-        else if (a === "join") { await GC.post({ a: "answer", r: rid, ok: true }); GC.focus = rid; }
-        else if (a === "decline") { await GC.post({ a: "answer", r: rid, ok: false }); await GC.post({ a: "dismiss", r: rid }); GC.focus = null; }
+        else if (a === "home") { GC.home(); }
+        else if (a === "lobby") { GC.choose(b.dataset.g); }
+        else if (a === "warriors") { GC.warriorRoom = rid; GC.render(); }
+        else if (a === "sectors") { GC.warriorRoom = null; GC.render(); }
+        else if (a === "tour") { previewCarthage(); }
+        else if (a === "join" || a === "watch") {
+          await GC.post(a === "join" ? { a: "answer", r: rid, ok: true } : { a: "watch", r: rid });
+          GC.focus = a === "join" ? rid : null;
+          await GC.load();
+          if (fromChat && !GC.open) GC.show(true);
+        }
+        else if (a === "decline") {
+          await GC.post({ a: "answer", r: rid, ok: false });
+          await GC.post({ a: "dismiss", r: rid });
+          if (GC.focus === rid) GC.focus = null;
+          await GC.load();
+        }
         else if (a === "open") { GC.focus = rid; GC.render(); }
-        else if (a === "start") await GC.post({ a: "start", r: rid });
-        else if (a === "leave") { await GC.post({ a: "leave", r: rid }); }
-        else if (a === "dismiss") { await GC.post({ a: "dismiss", r: rid }); GC.focus = null; }
-        else if (a === "invite") await GC.invite(b.dataset.g);
+        else if (a === "unwatch") { await GC.post({ a: "unwatch", r: rid || "" }); GC.focus = null; await GC.load(); }
+        else if (a === "start") {
+          if (GC.saving) await GC.saving;
+          await GC.post({ a: "start", r: rid });
+          await GC.load();
+        }
+        else if (a === "leave") { await GC.post({ a: "leave", r: rid }); await GC.load(); }
+        else if (a === "dismiss") { await GC.post({ a: "dismiss", r: rid }); GC.focus = null; await GC.load(); }
+        else if (a === "invite") {
+          b.disabled = true;
+          try { await GC.invite(b.dataset.g); } finally { b.disabled = false; }
+        }
       } catch (e) { toast(e.message, 4000); }
     };
   });
 };
 
-// ------------------------------------------------------------------ home: posters
-GC.online = () => [...S.contacts.values()].filter((c) => c.online && c.addr !== GC.me());
-
-GC.pickHtml = function (g) {
-  const on = GC.online();
-  for (const a of [...GC.pick[g]]) if (!on.some((c) => c.addr === a)) GC.pick[g].delete(a);
-  if (!on.length) return `<span class="none">No other station on the air yet. Stations appear when their beacons are heard.</span>`;
-  return on.map((c) => `<label><input type="checkbox" data-g="${g}" value="${c.addr}" ${GC.pick[g].has(c.addr) ? "checked" : ""}>
-    ${avatarHtml(c.addr, "gc-av")}<span>${esc(c.name)}</span></label>`).join("");
+// ------------------------------------------------------------------ invitations and spectators
+// Show actionable rooms in chat without adding messages to the conversation.
+GC.renderChatBanner = function (invites) {
+  const banner = $("#gameBanner");
+  const playing = GC.snap?.rooms.some(r => r.state === "playing" && r.me_seat !== null);
+  const live = playing ? [] : (GC.snap?.live || []).filter(r => r.live_state !== "finished");
+  const html = [...invites, ...live].map(r => {
+    const invited = r.state === "invited", rid = esc(r.r);
+    const detail = invited ? `Invite from ${GC.name(r, r.h)}`
+      : (r.player_list || []).map(p => p.name).join(", ");
+    const actions = invited
+      ? `<button data-act="join" data-r="${rid}">Join</button><button data-act="decline" data-r="${rid}">Not now</button>`
+      : `<button data-act="watch" data-r="${rid}">Watch</button>`;
+    return `<div class="game-notice">
+      ${invited ? GC_PAD : '<span class="game-live">Live</span>'}
+      <div class="game-info"><strong>${esc(GC.snap.games[r.g] || r.g)}</strong>
+        <small title="${esc(detail)}">${esc(detail)}</small></div>${actions}
+    </div>`;
+  }).join("");
+  // Periodic live announcements shouldn't replace buttons under a user's finger.
+  if (banner._html === html) return;
+  const box = $("#msgs"), atBottom = S.cur && nearBottom(box);
+  banner._html = html;
+  banner.hidden = !html;
+  banner.innerHTML = html;
+  GC.wire(banner);
+  if (atBottom) box.scrollTop = box.scrollHeight;
 };
 
-GC.renderHome = function () {
-  const rooms = GC.snap.rooms;
-  const dock = rooms.filter((r) => r.state !== "closed" || r.why).map((r) => {
+GC.online = () => [...S.contacts.values()].filter((c) => c.online && c.addr !== GC.me());
+GC.roomsHtml = function (g) {
+  const dock = GC.snap.rooms.filter((r) => r.g === g && (r.state !== "closed" || r.why)).map((r) => {
     const host = GC.name(r, r.h), game = GC.snap.games[r.g];
-    if (r.state === "invited") return `<div class="invite"><span class="who"><b>${esc(host)}</b> invites you to ${esc(game)}
-        <small>${r.seats.length} players${r.g === "race" ? `, ${esc(r.o.laps)} laps` : ""}</small></span>
+    if (r.state === "invited") {
+      const extra = r.g === "race"
+        ? `, ${esc(r.o.laps)} laps · ${esc(GC.biomeName(r.o.biome ?? 255))}`
+        : r.g === "lyoko"
+          ? ` · ${esc(GC.lyokoModeName(r.o.mode ?? 0))} · ${esc(GC.sectorName(r.o.sector ?? 255))}`
+          : "";
+      return `<div class="invite"><span class="who"><b>${esc(host)}</b> invites you to ${esc(game)}
+        <small>${esc(r.seats.length)} players${extra}</small></span>
         <button class="yes" data-act="join" data-r="${esc(r.r)}">Join</button><button class="no" data-act="decline" data-r="${esc(r.r)}">Not now</button></div>`;
+    }
     if (r.state === "closed") return `<div class="invite"><span class="who">${esc(game)}: ${esc(r.why || "room closed")}</span>
         <button class="no" data-act="dismiss" data-r="${esc(r.r)}">OK</button></div>`;
-    return `<div class="invite"><span class="who">${esc(game)} with ${esc(r.seats.filter((a) => a !== GC.me()).map((a) => GC.name(r, a)).join(", "))}
+    const others = r.seats.filter((a) => a !== GC.me()).map((a) => GC.name(r, a)).join(", ");
+    return `<div class="invite"><span class="who">${esc(game)}${others ? ` with ${esc(others)}` : " (Solo)"}
         <small>${r.state === "lobby" ? "waiting in the lobby" : "running"}</small></span>
         <button class="open" data-act="open" data-r="${esc(r.r)}">Open</button></div>`;
   }).join("");
-  const n = (g) => GC.pick[g].size;
-  $("#gcBody").innerHTML = `${GC.bar("Game center", "", true)}
-    <div class="gc-dock">${dock}</div>
-    <div class="gc-home">
-      <section class="poster p-uno">
-        <div class="fan" aria-hidden="true">${typeof UNO !== "undefined" ? UNO.fanHtml() : ""}</div>
-        <h2>UNO</h2>
-        <p class="tag">Standard rules for 2 to 4 players. Your hand stays on your screen: the host's station shuffles, deals and checks every move.</p>
-        <div class="pick">${GC.pickHtml("uno")}</div>
-        <div class="row"><button class="go" data-act="invite" data-g="uno" ${n("uno") ? "" : "disabled"}>Invite ${n("uno") ? n("uno") + " to UNO" : ""}</button>
-          <span class="hint">Pick 1 to 3 stations</span></div>
-      </section>
-      <section class="poster p-race">
-        <canvas class="bg" aria-hidden="true"></canvas>
-        <h2>Gold Code <em>GP</em></h2>
-        <p class="tag">A street race through a rain-soaked night city, with seeker missiles, plasma mines, EMP, shields and boost. Every car is on the air 15 times a second.</p>
-        <div class="pick">${GC.pickHtml("race")}</div>
-        <div class="row"><span class="laps" role="group" aria-label="Laps">${[2, 3, 5].map((l) =>
-          `<button data-laps="${l}" aria-pressed="${GC.laps === l}">${l} laps</button>`).join("")}</span>
-          <button class="go" data-act="invite" data-g="race" ${n("race") ? "" : "disabled"}>Invite ${n("race") ? n("race") + " to race" : ""}</button></div>
-      </section>
-    </div>`;
-  const body = $("#gcBody");
-  GC.wire(body);
-  body.querySelectorAll(".pick input").forEach((i) => (i.onchange = () => {
-    const set = GC.pick[i.dataset.g];
-    if (i.checked) { if (set.size >= 3) { i.checked = false; toast("Up to 3 other stations: 4 players in all"); return; } set.add(+i.value); }
-    else set.delete(+i.value);
-    GC.renderHome();
-  }));
-  body.querySelectorAll(".laps button").forEach((b) => (b.onclick = () => { GC.laps = +b.dataset.laps; GC.renderHome(); }));
-  GC.backdrop(body.querySelector(".poster.p-race canvas.bg"));
-};
-
-GC.invite = async function (g) {
-  const players = [...GC.pick[g]];
-  const j = await GC.post({ a: "create", game: g, players, o: g === "race" ? { laps: GC.laps } : {} });
-  GC.pick[g].clear();
-  GC.focus = j.r;
-  GC.render();
-};
-
-// animated night street behind the race poster / lobby (drawn by race.js)
-GC.backdrop = function (cv) {
-  cancelAnimationFrame(GC.anim);
-  if (!cv || typeof RACE === "undefined") return;
-  const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  const frame = (t) => {
-    if (!cv.isConnected) return;
-    const dpr = Math.min(2, window.devicePixelRatio || 1);
-    const w = cv.clientWidth, h = cv.clientHeight;
-    if (cv.width !== Math.round(w * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(h * dpr); }
-    const c = cv.getContext("2d");
-    c.setTransform(dpr, 0, 0, dpr, 0, 0);
-    RACE.backdrop(c, w, h, t / 1000);
-    if (!still) GC.anim = requestAnimationFrame(frame);
-  };
-  GC.anim = requestAnimationFrame(frame);
-};
-
-// ------------------------------------------------------------------ lobby
-GC.renderLobby = function (r) {
-  const me = GC.me(), host = r.h === me, game = GC.snap.games[r.g];
-  const synced = (a) => r.g !== "race" || a === r.h || r.sync?.[a];
-  const rows = r.seats.map((a) => {
-    const st = r.st[a] || "invited";
-    let txt = a === r.h ? "host" : GC_STATUS[st] || st;
-    if (r.g === "race" && st === "joined" && a !== r.h) txt = synced(a) ? "in, clock synced" : "in, syncing clock…";
-    return `<li class="${st}"><span class="dot"></span><span class="nm">${esc(GC.name(r, a))}${a === me ? " (you)" : ""}</span><span class="st">${esc(txt)}</span></li>`;
+  const liveRows = (GC.snap.live || []).filter((r) => r.g === g).map((r) => {
+    const game = GC.snap.games[r.g] || r.g;
+    const names = (r.player_list || []).map((p) => p.name).join(", ");
+    const sub = r.g === "race"
+      ? `${GC.biomeName(r.biome)} · ${r.o?.laps || 3} laps${r.live_state === "finished" ? " · finished" : ""}`
+      : r.g === "lyoko"
+        ? `${GC.lyokoModeName(r.mode ?? 0)} · ${GC.sectorName(r.sector ?? 0)}${r.live_state === "finished" ? " · finished" : ""}`
+        : (r.live_state === "finished" ? "round finished" : "live round");
+    return `<div class="invite live-row"><span class="live-badge"><i class="live-dot" aria-hidden="true"></i>LIVE</span>
+      <span class="who"><b>${esc(game)}</b> · ${esc(sub)}<small>${esc(names)}</small></span>
+      <button class="watch" data-act="watch" data-r="${esc(r.r)}">Watch</button></div>`;
   }).join("");
-  const joined = r.seats.filter((a) => r.st[a] === "joined");
-  const ready = joined.length >= 2 && joined.every(synced);
-  let acts = "", note = "";
-  if (r.state === "closed") {
-    acts = `<button class="primary" data-act="dismiss" data-r="${esc(r.r)}">Back to the game center</button>`;
-    note = r.why || "This room is closed.";
-  } else if (r.state === "invited") {
-    acts = `<button class="primary" data-act="join" data-r="${esc(r.r)}">Join</button><button class="gc-ghost" data-act="decline" data-r="${esc(r.r)}">Not now</button>`;
-  } else if (host) {
-    acts = `<button class="primary" data-act="start" data-r="${esc(r.r)}" ${ready ? "" : "disabled"}>Start with ${joined.length} players</button>
-      <button class="gc-ghost" data-act="leave" data-r="${esc(r.r)}">Close room</button>`;
-    note = joined.length < 2 ? "Start becomes available when someone joins. Stations that haven't answered stay out."
-      : !ready ? "Waiting for the clock sync (a few pings over the air)." : "Stations that haven't answered stay out.";
-  } else {
-    acts = `<button class="gc-ghost" data-act="leave" data-r="${esc(r.r)}">Leave</button>`;
-    note = `${GC.name(r, r.h)} starts the game.`;
-  }
-  const sub = r.state === "closed" ? "Room closed" : r.g === "race" ? `${r.o.laps} laps, ${GC.name(r, r.h)} is hosting` : `${GC.name(r, r.h)} is hosting and deals`;
-  $("#gcBody").innerHTML = `<div class="lobby-bg ${r.g}">${r.g === "race" ? "<canvas></canvas>" : ""}</div>
-    ${GC.bar(`<button class="gc-ghost" data-act="home">Game center</button>`)}
-    <div class="lobby ${r.g}"><h3>${esc(game)}</h3><p class="sub">${esc(sub)}</p><ul>${rows}</ul>
-      <div class="acts">${acts}</div>${note ? `<p class="note">${esc(note)}</p>` : ""}</div>`;
-  GC.wire($("#gcBody"));
-  if (r.g === "race") GC.backdrop($("#gcBody .lobby-bg canvas"));
+  return dock + (liveRows ? `<div class="live-sec"><div class="live-hdr">Live Now</div>${liveRows}</div>` : "");
 };
 
 // ------------------------------------------------------------------ game clock (host's clock), for the race
@@ -275,14 +307,29 @@ GC.now = (rid) => performance.now() / 1000 + (GC.clocks[rid]?.off ?? 0);
   $("#gcBtn").onclick = () => GC.show(!GC.open);
   document.addEventListener("keydown", (e) => {
     if (!GC.open || !GC.keysToGame(e)) return;
-    const room = GC.current();
-    if (GC.mounted && room && GC.mods[room.g]?.onKey && GC.mods[room.g].onKey(e)) { e.preventDefault(); return; }
+    const active = GC.current() || GC.watching();
+    if (GC.mounted && active && GC.mods[active.g]?.onKey && GC.mods[active.g].onKey(e)) { e.preventDefault(); return; }
+    if (document.querySelector(".carthage-tour[open]")) return;
+    if (!GC.mounted && $("#gcBody .gc-home")) {
+      if (!e.metaKey && !e.ctrlKey && !e.altKey && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
+        GC.slide(e.key === "ArrowLeft" ? -1 : 1);
+        $("#gcBody .current .gc-cta").focus({preventScroll:true});
+        e.preventDefault();
+        return;
+      }
+      if (e.key === "Enter" && !e.repeat && !e.target.closest?.("#gc button")) {
+        GC.choose(GC.game);
+        e.preventDefault();
+        return;
+      }
+    }
     if (e.key === "Escape") { GC.show(false); e.preventDefault(); }
   });
-  GC.load();
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", () => GC.load());
+  else GC.load();
 })();
 
 // app.js calls this when the station list changes: refresh the player pickers
 GC.contactsChanged = function () {
-  if (GC.open && GC.snap && !GC.mounted && !GC.current()) GC.renderHome();
+  if (GC.open && GC.snap && !GC.mounted && GC.inviting) GC.render();
 };

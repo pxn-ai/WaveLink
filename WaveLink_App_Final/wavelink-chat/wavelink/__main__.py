@@ -10,7 +10,9 @@
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import os
+import shutil
 import signal
 import sys
 import time
@@ -95,8 +97,45 @@ def add_phy_args(p):
     g.add_argument("--gain-mode", default="manual", choices=["manual", "slow_attack", "fast_attack"])
     g.add_argument("--buffer", type=int, default=32768, help="RX driver buffer size in samples")
     g.add_argument("--tx-buffer", type=int, default=65536,
-                   help="TX driver buffer in samples (65536 = 16 ms at 4 MS/s; no underruns measured). "
-                        "Raise it if the dashboard shows TX underruns.")
+                   help="TX driver buffer in samples (65536 = 16 ms at 4 MS/s; no underruns measured). libiio "
+                        "holds 5 of them, so 32768 cuts ~40 ms of game latency, but it underran on the real "
+                        "flowgraph with fake ANTSDRs (2 cores): try it only with tools/race_latency.py watching "
+                        "the underruns. Raise it if the dashboard shows TX underruns.")
+    t = p.add_argument_group("transmit latency (per station; compare with tools/race_latency.py)")
+    t.add_argument("--low-latency", action="store_true",
+                   help="the TX lead the game was tested with (30 ms spare over a 40 ms floor): the default since "
+                        "8 Dec 2026, kept so older commands work")
+    t.add_argument("--realtime", action="store_true",
+                   help="real-time priority for GNU Radio's threads (Linux: SCHED_FIFO, which needs rtprio in "
+                        "/etc/security/limits.conf or sudo; macOS: not available) and a 1 ms Python thread "
+                        "switch, so the transmit chain and the last-moment car updates wait less for the CPU. "
+                        "(The native engine's two threads ask for it anyway: macOS always gives it, Linux where "
+                        "allowed)")
+    t.add_argument("--native-io", action="store_true",
+                   help="the native radio engine (C++, wavelink/native/engine.cpp) drives the ANTSDR through "
+                        "libiio instead of GNU Radio's Pluto blocks: small device buffers (TX 3 x 2 ms instead of "
+                        "5 x 16 ms) and car updates put straight into the next one. Build it once per PC with "
+                        "'python3 -m wavelink build-native'; without a compiler or libiio 0.x the station runs "
+                        "GNU Radio's blocks as before. Nothing on the radio changes")
+    t.add_argument("--native-tx-buffer", type=int, default=None, metavar="SAMPLES",
+                   help="native engine: samples per TX device buffer (default 8192: 2 ms at 4 MS/s)")
+    t.add_argument("--native-kbuf", type=int, default=None, metavar="N",
+                   help="native engine: TX device buffers queued (default 3). Raise it if the dashboard shows "
+                        "TX underruns")
+    t.add_argument("--native-ahead", type=float, default=None, metavar="MS",
+                   help="native engine: how far the flowgraph may run ahead of the device (default 30 ms; it "
+                        "grows by itself while the flowgraph loses bursts by falling behind)")
+    t.add_argument("--game-mode", default="on", choices=["on", "off"],
+                   help="TD-CDMA, while a Slot Rush race is on (the lead's setting): slots of a header + one "
+                        "car update and no 100 ms minimum cycle, so each car updates once per cycle (2 stations: "
+                        "16.5 times a second instead of 10, 3 stations: 12); files and beacons wait for the race "
+                        "to end")
+    t.add_argument("--tx-lead-min", type=float, default=None, metavar="MS",
+                   help="TD-CDMA: the transmit lead never goes below this (default 40; 120 before 8 Dec 2026)")
+    t.add_argument("--tx-lead-spare", type=float, default=None, metavar="MS",
+                   help="TD-CDMA: the transmit lead shrinks while every recent burst reached the combiner with "
+                        "more than this to spare (default 30; 80 before 8 Dec 2026). --tx-lead-min 120 "
+                        "--tx-lead-spare 80 brings back the old lead (car updates ~75 ms older)")
 
 
 def add_mac_args(g):
@@ -135,6 +174,20 @@ def link_gains(air, specs):
             raise SystemExit(f"--link-gain {spec!r}: use A:B=dB, e.g. 1:3=20")
 
 
+def set_tx_lead(radio, a) -> str:
+    """Apply --tx-lead-min / --tx-lead-spare (or --low-latency's values) to a GrcPhyRadio; a line for the log."""
+    from .grc_phy import TxLead
+    low = getattr(a, "low_latency", False)
+    floor = a.tx_lead_min / 1e3 if getattr(a, "tx_lead_min", None) is not None else (
+        TxLead.LOW_FLOOR if low else TxLead.FLOOR)
+    spare = a.tx_lead_spare / 1e3 if getattr(a, "tx_lead_spare", None) is not None else (
+        TxLead.LOW_SPARE if low else TxLead.SPARE)
+    radio.lead.set(floor, spare)
+    return (f"TX: buffer {a.tx_buffer} samples ({a.tx_buffer / radio.cfg.samp_rate * 1e3:.1f} ms); lead starts at "
+            f"{radio.lead.s * 1e3:.0f} ms and keeps {radio.lead.spare * 1e3:.0f} ms spare, never below "
+            f"{radio.lead.floor * 1e3:.0f} ms" + ("  (--low-latency)" if low else ""))
+
+
 def grc_station_radio(fg, node_id: int, tx_buffer: int, simulated: bool = False):
     """GrcPhyRadio for one station of a running flowgraph, PhyConfig read from its variables
     (simulated: grc/cdma_phy_sim.grc, no radio)."""
@@ -153,13 +206,52 @@ def open_grc(path: str, params: dict, recompile: bool = True):
     return open_flowgraph(path, params, recompile=recompile)
 
 
+def enable_realtime() -> str:
+    """--realtime: threads made from now on (GNU Radio's, the radio's) get real-time priority where the OS
+    allows it; Python switches threads every 1 ms instead of 5 (a thread waiting for the GIL - the one
+    that builds car updates at the last moment - gets it sooner).  Returns a line for the console."""
+    sys.setswitchinterval(0.001)
+    try:
+        from gnuradio import gr
+    except ImportError:
+        gr = None
+    if gr is not None:
+        r = gr.enable_realtime_scheduling()
+        if r == gr.RT_OK:
+            return "real-time scheduling on (GNU Radio and radio threads), 1 ms thread switch"
+        why = {getattr(gr, "RT_NO_PRIVS", None): "no permission (Linux: add '<user> - rtprio 99' to "
+               "/etc/security/limits.conf and log in again, or run with sudo)",
+               getattr(gr, "RT_NOT_IMPLEMENTED", None): "not available on this OS"}.get(r, f"code {r}")
+        return f"real-time scheduling NOT on: {why}; 1 ms thread switch only"
+    if hasattr(os, "sched_setscheduler"):
+        try:
+            os.sched_setscheduler(0, os.SCHED_FIFO, os.sched_param(40))
+            return "real-time scheduling on (SCHED_FIFO), 1 ms thread switch"
+        except OSError as e:
+            return f"real-time scheduling NOT on: {e}; 1 ms thread switch only"
+    return "real-time scheduling not available on this OS; 1 ms thread switch only"
+
+
 def cmd_run(a):
     from .node import Node
     from .web.server import serve
+    if getattr(a, "realtime", False):
+        print(enable_realtime())
     if a.phy == "grc":
         if not 1 <= a.id <= 4:
             raise SystemExit("the GNU Radio PHY has code lanes for node ids 1-4 (see grc/cdma_phy.grc)")
-        if a.uri.startswith("fake:"):              # fake ANTSDR: the flowgraph's radio blocks talk to `fake-air`
+        fake = a.uri.startswith("fake:")
+        native = False
+        if getattr(a, "native_io", False):         # the native engine stands in for the Pluto blocks
+            from . import native_io
+            try:
+                print(native_io.install(tx_n=a.native_tx_buffer, k_tx=a.native_kbuf, ahead_ms=a.native_ahead,
+                                        fake_slot=a.id if fake else None))
+                native = True
+            except Exception as e:
+                print(f"--native-io: the native radio engine can't run here ({e}); using GNU Radio's radio "
+                      f"blocks", file=sys.stderr)
+        if fake and not native:                    # fake ANTSDR: the flowgraph's radio blocks talk to `fake-air`
             from . import fake_antsdr
             fake_antsdr.install(default_slot=a.id)
         codes = resolve_codes(a)
@@ -167,6 +259,7 @@ def cmd_run(a):
                       tx_atten=a.tx_atten, tx_buffer=a.tx_buffer, code_family=codes)
         fg = open_grc(a.grc, params)
         radio = grc_station_radio(fg, a.id, a.tx_buffer)
+        print(set_tx_lead(radio, a))
         # radio watchdog: a radio whose samples stop (its cable, its power) is started again with this
         radio.reopen = lambda: open_grc(a.grc, params, recompile=False)
         if radio.cfg.codes != codes:
@@ -181,10 +274,27 @@ def cmd_run(a):
     node = Node(radio, a.id, a.name or NAMES[(a.id - 1) % len(NAMES)], data, a.key, mode=mode,
                 mac=a.mac, relay=a.relay == "on")
     tune_mac(node.mac, a, hardware=True)
+    if node.mac.tdma is not None:
+        node.mac.tdma.allow_game_mode = getattr(a, "game_mode", "on") == "on"
     node.start()
     serve(node, a.host, a.port)
     print(f"WaveLink Chat: station {a.id} ({node.name}) on code #{code_index_for(a.id)}  ->  open http://localhost:{a.port}")
     _wait_forever(node)
+
+
+def cmd_build_native(a):
+    """Build the native radio engine for this PC (--native-io) and check that libiio loads."""
+    from . import native_io
+    try:
+        path = native_io.build(verbose=True)
+    except RuntimeError as e:
+        raise SystemExit(str(e))
+    print(f"built {path}")
+    try:
+        print(native_io.probe(fake=False))
+        print("ready: add --native-io to 'python3 -m wavelink run'")
+    except Exception as e:
+        print(f"built, but libiio 0.x doesn't load here ({e}): --native-io works with --uri fake: only")
 
 
 def cmd_fake_air(a):
@@ -400,6 +510,23 @@ def _wait_forever(*nodes):
         n.stop()
 
 
+def _ensure_grc_python():
+    """A shell can put Homebrew's python3 ahead of an active Radioconda environment."""
+    if importlib.util.find_spec("gnuradio") is not None:
+        return
+    prefix = os.environ.get("CONDA_PREFIX")
+    if prefix and os.path.isabs(prefix):
+        bindir = os.path.join(prefix, "bin")
+        python = shutil.which("python3", path=bindir)
+        if python and not os.path.samefile(python, sys.executable) and shutil.which("grcc", path=bindir):
+            print(f"GNU Radio missing from {sys.executable}. Using {python}.", file=sys.stderr)
+            os.environ["PATH"] = bindir + os.pathsep + os.environ.get("PATH", os.defpath)
+            os.execv(python, [python, "-m", "wavelink", *sys.argv[1:]])
+    raise SystemExit(f"GNU Radio is missing from {sys.executable}. "
+                     "The GRC flowgraph needs GNU Radio 3.10+ even with --uri fake:. "
+                     "Activate Radioconda or run with a Python that has GNU Radio installed.")
+
+
 def main(argv=None):
     p = argparse.ArgumentParser(prog="wavelink", description="WaveLink Chat: DS-CDMA multi-node chat over ANTSDR / GNU Radio")
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -499,11 +626,16 @@ def main(argv=None):
     add_phy_args(x)
     x.set_defaults(fn=cmd_rx)
 
+    bn = sub.add_parser("build-native", help="build the native radio engine (--native-io) for this PC")
+    bn.set_defaults(fn=cmd_build_native)
+
     st = sub.add_parser("selftest", help="send 5 frames to yourself through GNU Radio")
     add_phy_args(st)
     st.set_defaults(fn=cmd_selftest, radio="loopback")
 
     a = p.parse_args(argv)
+    if argv is None and (a.cmd == "grc-sim" or (a.cmd == "run" and a.phy == "grc")):
+        _ensure_grc_python()
     a.fn(a)
 
 
