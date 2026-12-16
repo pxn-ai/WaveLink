@@ -112,7 +112,6 @@ GC.show = function (open) {
     GC.stopPreview();
     GC.inviting = false;
     $("#gcBtn").focus({preventScroll:true});
-    return;
   }
   GC.render();
 };
@@ -124,9 +123,10 @@ GC.unmount = function () {
 
 GC.render = function () {
   const rooms = GC.snap?.rooms || [];
-  const invites = rooms.filter((r) => r.state === "invited").length;
-  $("#gcBtn .dot").hidden = !invites;
-  if (!GC.open || !GC.snap) return;
+  const invites = rooms.filter((r) => r.state === "invited");
+  $("#gcBtn .dot").hidden = !invites.length;
+  if (!GC.open) return GC.renderChatBanner(invites);
+  if (!GC.snap) return;
   const room = GC.current();
   const inGame = room && room.me_seat !== null && (room.state === "playing" || (room.state === "over" && (room.g === "race" || room.g === "lyoko")));
   if (inGame) {
@@ -177,6 +177,7 @@ GC.keysToGame = function (e) {
 };
 
 GC.wire = function (root) {
+  const fromChat = root.id === "gameBanner";
   root.querySelectorAll("[data-act]").forEach((b) => {
     b.onclick = async () => {
       const a = b.dataset.act, rid = b.dataset.r;
@@ -193,10 +194,19 @@ GC.wire = function (root) {
         else if (a === "warriors") { GC.warriorRoom = rid; GC.render(); }
         else if (a === "sectors") { GC.warriorRoom = null; GC.render(); }
         else if (a === "tour") { previewCarthage(); }
-        else if (a === "join") { await GC.post({ a: "answer", r: rid, ok: true }); GC.focus = rid; await GC.load(); }
-        else if (a === "decline") { await GC.post({ a: "answer", r: rid, ok: false }); await GC.post({ a: "dismiss", r: rid }); GC.focus = null; await GC.load(); }
+        else if (a === "join" || a === "watch") {
+          await GC.post(a === "join" ? { a: "answer", r: rid, ok: true } : { a: "watch", r: rid });
+          GC.focus = a === "join" ? rid : null;
+          await GC.load();
+          if (fromChat && !GC.open) GC.show(true);
+        }
+        else if (a === "decline") {
+          await GC.post({ a: "answer", r: rid, ok: false });
+          await GC.post({ a: "dismiss", r: rid });
+          if (GC.focus === rid) GC.focus = null;
+          await GC.load();
+        }
         else if (a === "open") { GC.focus = rid; GC.render(); }
-        else if (a === "watch") { GC.focus = null; await GC.post({ a: "watch", r: rid }); await GC.load(); }
         else if (a === "unwatch") { await GC.post({ a: "unwatch", r: rid || "" }); GC.focus = null; await GC.load(); }
         else if (a === "start") {
           if (GC.saving) await GC.saving;
@@ -215,6 +225,34 @@ GC.wire = function (root) {
 };
 
 // ------------------------------------------------------------------ invitations and spectators
+// Show actionable rooms in chat without adding messages to the conversation.
+GC.renderChatBanner = function (invites) {
+  const banner = $("#gameBanner");
+  const playing = GC.snap?.rooms.some(r => r.state === "playing" && r.me_seat !== null);
+  const live = playing ? [] : (GC.snap?.live || []).filter(r => r.live_state !== "finished");
+  const html = [...invites, ...live].map(r => {
+    const invited = r.state === "invited", rid = esc(r.r);
+    const detail = invited ? `Invite from ${GC.name(r, r.h)}`
+      : (r.player_list || []).map(p => p.name).join(", ");
+    const actions = invited
+      ? `<button data-act="join" data-r="${rid}">Join</button><button data-act="decline" data-r="${rid}">Not now</button>`
+      : `<button data-act="watch" data-r="${rid}">Watch</button>`;
+    return `<div class="game-notice">
+      ${invited ? GC_PAD : '<span class="game-live">Live</span>'}
+      <div class="game-info"><strong>${esc(GC.snap.games[r.g] || r.g)}</strong>
+        <small title="${esc(detail)}">${esc(detail)}</small></div>${actions}
+    </div>`;
+  }).join("");
+  // Periodic live announcements shouldn't replace buttons under a user's finger.
+  if (banner._html === html) return;
+  const box = $("#msgs"), atBottom = S.cur && nearBottom(box);
+  banner._html = html;
+  banner.hidden = !html;
+  banner.innerHTML = html;
+  GC.wire(banner);
+  if (atBottom) box.scrollTop = box.scrollHeight;
+};
+
 GC.online = () => [...S.contacts.values()].filter((c) => c.online && c.addr !== GC.me());
 GC.roomsHtml = function (g) {
   const dock = GC.snap.rooms.filter((r) => r.g === g && (r.state !== "closed" || r.why)).map((r) => {

@@ -29,7 +29,7 @@
     let last = -Infinity;
     const tick = now => {
       if (view !== current || !view.el.isConnected) return;
-      if (!reduced()) frame = requestAnimationFrame(tick);
+      if (view.warrior === null && !reduced()) frame = requestAnimationFrame(tick);
       if (now - last < 32 || (Number.isFinite(last) && document.hidden) || document.querySelector(".carthage-tour[open]")) return;
       const w = view.el.clientWidth, h = view.el.clientHeight;
       if (!w || !h) return;
@@ -98,26 +98,11 @@
     scene.add(model.root, new THREE.HemisphereLight(0xffffff, 0xffebfe, 1.6));
     light(scene, 0xfff9ef, 1.85, -2, 3, 4);
     light(scene, 0x99dfff, 3, 2, 1, -3);
-    for (const part of model.equipment || []) part.visible = false;
     for (const part of [model.hover, model.wings, model.shield]) if (part) part.visible = false;
-    model.root.rotation.y = .12;
-    const bone = name => model.root.getObjectByName(name);
-    const arm = bone("upperArmR"), elbow = bone("forearmR"), wrist = bone("handR"), head = bone("head");
-    view.dispose = () => { model.mixer?.stopAllAction(); disposeLyokoObject(scene); };
-    return (t, aspect) => {
-      // The bundled rigs face +Z, with their right hand on the viewer's left.
-      // Raise from idle, bend at the elbow, wave twice, then relax.
-      const phase = reduced() ? 1 : t % 5.6;
-      const ramp = Math.max(0, Math.min(1, phase / .48, (2.65 - phase) / .52));
-      const lift = ramp * ramp * (3 - 2 * ramp);
-      const wave = Math.sin((phase - .48) * 7.6) * lift;
-      model.mixer?.setTime(t);
-      if (arm && elbow && wrist) {
-        arm.rotation.set(-.23 * lift, .08 * lift, -.06 - 1.18 * lift);
-        elbow.rotation.set(-.14 * lift, .05 * lift, -1.66 * lift + .32 * wave);
-        wrist.rotation.set(.05, -1.38 * lift, .21 * wave);
-        if (head) head.rotation.z = .09 * lift + .018 * wave;
-      } else if (model.rig?.armR) model.rig.armR.rotation.z = -2.55 * lift + .19 * wave;
+    // Show the GLB's original stance. Only a resize needs another frame.
+    model.mixer?.stopAllAction();
+    view.dispose = () => disposeLyokoObject(scene);
+    return (_, aspect) => {
       camera.left = -1.07 * aspect;
       camera.right = -camera.left;
       camera.updateProjectionMatrix();

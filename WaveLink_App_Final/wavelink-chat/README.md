@@ -782,8 +782,9 @@ timestamp, group, filename and mime type.
 
 Open **Game Picker** with the gamepad button in the chat list. Swipe horizontally, use the trackpad,
 or press **←** and **→** to browse. Select the centre game or press **Enter** to open its **Game Lobby**.
-Choose up to three online stations and press **Send invites**. An invited player can open the game’s
-invite in the picker and choose **Join**. Use the same lobby to reopen a room or watch a live match.
+Choose up to three online stations and press **Send invites**. In the chat list or an open conversation,
+choose **Join** or **Not now** on an invitation, or **Watch** on a live match. These actions are also
+available in the game’s lobby, where you can reopen an existing room.
 
 | Game | Players | After invitations |
 |---|---|---|
@@ -797,7 +798,7 @@ remain 0 for PvP and 1 for XANA. Slot Rush and Lyoko wait for the joined station
 The menu code lives in `wavelink/web/static/`. `games.js` routes room events, `game-picker.js` builds the
 screens, and `game-picker.css` styles them. `game-preview.js` uses the shell and tunnel meshes from
 the Blender export in `models/lyoko/carthage/` for the picker and Random. The five fixed backgrounds
-live in `sectors/`. The greeting uses the warrior’s rig in a separate preview scene.
+live in `sectors/`. The lobby shows each warrior in the model’s original pose.
 
 | | UNO | Slot Rush |
 |---|---|---|
