@@ -6,6 +6,7 @@ Starts or attaches to a simulated 3-station network and verifies:
   2. Mobile Portrait (390x844) & Landscape (844x390) with has_touch=True, is_mobile=True:
      - Chat header & composer alignment during scroll and simulated visualViewport
        keyboard resize, >=16px inputs, Wallpaper Editor pinch-to-zoom preserved.
+     - Join from the chat list and Watch from an open conversation.
      - Slot Rush active touch controls (>=44px, multi-touch steer slide + gas +
        auto-gas + pickup + camera cycle, auto-hide & input reset on Chat/Radio open).
      - Slot Rush spectator touch pan/pinch-zoom, leaderboard tap follow, >=44px bar.
@@ -40,9 +41,8 @@ async def wait_for(pg, js, timeout=25.0, what=""):
 
 async def make_room(pages, game, laps=2, biome=0):
     host, guests = pages[0], pages[1:]
-    for pg in pages:
-        if not await pg.evaluate("GC.open"):
-            await pg.click("#gcBtn")
+    if not await host.evaluate("GC.open"):
+        await host.click("#gcBtn")
     await host.click(f"[data-page='{game}']")
     await host.click(f".current [data-act=lobby][data-g='{game}']")
     for k in range(1, len(pages)):
@@ -53,11 +53,16 @@ async def make_room(pages, game, laps=2, biome=0):
             choice = f".lobby [data-{field}='{value}']"
             await host.click(choice)
             await host.wait_for_selector(choice + "[aria-pressed=true]")
+    await host.wait_for_selector(".lobby [data-act=start]")
+    rid = await host.evaluate("GC.focus")
     for pg in guests:
-        await pg.click(f".gc-activity [data-g='{game}']")
-        await wait_for(pg, "!!document.querySelector('.invite .yes')", 20, "invitation")
-        await pg.click(".invite .yes")
-    return await host.evaluate("GC.focus")
+        join = f"#side #gameBanner [data-act=join][data-r='{rid}']"
+        await pg.wait_for_selector(join)
+        assert not await pg.evaluate("GC.open")
+        await pg.click(join)
+        await pg.wait_for_selector(f".lobby.{game} [data-act=leave][data-r='{rid}']")
+        assert await pg.locator(join).count() == 0
+    return rid
 
 
 async def cleanup_gc(pages):
@@ -402,18 +407,21 @@ async def check_mobile_race(p0, p1, spec, width, height, label):
 
 
 async def check_mobile_uno(p0, p1, spec, width, height, label):
-    # Ensure p0, p1 start, spec watches (3 players -> p0 & p1 deal UNO, plus add p2? Use 2-player game watched by spec,
-    # and also inspect 3-seat spectator overflow check if needed!)
+    await spec.click("#chats li:first-child")
+    await spec.fill("#text", "Draft while watching")
     rid = await make_room([p0, p1], "uno")
     await wait_for(p0, "!!document.querySelector('.lobby .primary:not([disabled])')", 25, "UNO lobby ready")
     await p0.click(".lobby .primary")
     for pg in (p0, p1):
         await wait_for(pg, "!!(UNO.view && UNO.el && UNO.view.hand.length >= 7)", 20, "UNO dealt")
-    if not await spec.evaluate("GC.open"):
-        await spec.click("#gcBtn")
-    await spec.click(".gc-activity [data-g=uno]")
-    await wait_for(spec, f"!!document.querySelector(`.live-row .watch[data-r='{rid}']`)", 20, "Live Now UNO row")
-    await spec.click(f".live-row .watch[data-r='{rid}']")
+    watch = f"#conv #gameBanner [data-act=watch][data-r='{rid}']"
+    await spec.wait_for_selector(watch, timeout=20000)
+    assert await spec.input_value("#text") == "Draft while watching"
+    assert await spec.locator(watch).evaluate("""button => {
+      const banner = button.closest('#gameBanner');
+      return button.offsetHeight >= 44 && banner.scrollWidth <= banner.clientWidth;
+    }""")
+    await spec.click(watch)
     await wait_for(spec, "!!document.querySelector('.uno-room.is-spec') && !!UNO.pub", 20, "UNO spectator table")
 
     # Find whichever active page currently has the turn

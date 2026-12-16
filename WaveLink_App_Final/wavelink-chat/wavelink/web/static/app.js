@@ -247,6 +247,9 @@ function renderChats() {
     .filter((r) => !f || chatName(r.id).toLowerCase().includes(f))
     .sort((a, b) => (b.id === GROUP) - (a.id === GROUP) || (b.last?.ts || 0) - (a.last?.ts || 0) || a.id.localeCompare(b.id));
   const ul = $("#chats"); ul.innerHTML = "";
+  // Keep one set of game actions in whichever chat view is visible on mobile.
+  const banner = $("#gameBanner"), anchor = S.cur ? $(".msgwrap") : ul;
+  if (anchor.previousElementSibling !== banner) anchor.before(banner);
   for (const r of rows) {
     const li = document.createElement("li");
     li.className = r.id === S.cur ? "active" : "";

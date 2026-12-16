@@ -478,6 +478,88 @@ svg {
   background: color-mix(in srgb, var(--warn) 15%, transparent);
 }
 
+/* Game invitations and spectator shortcuts in the list or an open chat */
+#gameBanner {
+  flex: none;
+  max-height: clamp(64px, 24%, 176px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  background: var(--side);
+}
+
+.game-notice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  min-height: 60px;
+  background: color-mix(in srgb, var(--accent) 8%, var(--side));
+  border-bottom: 1px solid var(--line);
+}
+
+.game-notice svg {
+  flex: none;
+  width: 24px;
+  color: var(--accent);
+}
+
+.game-live {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+
+.game-live::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--online);
+}
+
+.game-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.game-info strong, .game-info small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.game-info small {
+  color: var(--ink2);
+}
+
+.game-notice button {
+  border: 0;
+  border-radius: 999px;
+  padding: 8px 14px;
+  font-size: 13px;
+  font-weight: 650;
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.game-notice [data-act="decline"] {
+  padding-inline: 8px;
+  color: var(--ink2);
+  background: transparent;
+}
+
+.game-notice button:hover {
+  box-shadow: 0 0 0 2px var(--glow);
+}
+
+@media (pointer: coarse) {
+  .game-notice button { min-height: 44px; }
+}
+
 /* ---------------- conversation ---------------- */
 #main {
   flex: 1;
