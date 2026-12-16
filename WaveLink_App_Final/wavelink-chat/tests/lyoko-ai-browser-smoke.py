@@ -16,7 +16,8 @@ async def main():
    errors=[]
    pg.on("pageerror",lambda e:errors.append(str(e)))
    await pg.goto(f"http://127.0.0.1:{port}/?lyokoDebug=1")
-   for sel in ("#gcBtn",".poster.p-lyoko [data-lymode='1']",".poster.p-lyoko [data-lychar='0']",".poster.p-lyoko [data-lysec='4']",".poster.p-lyoko .go",".lobby.lyoko .primary"):
+   for sel in ("#gcBtn", ".current [data-act=lobby]", ".lobby.lyoko .go",
+               "[data-lobby-lymode='1']", "[data-lobby-lysec='4']", "[data-act=warriors]", "[data-lobby-lychar='0']", ".lobby.lyoko .primary"):
     await pg.click(sel,timeout=30000)
    await pg.wait_for_function("() => LYOKO.state?.worldReady && LYOKO.state?.allyAelita?.model?.source==='glb' && LYOKO.state?.allyAelita?.brain",timeout=65000)
    result=await pg.evaluate("""() => { const s=LYOKO.state,w=s.allyAelita; return {webgl:s.webgl,sector:s.sector,aelita:w.model.source,elapsed:s.elapsed,action:w.brain.action,grounded:w.grounded,monsters:s.monsters.length,debug:!!s.aiDebugText}; }""")

@@ -80,14 +80,18 @@ async def make_room(pages, game, laps=2, biome=255):
     for pg in pages:
         if not await pg.evaluate("GC.open"):
             await pg.click("#gcBtn")
-    await wait_for(host, f"!!document.querySelector('.poster.p-{game} .pick input')", 20, "player list")
+    await host.click(f"[data-page='{game}']")
+    await host.click(f".current [data-act=lobby][data-g='{game}']")
     for k in range(1, len(pages)):
-        await host.click(f".poster.p-{game} .pick label:has-text('{NAMES[k]}')")
+        await host.click(f".lobby.{game} .pick label:has-text('{NAMES[k]}')")
+    await host.click(".lobby .go")
     if game == "race":
-        await host.click(f".poster.p-race .biomes button[data-biome='{biome}']")
-        await host.click(f".poster.p-race .laps button[data-laps='{laps}']")
-    await host.click(f".poster.p-{game} .go")
+        for field, value in (("biome", biome), ("laps", laps)):
+            choice = f".lobby [data-{field}='{value}']"
+            await host.click(choice)
+            await host.wait_for_selector(choice + "[aria-pressed=true]")
     for pg in guests:
+        await pg.click(f".gc-activity [data-g='{game}']")
         await wait_for(pg, "!!document.querySelector('.invite .yes')", 20, "invitation")
         await pg.click(".invite .yes")
     rid = await host.evaluate("GC.focus")
@@ -365,6 +369,7 @@ async def verify_spectator(pages):
     await p0.click(".lobby .primary")
     for pg in (p0, p1):
         await wait_for(pg, "!!(UNO.view && UNO.el)", 20, "2p UNO table")
+    await spec.click(".gc-activity [data-g=uno]")
     await wait_for(spec, f"!!document.querySelector(`.live-row .watch[data-r='{rid_u}']`)", 15, "Live Now UNO row")
     await shot(spec, "live-now-home.png")
     await spec.click(f".live-row .watch[data-r='{rid_u}']")
@@ -394,6 +399,7 @@ async def verify_spectator(pages):
     for pg in (p0, p1):
         await wait_for(pg, f"RACE.root && RACE.rid === '{rid_r}'", 20, "2p race view")
         await pg.evaluate(AUTOPILOT)
+    await spec.click(".gc-activity [data-g=race]")
     await wait_for(spec, f"!!document.querySelector(`.live-row .watch[data-r='{rid_r}']`)", 15, "Live Now Race row")
     await spec.click(f".live-row .watch[data-r='{rid_r}']")
     await wait_for(spec, "!!document.querySelector('.race-room.is-spec') && RACE.spec && RACE.me === null && !!RACE.view",

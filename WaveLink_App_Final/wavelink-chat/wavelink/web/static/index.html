@@ -10,6 +10,7 @@
 <script src="/static/boot.js"></script>
 <link rel="stylesheet" href="/static/style.css">
 <link rel="stylesheet" href="/static/games.css">
+<link rel="stylesheet" href="/static/game-picker.css">
 </head>
 <body>
 <div id="app">
@@ -26,9 +27,9 @@
         <div class="mesub" id="meSub">node ?</div>
       </div>
       <div class="navbtns" id="navBtns">
-      <button class="icon" id="gcBtn" title="Game center: UNO, Slot Rush, and Code Lyoko" aria-label="Game center">
+      <button class="icon" id="gcBtn" title="Game Picker: UNO, Slot Rush, and Code Lyoko" aria-label="Game Picker">
         <svg viewBox="0 0 24 24"><path d="M7.5 6h9a5.5 5.5 0 0 1 5.3 7l-1.2 4.3a2.6 2.6 0 0 1-4.4 1.1L13.8 16h-3.6l-2.4 2.4a2.6 2.6 0 0 1-4.4-1.1L2.2 13a5.5 5.5 0 0 1 5.3-7zM7 8.6v1.7H5.3v1.6H7v1.7h1.6v-1.7h1.7v-1.6H8.6V8.6zm8.7 1a1 1 0 1 0 0 2 1 1 0 0 0 0-2zm2 2a1 1 0 1 0 0 2 1 1 0 0 0 0-2z"/></svg>
-        <span class="dot" hidden></span><span class="nlbl">Game center</span>
+        <span class="dot" hidden></span><span class="nlbl">Game Picker</span>
       </button>
       <button class="icon" id="radioBtn" title="Radio dashboard" aria-label="Radio dashboard">
         <svg viewBox="0 0 24 24"><path d="M4 18h2V9H4zm4 0h2V5H8zm4 0h2v-6h-2zm4 0h2V8h-2zm4 0h2v-3h-2z"/></svg><span class="nlbl">Radio</span>
@@ -41,7 +42,7 @@
     <div class="phy" id="phyLine"></div>
     <div class="search"><input id="filter" placeholder="Search chats" aria-label="Search chats"></div>
     <ul id="chats"></ul>
-    <nav class="sidenav" id="sideNav" aria-label="Game center, radio and settings"></nav>
+    <nav class="sidenav" id="sideNav" aria-label="Game Picker, radio and settings"></nav>
     <footer class="sidefoot" id="sideFoot"></footer>
   </aside>
 
@@ -201,7 +202,7 @@
         <div class="row"><span class="lbl">Light or dark</span>
           <div class="seg" id="modeSeg" role="group" aria-label="Light or dark"><button data-v="auto">Auto</button><button data-v="light">Light</button><button data-v="dark">Dark</button></div></div>
         <div class="row"><span class="lbl" id="lAnim">Breathing lights and motion</span><button class="switch" id="animSw" role="switch" aria-labelledby="lAnim"></button></div>
-        <div class="row"><span class="lbl" id="lNav">Game center, Radio and Settings buttons at the bottom of the chat list</span><button class="switch" id="navSw" role="switch" aria-labelledby="lNav"></button></div>
+        <div class="row"><span class="lbl" id="lNav">Game Picker, Radio and Settings buttons at the bottom of the chat list</span><button class="switch" id="navSw" role="switch" aria-labelledby="lNav"></button></div>
       </section>
 
       <section class="set" aria-labelledby="hWall">
@@ -252,7 +253,7 @@
     </div>
   </aside>
 </div>
-<div id="gc" hidden role="dialog" aria-label="Game center"><div class="gc-body" id="gcBody"></div>
+<div id="gc" hidden role="dialog" aria-label="Game Picker"><div class="gc-body" id="gcBody"></div>
   <aside id="gcChat" hidden aria-label="Chats">
     <header class="gcc-head"><div class="gcc-tabs" id="gccTabs" role="tablist"></div>
       <button class="gcc-x" id="gccClose" title="Close (Esc)" aria-label="Close chats"><svg viewBox="0 0 24 24"><path d="M19 6.4 17.6 5 12 10.6 6.4 5 5 6.4 10.6 12 5 17.6 6.4 19l5.6-5.6 5.6 5.6 1.4-1.4-5.6-5.6z"/></svg></button></header>
@@ -289,6 +290,8 @@
 <script src="/static/media.js"></script>
 <script src="/static/walledit.js"></script>
 <script src="/static/games.js"></script>
+<script src="/static/game-preview.js"></script>
+<script src="/static/game-picker.js"></script>
 <script src="/static/gcchat.js"></script>
 <script src="/static/uno.js"></script>
 <script src="/static/race.js"></script>

@@ -10,7 +10,7 @@ from lyoko_browser_support import launch
 
 
 def check_mission(page, scenario, out):
-    page.click(".poster.p-lyoko .go")
+    page.click("[data-act=warriors]")
     page.click(".lobby.lyoko .primary")
     page.wait_for_function("() => LYOKO.state?.worldReady && LYOKO.state.travel?.gate===1", timeout=90000)
     actual = page.evaluate("() => LYOKO.state.sector5?.scenario")
@@ -226,7 +226,7 @@ def check_mission(page, scenario, out):
 
 
 def check_travel(page, out):
-    page.click(".poster.p-lyoko .go")
+    page.click("[data-act=warriors]")
     page.click(".lobby.lyoko .primary")
     page.wait_for_function("() => LYOKO.state?.worldReady", timeout=75000)
     page.evaluate("""() => {
@@ -414,8 +414,8 @@ def check(browser, port):
     scenario = os.environ.get("CARTHAGE_SCENARIO")
     override = scenario if scenario in ("KEY_RUN", "CORE_DEFENSE") else "KEY_RUN"
     page.goto(f"http://127.0.0.1:{port}/?sector5Scenario={override}")
-    for selector in ("#gcBtn", ".poster.p-lyoko [data-lymode='1']", ".poster.p-lyoko [data-lychar='0']",
-                     ".poster.p-lyoko [data-lysec='4']"):
+    for selector in ("#gcBtn", ".current [data-act=lobby]", ".lobby.lyoko .go",
+                     "[data-lobby-lymode='1']", "[data-lobby-lysec='4']"):
         page.click(selector)
     if scenario:
         out = Path(os.environ.get("CARTHAGE_PREVIEWS", "/tmp"))
@@ -493,7 +493,7 @@ def check(browser, port):
     page.wait_for_function("() => document.querySelector('.carthage-tour span')?.textContent.startsWith('Live')")
     page.click(".carthage-tour button")
     page.wait_for_selector(".carthage-tour", state="detached")
-    page.click(".poster.p-lyoko .go")
+    page.click("[data-act=warriors]")
     page.click(".lobby.lyoko .primary")
     page.wait_for_function("() => LYOKO.state?.worldReady", timeout=60000)
     print("MATCH", page.evaluate("""() => {

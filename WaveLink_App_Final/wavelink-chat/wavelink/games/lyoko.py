@@ -27,7 +27,7 @@ EVENT_POSITIONS = frozenset({"devirt", "edevirt", "virt", "pickup", "mon_cast", 
 def position_scale(values):
     return WIDE_POSITION if any(abs(float(x)) > 327.67 for x in values) else NARROW_POSITION
 
-MODES = ("Last Warrior Standing", "X.A.N.A. Co-op")
+MODES = ("PvP", "XANA")
 MODE_PVP = 0
 MODE_COOP = 1
 

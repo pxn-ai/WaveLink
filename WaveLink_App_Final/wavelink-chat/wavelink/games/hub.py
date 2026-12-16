@@ -969,7 +969,7 @@ class GameHub:
                                    o=o.get("o") or {}, state="invited", players=[], seed=None, biome=None,
                                    t0=None, why="", results=None, sync={}, created=time.time(), n=0)
             self.rt[rid] = {}
-        self._emit("toast", f"🎮 {self._name(src)} invites you to {GAMES[o['g']]}. Open the game center to join.")
+        self._emit("toast", f"🎮 {self._name(src)} invites you to {GAMES[o['g']]}. Open Game Picker and select the invite to join.")
         self._publish()
 
     def _on_ans(self, src, o):

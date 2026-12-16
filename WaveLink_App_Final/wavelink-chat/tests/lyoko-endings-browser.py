@@ -108,6 +108,7 @@ def check(browser, urls, host, guest, rid):
     results("Game Over")
     a.click("[data-ending=LOBBY]")
     both("!LYOKO.state && document.querySelector('.lobby.lyoko')")
+    a.click("[data-act=warriors]")
     a.click(".lobby.lyoko .primary")
     ready(4)
     print("Possessed terminal and return to lobby passed", flush=True)
