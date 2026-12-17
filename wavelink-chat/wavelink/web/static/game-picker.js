@@ -19,8 +19,8 @@ const GC_TITLES = {
     copy: "Stack up, combine elemental powers and carry the key to the door. Playing solo? Swap between two pals.",
   },
   los: {
-    title: "Last One <em>Standing</em>", genre: "Battle royale", players: "1–24 players", extra: "Solo & online",
-    copy: "Glide onto a voxel island, gear up and stay ahead of the storm. Play against bots or join a server.",
+    title: "Last One <em>Standing</em>", genre: "Battle royale", players: "1–4 players", extra: "Solo & radio",
+    copy: "Glide onto a voxel island, gear up and stay ahead of the storm. Play against bots or invite up to three stations.",
   },
 };
 const GC_ORDER = Object.keys(GC_TITLES);
@@ -39,8 +39,8 @@ GC.home = function () {
 };
 GC.choose = function (g) {
   GC.game = g;
-  GC.localGame = g === "los" ? g : null;
-  GC.inviting = !GC.localGame;
+  GC.localGame = null;
+  GC.inviting = true;
   GC.render();
 };
 
@@ -73,7 +73,7 @@ GC.renderHome = function () {
             <h2>${t.title}</h2>
             <div class="gc-facts">${GC_PLAYERS} ${t.players}<i></i>${t.extra}</div>
             <p>${t.copy}</p>
-            <button type="button" class="gc-cta" data-act="lobby" data-g="${g}">${g === "los" ? "Open game" : "Open lobby"} ${GC_NEXT}</button>
+            <button type="button" class="gc-cta" data-act="lobby" data-g="${g}">Open lobby ${GC_NEXT}</button>
           </div>
         </article>`;
       }).join("")}
@@ -245,7 +245,7 @@ GC.renderInvites = function () {
     ${avatarHtml(c.addr, "gc-av")}<span>${esc(c.name)}</span>
     <input type="checkbox" value="${+c.addr}" data-contact="${+c.addr}" ${selected.has(c.addr) ? "checked" : ""}>
   </label>`).join("");
-  const solo = !selected.size && (g === "lyoko" || g === "pals");
+  const solo = !selected.size && (g === "lyoko" || g === "pals" || g === "los");
   const invites = GC.roomsHtml(g);
   const panel = `<div class="gc-genre">${esc(GC.snap.games[g])}</div><h3>Game Lobby</h3>
     ${invites ? `<div class="gc-rooms">${invites}</div>` : ""}
@@ -255,6 +255,7 @@ GC.renderInvites = function () {
       ${solo ? "Play solo" : selected.size ? "Send invites" : "Select players"} ${GC_NEXT}</button>
     <p class="note">${g === "lyoko" ? "Play XANA or Arena solo. Invite players to unlock PvP." : g === "pals"
       ? "Play solo with a buddy or invite up to three players. Pick your pal and level next."
+      : g === "los" ? "Play solo against bots, or invite up to three players to play over the radio."
       : "Invite one to three players to start a game."}</p>`;
   setupScreen(g, "invite", panel);
   $("#gcBody").querySelectorAll(".pick input").forEach(input => input.onchange = () => {
@@ -267,6 +268,12 @@ GC.renderInvites = function () {
 
 GC.invite = async function (g) {
   const players = [...GC.pick[g]];
+  if (g === "los" && !players.length) {         // solo against bots runs in the browser alone
+    GC.localGame = g;
+    GC.inviting = false;
+    GC.render();
+    return;
+  }
   const o = g === "lyoko" ? {mode:players.length ? 0 : 1, sector:255} : {};
   const {r} = await GC.post({a:"create", game:g, players, o});
   GC.pick[g].clear();

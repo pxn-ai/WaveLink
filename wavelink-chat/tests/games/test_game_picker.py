@@ -51,6 +51,7 @@ class ClientTest(unittest.TestCase):
         self.assertIn(los.POLICY.encode(), header)
         self.assertNotIn(b"allow-same-origin", header)
         self.assertIn(b"Play solo vs bots", body)
+        self.assertIn(b"radio", body)
         self.assertIn(b"window.Worker", body)
         self.assertNotIn(b'<script src=', body)
         self.assertIn(b"WebAssembly", body)
@@ -69,7 +70,8 @@ class ClientTest(unittest.TestCase):
             self.assertIn("/" + "a" * 40 + "/", url)
             return files[url.rsplit("/", 1)[1]]
 
-        with tempfile.TemporaryDirectory() as tmp, patch.object(los, "_get", fetch):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(los, "_get", fetch), \
+                patch.dict("os.environ", WAVELINK_LOS_UPDATE="1"):
             cache = Path(tmp) / "game.zip"
             client = los.Client(cache=cache)
             old, _ = client.read()
@@ -81,6 +83,17 @@ class ClientTest(unittest.TestCase):
             self.assertEqual(client.read(), ("1" * 40, page))
             cache.write_bytes(b"truncated")
             self.assertEqual(client.read()[0], old)
+        with tempfile.TemporaryDirectory() as tmp, patch.dict("os.environ", WAVELINK_LOS_UPDATE=""):
+            cache = Path(tmp) / "game.zip"          # (updates off: the bundled radio build, always)
+            client = los.Client(cache=cache)
+            old, _ = client.read()
+            files["index.html"] = page
+            with patch.object(los, "_get", fetch):
+                self.assertEqual(los._refresh(old, cache), "1" * 40)
+            self.assertEqual(client.read()[0], old)
+            with patch.object(los.threading, "Thread") as thread:
+                client.check(old)
+            thread.assert_not_called()
 
     def test_assets(self):
         for name in ("odd", "aelita", "yumi", "ulrich", "william", "tower", "megatank",
@@ -110,8 +123,8 @@ class RoomTest(unittest.TestCase):
         self.assertEqual(host.snapshot()["lyoko_modes"], {0: "PvP", 1: "XANA", 2: "Arena"})
         with self.assertRaises(ValueError):
             host.create("lyoko", [], {"mode": lyoko.MODE_PVP})
-        with self.assertRaises(ValueError):
-            host.create("los", [2], {})
+        with self.assertRaises(ValueError):           # (radio matches need another player; solo is local)
+            host.create("los", [], {})
 
         rid = host.create("lyoko", [2], {"mode": lyoko.MODE_PVP})
         self.assertTrue(wait(lambda: rid in guest.rooms))

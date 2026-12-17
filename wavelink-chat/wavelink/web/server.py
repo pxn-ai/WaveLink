@@ -310,6 +310,10 @@ def make_handler(node):
                     j = json.loads(body)
                     ok = node.hub.race_post(j["r"], j["s"], j.get("ev") or ())
                     return self._json({"ok": ok, "t": node.hub.host_now(j["r"])})
+                if u.path == "/api/gc/los":
+                    j = json.loads(body)
+                    ok = node.hub.los_post(j["r"], j.get("t"), j.get("b"), j.get("ev") or ())
+                    return self._json({"ok": ok, "t": node.hub.host_now(j["r"])})
                 if u.path == "/api/gc/lyoko":
                     j = json.loads(body)
                     ok = node.hub.lyoko_post(
@@ -405,6 +409,8 @@ def game_action(hub, j: dict) -> dict:
         return {"ok": True, "n": n}
     elif a == "next":
         hub.uno_next(rid)
+    elif a == "losmsg":
+        hub.los_msg(rid, j.get("m"))
     else:
         raise ValueError("unknown action")
     return {"ok": True}

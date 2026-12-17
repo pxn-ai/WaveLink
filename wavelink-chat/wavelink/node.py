@@ -843,9 +843,10 @@ class Node:
             self._send_ctl(retry, {"a": "cancel", "m": m.msg_id})   # (what it got of the broadcast: drop it)
         self.publish("msg", r)
 
-    def send_gc(self, dst: int, obj: dict, prio: int = PRIO_HIGH):
+    def send_gc(self, dst: int, obj: dict, prio: int = PRIO_HIGH, members=None):
         """Game center message: reliable, high priority (overtakes chat and file traffic),
-        not stored in the history."""
+        not stored in the history.  members (dst = BROADCAST_ADDR, TD-CDMA): only these stations
+        acknowledge the broadcast (default: every station with a slot)."""
         body = json.dumps(obj, separators=(",", ":")).encode()
         meta = {"k": "gc", "u": uuid.uuid4().hex[:12]}
         z = zlib.compress(body, 6)
@@ -854,7 +855,7 @@ class Node:
             body = z
         # (not held for a player who leaves: the game center has its own away/return handling and
         # sends a fresh view when the player is back - an old one arriving late would be stale)
-        return self.mac.send(dst, self._envelope(meta, body, dst), prio, hold=False, game=True)
+        return self.mac.send(dst, self._envelope(meta, body, dst), prio, members=members, hold=False, game=True)
 
     def send_datagram(self, dst: int, payload: bytes, urgent: bool = True, at: float | None = None,
                       latest: float | None = None):

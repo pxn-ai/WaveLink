@@ -53,6 +53,7 @@ clocks are synchronised by the same pings:
 from __future__ import annotations
 
 import collections
+import json
 import math
 import os
 import queue
@@ -68,9 +69,12 @@ from .uno import Uno, UnoError, CARDS as UNO_CARDS
 from . import race as R
 from . import lyoko as L
 from . import pals as PL
+from . import los as LS
 
-GAMES = {"uno": "UNO", "race": "Slot Rush", "lyoko": "Code Lyoko", "pals": "Element Pals"}
-REALTIME = ("race", "lyoko", "pals")     # games with a clock sync, a countdown and per-slot state broadcasts
+GAMES = {"uno": "UNO", "race": "Slot Rush", "lyoko": "Code Lyoko", "pals": "Element Pals",
+         "los": "Last One Standing"}
+REALTIME = ("race", "lyoko", "pals", "los")   # games with a clock sync, a countdown and per-slot state broadcasts
+SLOT_GAMES = ("race", "los")             # real-time games whose update fits one game-mode slot (Walsh code 5)
 MAX_PLAYERS = 4
 UNO_TURN = 30.0                  # s per turn, then the host plays the timeout
 RACE_LAPS = (2, 3, 5)
@@ -173,6 +177,8 @@ def _default_lyoko_chars(seats: list[int], host_char: int = 0) -> dict[str, int]
     return chars
 ROOM_ID = re.compile(r"[0-9a-f]{6}")      # os.urandom(3).hex(): room ids end up in the page
 RACE_COUNTDOWN = 6.0             # s from the start message to the green light
+LOS_COUNTDOWN = 8.0              # s from the start message to the drop (Last One Standing)
+LOS_MSG_MAX = 1500               # bytes of JSON in one Last One Standing game message (a death, the result)
 FINISH_GRACE = 25.0              # s after the first finisher before results are final
 OFFLINE_AFTER = 17.5             # s without hearing a station = off the air
 OFFLINE_TD = 3.0                 # ... with TD-CDMA: s without one of its slot headers
@@ -448,7 +454,7 @@ class GameHub:
             if watching != self.spectating:
                 self.spectating = watching
         return dict(me=self.addr, rooms=rooms, live=live, watching=watching,
-                    games={**GAMES, "los": "Last One Standing"},  # LOS uses its own WebSocket lobby
+                    games=dict(GAMES),
                     laps=list(RACE_LAPS), biomes=RACE_BIOMES, turn_s=UNO_TURN,
                     lyoko_modes=LYOKO_MODES, lyoko_sectors=LYOKO_SECTORS, lyoko_chars=LYOKO_CHARS,
                     pals_chars=PALS_CHARS, pals_levels=PALS_LEVELS)
@@ -829,6 +835,9 @@ class GameHub:
             elif room["g"] == "pals":
                 room["t0"] = self.mono() + PALS_COUNTDOWN
                 room["s0"] = self.rnow()
+            elif room["g"] == "los":
+                room["t0"] = self.mono() + LOS_COUNTDOWN
+                room["s0"] = self.rnow()
             else:
                 room["t0"] = None
                 room["s0"] = None
@@ -942,6 +951,8 @@ class GameHub:
                 self.stats["pongs_rx"] += 1
         elif k == R.KIND_STATE:
             self._on_race_state(src, payload, frame)
+        elif k == LS.KIND_STATE:
+            self._on_los_state(src, payload, frame)
         elif k in (L.KIND_STATE, L.KIND_STATE_WIDE):
             self._on_lyoko_state(src, payload, frame)
         elif k in (L.KIND_MON_SYNC, L.KIND_MON_SYNC_WIDE):
@@ -1024,7 +1035,7 @@ class GameHub:
                 o["biome"] = b_top
         t = o.get("t")
         if t in ("inv", "ans", "lobby", "sync", "start", "leave", "close", "note",
-                 "rejoin", "host", "ui", "uv", "ue", "rf", "rr", "lchar", "lr", "lchoice", "pf",
+                 "rejoin", "host", "ui", "uv", "ue", "rf", "rr", "lchar", "lr", "lchoice", "pf", "lsm",
                  "live", "spectate_req", "uno_pub") and "r" not in o:
             self.stats["gc_bad_room_id"] += 1
             return
@@ -1504,6 +1515,8 @@ class GameHub:
             self._lyoko_begin(rid)
         elif room["g"] == "pals":
             self._pals_begin(rid)
+        elif room["g"] == "los":
+            self._los_begin(rid)
         else:
             self._race_begin(rid)
 
@@ -1876,6 +1889,15 @@ class GameHub:
                 out.append((BROADCAST_ADDR, LateDgram(lambda ctx, rid=rid: self._race_build(rid, ctx),
                                                       self._car_payload_len(), game=True)))
                 continue
+            if gtype == "los":
+                with rt["plock"]:
+                    st = rt["state"]
+                    if st is None or now - rt["state_at"] > 1.5:
+                        continue                             # game frame not posting (tab closed?)
+                # (built like a car update, and no longer than one: it rides a game-mode slot too)
+                out.append((BROADCAST_ADDR, LateDgram(lambda ctx, rid=rid: self._los_build(rid, ctx),
+                                                      self._car_payload_len(), game=True)))
+                continue
 
             # Code Lyoko TD-CDMA slot builder (~34B player state + <= 1 Hz Co-op monster reconciliation)
             mon_pkt = None
@@ -1961,6 +1983,236 @@ class GameHub:
                     (self.mono(), lat[0] / 1e3, lat[1] / 1e3))
         return self._seal_state(pkt), commit
 
+    # ================================================================ Last One Standing
+    # Every station runs the match itself from the room's seed (the island, loot, storm and airdrops come
+    # out the same everywhere) and decides for its own player.  Its frame posts the player's packed state
+    # 20 times a second and the events that change other stations' copies (a hit on another player, loot
+    # taken, an item dropped or thrown, a vehicle hit, a barricade); the hub puts the newest state with
+    # the events in our game-mode slot on the broadcast code, like a Slot Rush car update (see los.py).
+    # Rare things that must not be lost (a death with the crate's contents, the result) go as reliable
+    # gc messages ("lsm") to every player.
+    def _los_begin(self, rid: str):
+        self._race_begin(rid)
+        rt = self.rt[rid]
+        rt["seen"] = {}
+
+    def los_post(self, rid: str, t_ms, body: str, events=()):
+        """The game frame's newest player state (hex) and any new events [{k, id, p (hex)}]."""
+        num = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)  # noqa: E731
+        try:
+            raw = bytes.fromhex(body) if isinstance(body, str) else None
+        except ValueError:
+            raw = None
+        if raw is None or not 1 <= len(raw) <= LS.MAX_BODY or not num(t_ms):
+            return False
+        evs = []
+        for e in events or ():
+            if not isinstance(e, dict) or type(e.get("k")) is not int or e["k"] not in LS.EV_KINDS \
+                    or type(e.get("id")) is not int or not isinstance(e.get("p"), str):
+                return False
+            try:
+                pl = bytes.fromhex(e["p"])
+            except ValueError:
+                return False
+            if len(pl) > LS.EVENT_PAYLOAD:
+                return False
+            evs.append((e["k"], e["id"] & 0xFF, pl))
+        with self.lock:
+            room = self.rooms.get(rid)
+            rt = self.rt.get(rid)
+            if not room or room["g"] != "los" or room["state"] not in ("playing", "over") or rt is None \
+                    or rt.get("seat") is None or "plock" not in rt:
+                return False
+            with rt["plock"]:                       # (the link layer reads these when it builds a slot)
+                rt["state"] = dict(t=int(t_ms), b=raw.hex())
+                rt["state_at"] = self.mono()
+                for e in evs:
+                    rt["events"].append([e, LS.REPEATS + 1])
+        return True
+
+    def _los_build(self, rid: str, ctx: dict | None):
+        """Our player update for a burst about to be sent (see _race_build).  Returns (sealed payload,
+        commit) or None.  Radio threads call this: no hub lock here."""
+        rt, room = self.rt.get(rid), self.rooms.get(rid)
+        if not rt or not room or rt.get("seat") is None or "plock" not in rt:
+            return None
+        now = self.mono()
+        if room["state"] != "playing" and not (room["state"] == "over" and rt.get("over_at")
+                                               and now - rt["over_at"] < 2.0):
+            return None
+        clock = (self.host_now(rid) - room["t0"]) if room.get("t0") is not None else None
+        lead_s = self._lead_of(ctx)
+        with rt["plock"]:
+            st = rt["state"]
+            if st is None or now - rt["state_at"] > 1.5:
+                return None
+            body = bytes.fromhex(st["b"])
+            lat = None
+            if lead_s is not None and clock is not None:
+                lat = (max(0.0, clock * 1000.0 - st["t"]), lead_s * 1000.0)
+            n_ev = LS.slot_events(len(body), lat is not None)
+            if lat is not None and len(rt["events"]) > n_ev and LS.slot_events(len(body), False) > n_ev:
+                lat, n_ev = None, LS.slot_events(len(body), False)    # (events first, timing second)
+            # newest events first (they have all their repeats left)
+            items = sorted(rt["events"], key=lambda it: -it[1])[:n_ev]
+            seq = (rt["seq"] + 1) & 0xFF
+            pkt = LS.pack_state(bytes.fromhex(rid), rt["seat"], seq, st["t"], body, [it[0] for it in items], lat)
+
+        def commit():
+            with rt["plock"]:
+                for it in items:
+                    it[1] -= 1
+                rt["events"] = collections.deque(it for it in rt["events"] if it[1] > 0)
+                rt["seq"] = seq
+            rt["tx"] = rt.get("tx", 0) + 1
+            rt["P"] = self.node.mac.tdma.cycle_s or rt.get("P")
+            self.stats["los_tx"] += 1
+            if lat is not None:
+                rt.setdefault("txlat", collections.deque(maxlen=2000)).append(
+                    (self.mono(), lat[0] / 1e3, lat[1] / 1e3))
+        return self._seal_state(pkt), commit
+
+    def _on_los_state(self, src: int, payload: bytes, frame=None):
+        p = LS.unpack_state(payload)
+        if p is None:
+            return
+        rx_s = self._rx_delay(frame)
+        rid = p["rid"].hex()
+        with self.lock:
+            room = self.rooms.get(rid)
+            rt = self.rt.get(rid)
+            if not room or room["g"] != "los" or rt is None or "seen" not in rt \
+                    or room["state"] not in ("playing", "over") or room.get("t0") is None:
+                return
+            seat = p["seat"]
+            if seat >= len(room["players"]) or room["players"][seat] != src or seat == rt.get("seat"):
+                return
+            now_ms = (self.host_now(rid) - room["t0"]) * 1000.0
+            age = (now_ms - p["t"]) / 1000.0
+            st = rt["rx"][seat]
+            st["n"] += 1
+            if st["first"] is None:
+                st["first"] = self.mono()
+            st["last"] = self.mono()
+            st["ages"].append(age)
+            if len(st["ages"]) > 2000:
+                del st["ages"][:1000]
+            self._note_lat(st, p, age, rx_s)
+            if st["lastseq"] is not None:
+                gap = (p["seq"] - st["lastseq"]) & 0xFF
+                if gap == 0 or gap >= 128:
+                    return                          # (a copy, or older than what we have)
+                st["seqs"] += gap
+                st["lost"] += gap - 1
+            st["lastseq"] = p["seq"]
+            # an event comes in up to 1 + REPEATS packets a few cycles apart; its 8-bit id comes round
+            # again only after 256 events from the same player
+            seen = rt["seen"].setdefault(seat, {})
+            fresh = []
+            for e in p["ev"]:
+                key = (e["k"], e["id"], e["p"])
+                t_seen = seen.get(key)
+                if t_seen is not None and self.mono() - t_seen < 5.0:
+                    self.stats["los_ev_dups"] += 1
+                    continue
+                seen[key] = self.mono()
+                fresh.append(dict(k=e["k"], id=e["id"], p=e["p"].hex()))
+                self.stats["los_ev_rx"] += 1
+            if len(seen) > 512:
+                cut = self.mono() - 5.0
+                for k in [k for k, v in seen.items() if v < cut]:
+                    del seen[k]
+            rt["last"][seat] = p
+        self.stats["los_rx"] += 1
+        self._emit("los", dict(r=rid, s=seat, seq=p["seq"], t=p["t"], b=p["b"].hex(), ev=fresh,
+                               age=round(age, 3)))
+
+    def los_msg(self, rid: str, m: dict):
+        """A Last One Standing message that must arrive (a death with the crate's contents, the result):
+        to every other player, reliably.  The host keeps the result."""
+        if not isinstance(m, dict) or not isinstance(m.get("k"), str) or not m["k"].isalnum() or len(m["k"]) > 8:
+            raise ValueError("invalid message")
+        if len(json.dumps(m, separators=(",", ":"))) > LOS_MSG_MAX:
+            raise ValueError("message too long")
+        with self.lock:
+            room = self._room(rid)
+            if room["g"] != "los" or room["state"] not in ("playing", "over") or self.addr not in room["players"]:
+                raise ValueError("no Last One Standing match running")
+            seat = room["players"].index(self.addr)
+            to = [a for a in room["players"] if a != self.addr and room["st"].get(a) in ("joined", "away")]
+            heard = [a for a in to if room["st"].get(a) == "joined"]
+        msg = dict(t="lsm", r=rid, s=seat, m=m)
+        for a in self._los_group(msg, heard):
+            to.remove(a)
+        for a in to:
+            self._send(a, msg)
+        if m["k"] == "end":
+            self._los_result(rid, m.get("res"))
+        return True
+
+    def _los_group(self, msg: dict, players: list) -> list:
+        """TD-CDMA: one reliable broadcast on GAME_CODE that only these players acknowledge (the
+        ones we hear directly, with a slot).  Returns the players it was sent to; the rest get a
+        unicast copy (through a relay, or on ALOHA, where a broadcast is not acknowledged)."""
+        td = getattr(self.node.mac, "tdma", None)
+        if not self.tdcdma or td is None or not players:
+            return []
+        try:
+            via = self.node.reachable_via()
+            with self.node.mac.lock:
+                slots = set(td.members_now())
+        except Exception:
+            return []
+        direct = [a for a in players if a not in via and a in slots]
+        if not direct:
+            return []
+        try:
+            self.node.send_gc(BROADCAST_ADDR, msg, members=direct)
+        except Exception as e:
+            self.log(f"games: Last One Standing broadcast failed: {e}")
+            return []
+        return direct
+
+    def _on_lsm(self, src, o):
+        rid = o["r"]
+        with self.lock:
+            room = self.rooms.get(rid)
+            if not room or room["g"] != "los" or src not in room.get("players", []) \
+                    or room["players"].index(src) != o.get("s") or not isinstance(o.get("m"), dict):
+                return
+        self._emit("losmsg", dict(r=rid, s=o["s"], m=o["m"]))
+        if o["m"].get("k") == "end":
+            self._los_result(rid, o["m"].get("res"))
+
+    def _los_result(self, rid: str, res):
+        """Host: the first result reported (every station reaches the same one) ends the match."""
+        with self.lock:
+            room = self.rooms.get(rid)
+            if not room or room["h"] != self.addr or room["state"] != "playing" or not isinstance(res, list):
+                return
+            n = len(room["players"])
+            out = []
+            for r in res[:n]:
+                if not isinstance(r, dict) or type(r.get("s")) is not int or not 0 <= r["s"] < n \
+                        or type(r.get("place")) is not int or type(r.get("kills", 0)) is not int:
+                    return
+                a = room["players"][r["s"]]
+                out.append(dict(s=r["s"], a=a, name=self._name(a), place=max(1, min(n, r["place"])),
+                                kills=max(0, min(999, r.get("kills", 0))), gone=room["st"].get(a) != "joined"))
+            if len({r["s"] for r in out}) != len(out):
+                return
+            out.sort(key=lambda r: r["place"])
+            room["results"] = out
+            room["state"] = "over"
+            rt = self.rt.get(rid)
+            if rt is not None:
+                rt["over_at"] = self.mono()
+        for a in room["players"]:
+            if a != self.addr and room["st"].get(a) == "joined":
+                self._send(a, dict(t="rr", r=rid, res=out))
+        self._emit("losover", dict(r=rid, res=out))
+        self._publish()
+
     def _seal_state(self, pkt: bytes) -> bytes:
         """A game state's envelope: the short one (crypto.seal_short) where this build has it."""
         c = self.node.crypto
@@ -1999,7 +2251,7 @@ class GameHub:
                 continue
             if room["state"] == "playing" or (room["state"] == "over" and rt.get("over_at")
                                               and now - rt["over_at"] < 2.0):
-                flags |= 1 if room["g"] == "race" else 2
+                flags |= 1 if room["g"] in SLOT_GAMES else 2
         return flags
 
     def _race_peers(self) -> set:
@@ -2008,7 +2260,7 @@ class GameHub:
         out, now = set(), self.mono()
         for rid, rt in list(self.rt.items()):
             room = self.rooms.get(rid)
-            if not room or room.get("g") != "race" or rt.get("seat") is None:
+            if not room or room.get("g") not in SLOT_GAMES or rt.get("seat") is None:
                 continue
             if room["state"] == "playing" or (room["state"] == "over" and rt.get("over_at")
                                               and now - rt["over_at"] < 2.0):
@@ -2268,7 +2520,7 @@ class GameHub:
             room["state"] = "over"
             if o["r"] in self.rt:
                 self.rt[o["r"]]["over_at"] = self.mono()
-        self._emit("raceover", dict(r=o["r"], res=o["res"]))
+        self._emit("losover" if room["g"] == "los" else "raceover", dict(r=o["r"], res=o["res"]))
         self._publish()
 
     def race_stats(self, rid: str, window: float | None = None) -> dict:
@@ -3248,8 +3500,8 @@ class GameHub:
     def _broadcast_live(self, rid: str, state_override: str | None = None, periodic: bool = False):
         with self.lock:
             room = self.rooms.get(rid)
-            if not room or room["h"] != self.addr:
-                return
+            if not room or room["h"] != self.addr or room["g"] == "los":   # (no spectators: each station
+                return                                                       # runs the match itself)
             if state_override is None and room["state"] not in ("playing", "over"):
                 return
             rt = self.rt.setdefault(rid, {})

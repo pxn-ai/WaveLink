@@ -6,7 +6,7 @@
 const GC = {
   snap: null, open: false, focus: null, mods: {},
   game: "lyoko", inviting: false, warriorRoom: null,
-  localGame: null, saving: null, pick: { uno: new Set(), race: new Set(), lyoko: new Set(), pals: new Set() },
+  localGame: null, saving: null, pick: { uno: new Set(), race: new Set(), lyoko: new Set(), pals: new Set(), los: new Set() },
   clocks: {}, mounted: null,
 };
 const GC_BIOMES = [
@@ -141,7 +141,7 @@ GC.render = function () {
   if (!GC.snap) return;
   const room = GC.current();
   const playing = room && room.me_seat !== null && (room.state === "playing" ||
-    (room.state === "over" && ["race", "lyoko", "pals"].includes(room.g)));
+    (room.state === "over" && ["race", "lyoko", "pals", "los"].includes(room.g)));
   const match = playing ? room : !room ? GC.watching() : null;
   if (room || match) GC.localGame = null;
   if (match || GC.localGame) {
