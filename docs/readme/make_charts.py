@@ -308,7 +308,10 @@ def tour_gif():
     shots = [("live-broadcast.jpg", "A photo to Everyone, with the constellation and spectrum"),
              ("live-relay.jpg", "Relaying: no direct link, so the photos go via Daneesha"),
              ("chat.jpg", "Chat: texts, photos, voice notes and files"), ("photo-quality.jpg", "Photos: pick the quality, see the airtime"),
-             ("live-uno.jpg", "UNO for four, over the radio"), ("slot-rush.jpg", "Slot Rush: kart racing for up to four"),
+             ("live-uno.jpg", "UNO for four, over the radio"),
+             ("lyoko-forest.jpg", "Code Lyoko: a XANA co-op mission in the Forest Sector"),
+             ("slot-rush-carrier-peak.jpg", "Slot Rush: racing on Carrier Peak"),
+             ("element-pals-card.jpg", "Element Pals: a co-op platformer for up to four"),
              ("slot-rush-dashboard.jpg", "Racing with the radio dashboard open"), ("last-one-standing.jpg", "Last One Standing")]
     W, H, bar = 720, 452, 42
     try:

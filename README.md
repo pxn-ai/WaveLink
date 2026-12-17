@@ -43,7 +43,7 @@ its games. It was built for **EN2130 Communication Design Project** at the Unive
 ## ✨ What it does
 
 <div align="center">
-<img src="docs/readme/charts/tour.gif" alt="A tour of the WaveLink app: a broadcast photo, relaying, chat, photo sending, four-player UNO, Slot Rush, the radio dashboard and Last One Standing" width="80%">
+<img src="docs/readme/charts/tour.gif" alt="A tour of the WaveLink app: a broadcast photo, relaying, chat, photo sending, four-player UNO, Code Lyoko, Slot Rush, Element Pals, the radio dashboard and Last One Standing" width="80%">
 </div>
 
 <table>
@@ -116,8 +116,10 @@ runs the whole network on one laptop with no radios at all.
 | <img src="docs/readme/screens/live-relay.jpg" alt="Photos to Ravisha relayed through Daneesha, with the TD-CDMA slot plan" width="100%"> | <img src="docs/readme/screens/live-broadcast.jpg" alt="A broadcast photo with the radio panel open" width="100%"> |
 | **UNO** | **UNO with the radio panel** |
 | <img src="docs/readme/screens/uno.jpg" alt="UNO" width="100%"> | <img src="docs/readme/screens/uno-radio.jpg" alt="UNO with the radio panel open" width="100%"> |
-| **UNO for four** | |
-| <img src="docs/readme/screens/live-uno.jpg" alt="UNO with four players" width="100%"> | |
+| **UNO for four** | **Station 1 as the lead, with its slot plan and link counters** |
+| <img src="docs/readme/screens/live-uno.jpg" alt="UNO with four players" width="100%"> | <img src="docs/readme/screens/live-lead.jpg" alt="A chat with the radio panel open: frames, retransmissions, LDPC counters and the TD-CDMA slot plan" width="100%"> |
+| **A 64-QAM constellation and the received spectrum** | |
+| <img src="docs/readme/screens/live-constellation.jpg" alt="A chat with the radio panel showing a 64-QAM constellation, the received spectrum and the links heard" width="100%"> | |
 | **Slot Rush** | **Slot Rush, spectator view** |
 | <img src="docs/readme/screens/slot-rush.jpg" alt="Slot Rush" width="100%"> | <img src="docs/readme/screens/slot-rush-spectator.jpg" alt="Watching a Slot Rush race" width="100%"> |
 | **Racing with the radio dashboard** | **Last One Standing** |
@@ -359,6 +361,30 @@ station's own browser; only the moves and live states cross the radio, mostly as
 | 🪂 | **Last One Standing** | 1–4 | A voxel battle royale. Over the radio every station runs its own copy of the match from a shared seed and sends only its own player. |
 | ⭕ | **Tic-tac-toe** | 2 | Played inside any chat. |
 
+<table>
+<tr>
+<td width="25%" align="center"><img src="docs/readme/screens/uno-card.jpg" alt="The UNO card in the Game Picker" width="100%"><br><sub>UNO</sub></td>
+<td width="25%" align="center"><img src="docs/readme/screens/slot-rush-card.jpg" alt="The Slot Rush card in the Game Picker" width="100%"><br><sub>Slot Rush</sub></td>
+<td width="25%" align="center"><img src="docs/readme/screens/lyoko-card.jpg" alt="The Code Lyoko card in the Game Picker" width="100%"><br><sub>Code Lyoko</sub></td>
+<td width="25%" align="center"><img src="docs/readme/screens/element-pals-card.jpg" alt="The Element Pals card in the Game Picker" width="100%"><br><sub>Element Pals</sub></td>
+</tr>
+</table>
+
+<table>
+<tr>
+<td width="50%" valign="top"><img src="docs/readme/screens/lyoko-forest.jpg" alt="Code Lyoko: two players on a XANA mission in the Forest Sector" width="100%"><br>
+<sub><b>Code Lyoko.</b> A XANA co-op mission in the Forest Sector: escort Aelita to the activated tower. Both players' scores sit top right.</sub></td>
+<td width="50%" valign="top"><img src="docs/readme/screens/lyoko-warriors.jpg" alt="Code Lyoko lobby: choosing a warrior, with Pasan invited" width="100%"><br>
+<sub><b>Choosing a warrior.</b> The host picks a mode and sector; invited stations join from the chat.</sub></td>
+</tr>
+<tr>
+<td width="50%" valign="top"><img src="docs/readme/screens/slot-rush-carrier-peak.jpg" alt="Slot Rush on Carrier Peak" width="100%"><br>
+<sub><b>Slot Rush on Carrier Peak.</b> The table top right shows each rival's update rate and delay over the radio.</sub></td>
+<td width="50%" valign="top"><img src="docs/readme/screens/slot-rush-pcb-speedway.jpg" alt="Slot Rush on PCB Speedway" width="100%"><br>
+<sub><b>Slot Rush on PCB Speedway.</b> Pickups are named after the link: a 64-QAM Overdrive, a Carrier Seeker.</sub></td>
+</tr>
+</table>
+
 <img src="docs/readme/charts/games.svg" alt="UNO move delay and Slot Rush update rate for 2, 3 and 4 stations" width="100%">
 
 <img src="docs/readme/divider.svg" width="100%" alt="">
@@ -400,8 +426,8 @@ anyone's reception, protects the far station from the near-far problem and can r
 > report. *Simulation* figures are from the final report's data files and the test suites, as quoted in
 > [wavelink-chat/README.md](wavelink-chat/README.md). The live 64-QAM capture is a simulator run made for this page,
 > and the LDPC curves were measured for it with the project's own code.
-> The screenshots are the team's own, from [wavelink-chat/assets/Screenshots](wavelink-chat/assets/Screenshots), cropped by
-> [`prepare_screens.py`](docs/readme/prepare_screens.py).
+> The screenshots are the team's own, from [wavelink-chat/assets/Screenshots](wavelink-chat/assets/Screenshots) and a set
+> the team sent separately, cropped by [`prepare_screens.py`](docs/readme/prepare_screens.py).
 > The scripts that draw everything are [`make_svgs.py`](docs/readme/make_svgs.py), [`make_features.py`](docs/readme/make_features.py) and [`make_charts.py`](docs/readme/make_charts.py).
 
 <img src="docs/readme/divider.svg" width="100%" alt="">
