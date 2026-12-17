@@ -10,3 +10,9 @@
 
 # OS generated files
 .DS_Store
+
+# Preserve report compilation inputs and exclude Office lock files.
+!/docs/final_report/source/figures/*.jpg
+!/docs/final_report/source/figures/*.png
+!/docs/final_report/source/README.txt
+~$*
