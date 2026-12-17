@@ -110,8 +110,8 @@ class RoomTest(unittest.TestCase):
         self.assertEqual(host.snapshot()["lyoko_modes"], {0: "PvP", 1: "XANA", 2: "Arena"})
         with self.assertRaises(ValueError):
             host.create("lyoko", [], {"mode": lyoko.MODE_PVP})
-        with self.assertRaises(ValueError):
-            host.create("los", [2], {})
+        with self.assertRaises(ValueError):           # (radio matches need another player; solo is local)
+            host.create("los", [], {})
 
         rid = host.create("lyoko", [2], {"mode": lyoko.MODE_PVP})
         self.assertTrue(wait(lambda: rid in guest.rooms))
