@@ -4,6 +4,7 @@
 
 Every number plotted comes from a file in this repository or from the hardware test report:
   docs/final_report/source/data/*.dat   computed with the project's PHY (scripts/figsim.py)
+  docs/readme/data/ldpc_measured.json  measured with the project's LDPC code (docs/readme/measure_ldpc.py, 17 Dec 2026)
   docs/readme/data/sim_capture.json     captured from `python3 -m wavelink sim --nodes 3` (17 Dec 2026)
   wavelink-chat/README.md, sections 3.5 and 4.1   simulator results (tests/networking, tests/games)
   docs/hardware_tests/WaveLink_Hardware_Test_Report.pdf   measurements on the ANTSDR E200s (4 Dec 2026)
@@ -337,6 +338,59 @@ def tour_gif():
     print(f"tour.gif: {os.path.getsize(path) / 1024:.0f} KB")
 
 
+# ------------------------------------------------------------- LDPC, measured for this page
+def ldpc_measured():
+    rows = json.load(open(os.path.join(ROOT, "docs", "readme", "data", "ldpc_measured.json")))
+    by = {}
+    for m, e, f, it, n in rows:
+        by.setdefault(m, []).append((e, f, it))
+    for m in by:
+        by[m].sort()
+
+    def cross(m, target=0.9):
+        pts = by[m]
+        for (e0, f0, _), (e1, f1, _) in zip(pts, pts[1:]):
+            s0, s1 = 1 - f0, 1 - f1
+            if s0 < target <= s1:
+                return e0 + (target - s0) / (s1 - s0) * (e1 - e0)
+
+    fig, (ax, bx) = plt.subplots(1, 2, figsize=(12, 4.8), gridspec_kw={"width_ratios": [1.35, 1]})
+    pairs = [("qpsk", "16qam-1/2", "2 bits per symbol", BLUE, TEAL, 0),
+             ("16qam", "64qam-2/3", "4 bits per symbol", VIOLET, PINK, 0)]
+    lab = {"qpsk": "QPSK uncoded", "16qam-1/2": "16-QAM ½ (LDPC)", "16qam": "16-QAM uncoded", "64qam-2/3": "64-QAM ⅔ (LDPC)"}
+    for unc, cod, what, c1, c2, yl in pairs:
+        for m, col, ls in ((unc, c1, "--"), (cod, c2, "-")):
+            e, f, _ = zip(*by[m])
+            ax.plot(e, 100 * (1 - np.array(f)), color=col, ls=ls, lw=2.2, marker="o", ms=3, label=lab[m])
+        a, b = cross(cod), cross(unc)
+        ax.annotate("", xy=(a, 90), xytext=(b, 90), arrowprops=dict(arrowstyle="->", color=AMBER, lw=1.8))
+        ax.text((a + b) / 2, 93, f"{b - a:.1f} dB less", color=AMBER, ha="center", fontsize=10, fontweight="bold")
+        ax.text((a + b) / 2, 84, f"both {what}", color=MUTED, ha="center", fontsize=9)
+    ax.set_xlim(4, 22)
+    ax.set_ylim(-3, 104)
+    ax.set_xlabel("Es/N0 (dB)")
+    ax.set_ylabel("1 KB frames received intact (%)")
+    ax.set_title("LDPC buys about 5.5 dB at the same bit rate")
+    ax.legend(loc="lower right")
+    for m, col in (("qpsk-1/2", BLUE), ("16qam-3/4", TEAL), ("64qam-5/6", PINK)):
+        e, f, it = zip(*by[m])
+        bx.plot(e, it, color=col, lw=2.2, marker="o", ms=3, label={"qpsk-1/2": "QPSK ½", "16qam-3/4": "16-QAM ¾", "64qam-5/6": "64-QAM ⅚"}[m])
+    bx.axhline(20, color=MUTED, lw=1, ls=":")
+    bx.text(0.2, 20.5, "limit: 20 iterations", color=MUTED, fontsize=9)
+    bx.set_xlim(0, 21)
+    bx.set_ylim(0, 23)
+    bx.set_xlabel("Es/N0 (dB)")
+    bx.set_ylabel("decoder iterations per frame (mean)")
+    bx.set_title("The decoder stops as soon as the frame is right")
+    bx.legend(loc="lower left", bbox_to_anchor=(0.3, 0.03))
+    fig.tight_layout(w_pad=3)
+    source(fig, "Measured for this page on 17 December 2026 with the project's own wavelink/ldpc.py and wavelink/modem.py "
+                "(docs/readme/measure_ldpc.py): random 1024-byte frames, AWGN, perfect synchronisation, up to 150 frames "
+                "per point (stopping after 40 errors). Gaps read at 90 % of frames intact. The switch-up thresholds in mac.py are "
+                "higher: they were measured with the full receiver (burst detection, header, tracking) plus about 1 dB of margin.")
+    save(fig, "ldpc-measured.svg")
+
+
 if __name__ == "__main__":
     fer()
     efficiency()
@@ -347,3 +401,4 @@ if __name__ == "__main__":
     games()
     qam_gif()
     tour_gif()
+    ldpc_measured()

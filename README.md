@@ -14,6 +14,7 @@
 <p>
   <b><a href="#-what-it-does">What it does</a></b> ·
   <b><a href="#-how-it-works">How it works</a></b> ·
+  <b><a href="#-special-features">Special features</a></b> ·
   <b><a href="#-the-games">Games</a></b> ·
   <b><a href="#-results">Results</a></b> ·
   <b><a href="#-quick-start">Quick start</a></b> ·
@@ -186,8 +187,6 @@ sequenceDiagram
 
 <img src="docs/readme/charts/fer.svg" alt="Frame error rate against Es/N0 for every modulation and code rate" width="100%">
 
-<img src="docs/readme/charts/efficiency.svg" alt="Bits per symbol against Es/N0, with the Shannon limit and the adaptive ladder" width="100%">
-
 <img src="docs/readme/charts/constellations.png" alt="Despread constellations for QPSK, 16-QAM and 64-QAM, and for four bursts in one slot with Walsh and Gold codes" width="100%">
 
 <table><tr>
@@ -228,6 +227,102 @@ flowchart LR
 ```
 
 </details>
+
+<img src="docs/readme/divider.svg" width="100%" alt="">
+
+## ⭐ Special features
+
+Four features go beyond a basic link. Every link picks its own modulation and code rate, every frame is protected
+by the LDPC code that 5G uses, conversations can be encrypted end to end, and two stations that can't hear each
+other can still talk through a third.
+
+<p align="center">
+  <b><a href="#-adaptive-modulation-and-coding">Adaptive modulation</a></b> ·
+  <b><a href="#-ldpc-the-5g-nr-code">LDPC</a></b> ·
+  <b><a href="#-encryption">Encryption</a></b> ·
+  <b><a href="#-relaying">Relaying</a></b>
+</p>
+
+### 📶 Adaptive modulation and coding
+
+<img src="docs/readme/features/amc.svg" alt="The adaptive ladder: an SNR gauge picks one of 11 rungs from QPSK ½ at 62.5 kb/s to uncoded 64-QAM at 375 kb/s" width="100%">
+
+- **Per link, per frame.** Every ACK carries the Es/N0 its sender measured. The next frame to that station uses the
+  fastest of 11 rungs whose threshold it clears, from QPSK ½ (62.5 kb/s per code) to uncoded 64-QAM (375 kb/s).
+  A station close by gets 64-QAM while one across the room gets QPSK, from the same sender.
+- **Thresholds measured, not guessed.** Each switch-up point in [`mac.py`](wavelink-chat/wavelink/mac.py) was measured
+  with the whole receiver (burst detection, header, tracking and LDPC) and has about 1 dB of margin.
+- **Careful on the way down.** A link that loses more than 20 % of a window twice within 3 s drops one rung for
+  10 s (at most two in TD-CDMA). Losses during a timing slip don't count against it.
+- **Works with power control.** Each station transmits just loud enough for the fastest rung plus a 3 dB margin.
+  On the ANTSDRs this cut transmit power by 14 dB with no loss of speed (T9).
+
+> [!NOTE]
+> **Result on the ANTSDRs (T2):** 181.6 kb/s with automatic 64-QAM and LDPC, **5.19×** the uncoded link.
+> Through the GNU Radio flowgraph in simulation, a 100 KB file at Es/N0 ≈ 12 dB moved at 37.8 kb/s adaptive
+> (16-QAM ⅔) against 15.6 kb/s uncoded (BPSK), 2.4×.
+
+<img src="docs/readme/charts/efficiency.svg" alt="Bits per symbol against Es/N0, with the Shannon limit and the adaptive ladder" width="100%">
+
+### 🧮 LDPC: the 5G NR code
+
+<img src="docs/readme/features/ldpc.svg" alt="The 5G NR base graph 1 and how a 1024-byte frame is encoded, rate matched and sent" width="100%">
+
+- **The real 5G code, written from scratch.** [`ldpc.py`](wavelink-chat/wavelink/ldpc.py) implements 3GPP TS 38.212
+  base graph 1. Its 316 entries in [`nr_bg1.py`](wavelink-chat/wavelink/nr_bg1.py) were checked one by one against
+  NVIDIA Sionna and AFF3CT.
+- **One frame, one codeword.** A frame of up to 1 KB is padded to 22Z bits (Z = 384 for 1 KB) and encoded with the
+  5G double-diagonal structure. The first 2Z bits are punctured, as in 5G, and a 5G bit interleaver spreads each
+  codeword over the constellation.
+- **Four rates from one code.** Rate ½, ⅔, ¾ and ⅚ are just the first E bits of the same codeword, so the
+  adaptive ladder can change rate from one frame to the next.
+- **Soft decoding.** A max-log demapper gives each bit a confidence, and a layered normalised min-sum decoder
+  (α = 0.75) runs at most 20 iterations, stopping the moment every parity check passes.
+
+<img src="docs/readme/charts/ldpc-measured.svg" alt="Measured frame success against Es/N0 for coded and uncoded modulations at the same bit rate, and decoder iterations" width="100%">
+
+Measured for this page with the project's own encoder and decoder ([`measure_ldpc.py`](docs/readme/measure_ldpc.py),
+267 points). At the same bits per symbol, the coded link needs **about 5.5 dB less**: 16-QAM ½ gets 90 % of 1 KB
+frames through at 6.9 dB, where uncoded QPSK needs 12.4 dB. A few dB above its threshold the decoder is done in 2 to
+4 iterations. On the radios, automatic modulation with LDPC gave 5.19× the goodput of the uncoded link (T2).
+
+### 🔐 Encryption
+
+<img src="docs/readme/features/encryption.svg" alt="Passphrase to scrypt to AES-256 key, the two envelope layouts, and the results of five checks" width="100%">
+
+- **One passphrase for the group.** Start every station with the same `--key`. scrypt turns it into a 256-bit
+  AES key, and the app shows a short key ID so people can check they typed the same thing.
+- **AES-256-GCM on every message.** Each message gets a fresh random 12-byte nonce and a 16-byte tag. The sender and
+  receiver addresses are authenticated too, so a frame captured on the way to Bob can't be replayed to Carol.
+- **Light enough for games.** Game states use a short envelope (8-byte nonce and tag, 17 bytes of overhead instead
+  of 29), which saves about 1.5 ms of air on every update at QPSK ½.
+- **No downgrade.** A station with a key refuses anything unencrypted, and a station without one can't open
+  encrypted messages.
+
+> [!NOTE]
+> **Result on the ANTSDRs (T9):** the station with the wrong key read nothing. The five checks in the picture come
+> from [`check_crypto.py`](docs/readme/check_crypto.py), run for this page. The group shares one key; per-pair keys
+> with forward secrecy are listed as future work in the [engineering reference](wavelink-chat/README.md).
+
+### 🔁 Relaying
+
+<img src="docs/readme/features/relay.svg" alt="Alice reaches Carol through Bob: a frame on Bob's code in Alice's slot, then on Carol's code in Bob's slot" width="100%">
+
+- **Routes from the slot headers.** Every header lists how well its station hears each other one, so any station
+  knows who hears whom without asking.
+- **One hop, only when needed.** When a destination doesn't hear us, or our messages to it keep timing out, the
+  frames go through the station with relaying on that hears both ends at 7 dB or more.
+- **The relay adapts too.** It passes frames on in its own slot, at the rate that suits the last hop, keeping up
+  to 256 frames per destination and dropping duplicates. The route goes back to direct once that has been good for 5 s.
+- **Visible and switchable.** Both ends show "via Bob". Relaying is on by default and can be switched off with
+  `--relay off` or the switch on the radio dashboard. Any member that hears the lead also repeats its slot plan
+  for a station that can't, so that station keeps time.
+
+> [!NOTE]
+> **Result on the ANTSDRs (T7):** 0.168 MB through a relay at 70 kb/s, bit-exact. In the simulator, two stations
+> that can't hear each other moved 200 KB at 107 kb/s through a relay; with spread ALOHA they couldn't reach each
+> other at all.
+
 
 <img src="docs/readme/divider.svg" width="100%" alt="">
 
@@ -284,8 +379,9 @@ anyone's reception, protects the far station from the near-far problem and can r
 > [!NOTE]
 > **Where the numbers come from.** Every chart says its source. *Hardware* figures are from the hardware test
 > report. *Simulation* figures are from the final report's data files and the test suites, as quoted in
-> [wavelink-chat/README.md](wavelink-chat/README.md). The live 64-QAM capture is a simulator run made for this page.
-> The scripts that draw everything are [`make_svgs.py`](docs/readme/make_svgs.py) and [`make_charts.py`](docs/readme/make_charts.py).
+> [wavelink-chat/README.md](wavelink-chat/README.md). The live 64-QAM capture is a simulator run made for this page,
+> and the LDPC curves were measured for it with the project's own code.
+> The scripts that draw everything are [`make_svgs.py`](docs/readme/make_svgs.py), [`make_features.py`](docs/readme/make_features.py) and [`make_charts.py`](docs/readme/make_charts.py).
 
 <img src="docs/readme/divider.svg" width="100%" alt="">
 
