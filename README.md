@@ -153,11 +153,11 @@ shrink back when it goes quiet.
 ```mermaid
 sequenceDiagram
     autonumber
-    participant A as Alice (lead, code #1)
-    participant B as Bob (code #2)
-    participant C as Carol (new, code #3)
-    A->>B: Alice's slot: header on #0 (cycle, slot plan) + file fragments on #2
-    B-->>A: Bob's slot: header on #0 with an ACK record and SACK bitmap
+    participant A as Alice (lead, code #35;1)
+    participant B as Bob (code #35;2)
+    participant C as Carol (new, code #35;3)
+    A->>B: Alice's slot: header on #35;0 (cycle, slot plan) + file fragments on #35;2
+    B-->>A: Bob's slot: header on #35;0 with an ACK record and SACK bitmap
     Note over C: listens 1.2 s + 0.25 s per address
     C->>A: header in the join slot
     A->>B: new slot plan, announced ≥ 1 s and 4 cycles ahead
