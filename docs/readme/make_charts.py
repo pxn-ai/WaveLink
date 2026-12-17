@@ -305,8 +305,10 @@ def qam_gif():
 # ------------------------------------------------------------- screenshot tour GIF
 def tour_gif():
     from PIL import Image, ImageDraw, ImageFont
-    shots = [("chat.jpg", "Chat: texts, photos, voice notes and files"), ("photo-quality.jpg", "Photos: pick the quality, see the airtime"),
-             ("uno-radio.jpg", "UNO over the radio"), ("slot-rush.jpg", "Slot Rush: kart racing for up to four"),
+    shots = [("live-broadcast.jpg", "A photo to Everyone, with the constellation and spectrum"),
+             ("live-relay.jpg", "Relaying: no direct link, so the photos go via Daneesha"),
+             ("chat.jpg", "Chat: texts, photos, voice notes and files"), ("photo-quality.jpg", "Photos: pick the quality, see the airtime"),
+             ("live-uno.jpg", "UNO for four, over the radio"), ("slot-rush.jpg", "Slot Rush: kart racing for up to four"),
              ("slot-rush-dashboard.jpg", "Racing with the radio dashboard open"), ("last-one-standing.jpg", "Last One Standing")]
     W, H, bar = 720, 452, 42
     try:

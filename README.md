@@ -43,8 +43,18 @@ its games. It was built for **EN2130 Communication Design Project** at the Unive
 ## ✨ What it does
 
 <div align="center">
-<img src="docs/readme/charts/tour.gif" alt="A tour of the WaveLink app: chat, photo sending, UNO, Slot Rush, the radio dashboard and Last One Standing" width="80%">
+<img src="docs/readme/charts/tour.gif" alt="A tour of the WaveLink app: a broadcast photo, relaying, chat, photo sending, four-player UNO, Slot Rush, the radio dashboard and Last One Standing" width="80%">
 </div>
+
+<table>
+<tr>
+<td width="50%" valign="top"><img src="docs/readme/screens/live-broadcast.jpg" alt="A photo sent to Everyone, with the radio panel showing a 64-QAM constellation and the received spectrum" width="100%"><br>
+<sub><b>A photo to Everyone.</b> One broadcast, acknowledged by each online station. The radio panel shows the last
+burst's 64-QAM constellation after despreading and the received spectrum across the 4 MHz channel. (Photos blurred for this page.)</sub></td>
+<td width="50%" valign="top"><img src="docs/readme/screens/live-uno.jpg" alt="UNO with four players: Daneesha, Ravisha, Santhushi and you" width="100%"><br>
+<sub><b>UNO for four.</b> Every station plays from its own browser; each move crosses the radio to the other three.</sub></td>
+</tr>
+</table>
 
 <table>
 <tr>
@@ -102,8 +112,12 @@ runs the whole network on one laptop with no radios at all.
 | Chat | Photo quality picker |
 |:---:|:---:|
 | <img src="docs/readme/screens/chat.jpg" alt="WaveLink chat" width="100%"> | <img src="docs/readme/screens/photo-quality.jpg" alt="Choosing the quality of a photo before sending" width="100%"> |
+| **Relaying, with the slot plan on the radio panel** | **A broadcast with the constellation and spectrum** |
+| <img src="docs/readme/screens/live-relay.jpg" alt="Photos to Ravisha relayed through Daneesha, with the TD-CDMA slot plan" width="100%"> | <img src="docs/readme/screens/live-broadcast.jpg" alt="A broadcast photo with the radio panel open" width="100%"> |
 | **UNO** | **UNO with the radio panel** |
 | <img src="docs/readme/screens/uno.jpg" alt="UNO" width="100%"> | <img src="docs/readme/screens/uno-radio.jpg" alt="UNO with the radio panel open" width="100%"> |
+| **UNO for four** | |
+| <img src="docs/readme/screens/live-uno.jpg" alt="UNO with four players" width="100%"> | |
 | **Slot Rush** | **Slot Rush, spectator view** |
 | <img src="docs/readme/screens/slot-rush.jpg" alt="Slot Rush" width="100%"> | <img src="docs/readme/screens/slot-rush-spectator.jpg" alt="Watching a Slot Rush race" width="100%"> |
 | **Racing with the radio dashboard** | **Last One Standing** |
@@ -318,6 +332,11 @@ frames through at 6.9 dB, where uncoded QPSK needs 12.4 dB. A few dB above its t
   `--relay off` or the switch on the radio dashboard. Any member that hears the lead also repeats its slot plan
   for a station that can't, so that station keeps time.
 
+<img src="docs/readme/screens/live-relay.jpg" alt="Pasan's station sending photos to Ravisha through Daneesha; the radio panel shows the slot plan and the route" width="100%">
+<sub><b>Relaying in the app.</b> Pasan's station has no direct link to Ravisha, so the photos go "via Daneesha" (the
+route table at the right says why). The panel also shows the TD-CDMA slot plan led by Ravisha, the CRC and
+retransmission counters and the LDPC frames with their average iterations.</sub>
+
 > [!NOTE]
 > **Result on the ANTSDRs (T7):** 0.168 MB through a relay at 70 kb/s, bit-exact. In the simulator, two stations
 > that can't hear each other moved 200 KB at 107 kb/s through a relay; with spread ALOHA they couldn't reach each
@@ -381,6 +400,8 @@ anyone's reception, protects the far station from the near-far problem and can r
 > report. *Simulation* figures are from the final report's data files and the test suites, as quoted in
 > [wavelink-chat/README.md](wavelink-chat/README.md). The live 64-QAM capture is a simulator run made for this page,
 > and the LDPC curves were measured for it with the project's own code.
+> The screenshots are the team's own, from [wavelink-chat/assets/Screenshots](wavelink-chat/assets/Screenshots), cropped by
+> [`prepare_screens.py`](docs/readme/prepare_screens.py).
 > The scripts that draw everything are [`make_svgs.py`](docs/readme/make_svgs.py), [`make_features.py`](docs/readme/make_features.py) and [`make_charts.py`](docs/readme/make_charts.py).
 
 <img src="docs/readme/divider.svg" width="100%" alt="">
