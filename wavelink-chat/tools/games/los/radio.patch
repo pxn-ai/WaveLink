@@ -1,0 +1,1347 @@
+From 202194837e31d271101d9ca21f4d903381cb6f40 Mon Sep 17 00:00:00 2001
+From: Claude <noreply@anthropic.com>
+Date: Thu, 17 Dec 2026 03:05:07 +0000
+Subject: [PATCH] Play over WaveLink's radio link: each station runs the match,
+ swaps player updates
+
+Opened inside WaveLink with ?radio=1, the client waits for the page's start message
+(room seed, seats, host clock) and runs its own copy of the match, like solo play. The
+local player is simulated here; the others are puppets driven by 19-byte player updates
+(28 bytes while driving) that the page sends in WaveLink's game-mode slot on Walsh
+code 5, plus small events (hits, loot taken, drops, throws, vehicle hits, barricades)
+and reliable messages for deaths and the result.
+
+World randomness (storm, weather, airdrops) now comes from its own seeded stream so
+every station sees the same storm. tests/radio.test.ts plays 3 stations over a
+simulated lossy slot link to one agreed winner.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ client/src/game/Game.ts    |  12 +
+ client/src/main.ts         |  11 +-
+ client/src/net/radio.ts    | 119 ++++++++
+ client/src/ui/screens.ts   |  12 +-
+ shared/src/index.ts        |   1 +
+ shared/src/sim/match.ts    |  95 ++++---
+ shared/src/sim/radio.ts    | 556 +++++++++++++++++++++++++++++++++++++
+ shared/src/sim/vehicles.ts |  15 +-
+ tests/radio.test.ts        | 146 ++++++++++
+ 9 files changed, 926 insertions(+), 41 deletions(-)
+ create mode 100644 client/src/net/radio.ts
+ create mode 100644 shared/src/sim/radio.ts
+ create mode 100644 tests/radio.test.ts
+
+diff --git a/client/src/game/Game.ts b/client/src/game/Game.ts
+index 36af6fd..a9165e3 100644
+--- a/client/src/game/Game.ts
++++ b/client/src/game/Game.ts
+@@ -16,6 +16,7 @@ import {
+ } from '../gfx/models';
+ import { AudioEngine } from '../audio/audio';
+ import { LocalTransport, WsTransport, type Transport, type TransportHandlers } from '../net/transport';
++import { RadioTransport } from '../net/radio';
+ import { ChunkManager } from '../world/ChunkManager';
+ import { Hud, reserveFor, type HudData } from '../ui/hud';
+ import { InventoryUI, type ContainerView, type GroundEntry } from '../ui/inventory';
+@@ -250,6 +251,17 @@ export class Game {
+     this.transport.send({ t: 'cmd', c: 'start' });
+   }
+ 
++  /** Radio play inside WaveLink: our own copy of the match, player updates over the radio. */
++  async startRadio(): Promise<void> {
++    this.screens.connecting('Waiting for WaveLink…');
++    this.online = true;
++    this.autoStart = false;
++    this.screens.radio = true;
++    const start = await RadioTransport.waitForStart();
++    this.screens.connecting('Building the island…');
++    this.transport = await RadioTransport.create(start, this.handlers());
++  }
++
+   async startOnline(url: string, name: string, autopilot = false): Promise<void> {
+     this.screens.connecting(`Connecting to ${url}…`);
+     this.online = true;
+diff --git a/client/src/main.ts b/client/src/main.ts
+index 545ab44..211ec49 100644
+--- a/client/src/main.ts
++++ b/client/src/main.ts
+@@ -35,7 +35,13 @@ screens.onCmd = (c) => {
+   game.audio.uiSound('click');
+   game.transport?.send({ t: 'cmd', c });
+ };
+-screens.onLeave = () => { game.leave(); screens.mainMenu(); };
++const radio = params.get('radio') === '1' && window.parent !== window;
++screens.onLeave = () => {
++  game.leave();
++  // inside WaveLink the page around us closes the game and the room
++  if (radio) window.parent.postMessage({ t: 'leave' }, '*');
++  else screens.mainMenu();
++};
+ screens.onResume = () => game.resume();
+ screens.onSettings = (s) => { saveSettings(s); game.applySettings(s); };
+ 
+@@ -52,6 +58,7 @@ window.__los = {
+ };
+ 
+ const autostart = params.get('play');
+-if (autostart === 'solo') screens.onSolo();
++if (radio) game.startRadio().catch(fail);
++else if (autostart === 'solo') screens.onSolo();
+ else if (autostart === 'online') screens.onOnline(params.get('server') ?? screens.settings.server);
+ else screens.mainMenu();
+diff --git a/client/src/net/radio.ts b/client/src/net/radio.ts
+new file mode 100644
+index 0000000..f7a2d6d
+--- /dev/null
++++ b/client/src/net/radio.ts
+@@ -0,0 +1,119 @@
++import {
++  decodeSnapshot, initPhysics, NET, RadioSession,
++  type ClientMessage, type InputFrame, type RadioMsg, type ServerMessage,
++} from '@los/shared';
++import type { Transport, TransportHandlers } from './transport';
++
++/** What WaveLink's page sends when the game starts in a radio room. */
++export interface RadioStart {
++  t: 'init';
++  seed: number;
++  seats: { name: string }[];
++  me: number;
++  /** the shared match clock: seconds since the drop (negative during the countdown) */
++  clock: number;
++}
++
++type FromPage =
++  | RadioStart
++  | { t: 'clock'; clock: number }
++  | { t: 'state'; s: number; t_ms: number; b: string; ev?: { k: number; id: number; p: string }[] }
++  | { t: 'msg'; s: number; m: RadioMsg }
++  | { t: 'over'; res: unknown }
++  | { t: 'gone'; s: number };
++
++const toPage = (m: unknown) => window.parent.postMessage(m, '*');
++
++/**
++ * Radio play inside WaveLink: this tab runs its own copy of the match (like solo play) and swaps
++ * player updates with the other stations through the page around it, which sends them over the radio
++ * on Walsh code 5.  See shared/src/sim/radio.ts for what goes over the air.
++ */
++export class RadioTransport implements Transport {
++  readonly kind = 'solo' as const;
++  readonly session: RadioSession;
++  private timer = 0;
++  private queue: (() => void)[] = [];
++  private offset: number;
++  private bytes = 0;
++  private lastPost = 0;
++  private onPage = (e: MessageEvent) => { if (e.source === window.parent) this.fromPage(e.data as FromPage); };
++  get bytesPerSec(): number { return this.bytes; }
++
++  /** Wait for the page's start message, then build the island. */
++  static waitForStart(): Promise<RadioStart> {
++    return new Promise((resolve) => {
++      const f = (e: MessageEvent) => {
++        const d = e.data as FromPage;
++        if (e.source !== window.parent || !d || d.t !== 'init') return;
++        window.removeEventListener('message', f);
++        resolve(d);
++      };
++      window.addEventListener('message', f);
++      toPage({ t: 'ready' });
++    });
++  }
++
++  static async create(start: RadioStart, h: TransportHandlers): Promise<RadioTransport> {
++    await initPhysics();
++    return new RadioTransport(start, h);
++  }
++
++  private constructor(start: RadioStart, private h: TransportHandlers) {
++    this.offset = start.clock - performance.now() / 1000;
++    const conn = {
++      sendJson: (m: ServerMessage) => { const copy = JSON.parse(JSON.stringify(m)) as ServerMessage; this.queue.push(() => this.h.onMessage(copy)); },
++      sendBin: (b: ArrayBuffer) => { this.queue.push(() => this.h.onSnapshot(decodeSnapshot(b), b.byteLength)); },
++    };
++    this.session = new RadioSession(start, conn, () => this.clock(), (m) => toPage({ t: 'msg', m }));
++    window.addEventListener('message', this.onPage);
++    this.timer = window.setInterval(() => {
++      this.session.advance(Math.ceil(NET.tickRate / 10));
++      const now = performance.now();
++      if (now - this.lastPost >= 50) {
++        this.lastPost = now;
++        const p = this.session.post();
++        if (p) { toPage({ t: 'post', t_ms: p.t, b: p.b, ev: p.ev }); this.bytes = p.b.length / 2 * 20; }
++      }
++      this.flush();
++    }, 8);
++    queueMicrotask(() => this.flush());
++  }
++
++  private clock(): number { return performance.now() / 1000 + this.offset; }
++
++  private fromPage(d: FromPage): void {
++    if (!d || typeof d !== 'object') return;
++    switch (d.t) {
++      case 'clock': {
++        // follow the host's clock: jump if far off, otherwise ease in so the simulation never runs backwards
++        if (typeof d.clock !== 'number' || !Number.isFinite(d.clock)) break;
++        const diff = d.clock - this.clock();
++        this.offset += Math.abs(diff) > 0.5 ? diff : Math.max(-0.03, Math.min(0.03, diff));
++        break;
++      }
++      case 'state': if (typeof d.b === 'string') this.session.onState(d.s, d.t_ms, d.b, Array.isArray(d.ev) ? d.ev : []); break;
++      case 'msg': if (d.m && typeof d.m === 'object') this.session.onMessage(d.s, d.m); break;
++      case 'over': this.session.onOver(d.res); break;
++      case 'gone': this.session.onGone(d.s); break;
++      default: break;
++    }
++  }
++
++  private flush(): void {
++    const q = this.queue; this.queue = [];
++    for (const f of q) f();
++  }
++
++  send(m: ClientMessage): void {
++    // no lobby commands, bots or rematches over the radio: the room on WaveLink decides who plays
++    if (m.t === 'cmd' && (m.c === 'start' || m.c === 'addBot' || m.c === 'removeBot' || m.c === 'rematch')) return;
++    this.session.match.handleMessage(this.session.player, JSON.parse(JSON.stringify(m)) as ClientMessage);
++  }
++  sendInput(f: InputFrame): void { this.session.match.pushInput(this.session.player, { ...f }); }
++  close(): void {
++    clearInterval(this.timer);
++    window.removeEventListener('message', this.onPage);
++    this.session.close();
++  }
++}
+diff --git a/client/src/ui/screens.ts b/client/src/ui/screens.ts
+index d46755d..daa4758 100644
+--- a/client/src/ui/screens.ts
++++ b/client/src/ui/screens.ts
+@@ -28,6 +28,8 @@ export class Screens {
+   onSolo: () => void = () => {};
+   onOnline: (url: string) => void = () => {};
+   onCmd: (c: 'start' | 'addBot' | 'removeBot' | 'rematch') => void = () => {};
++  /** radio play inside WaveLink: the room there decides who plays, and there are no rematches */
++  radio = false;
+   onLeave: () => void = () => {};
+   onResume: () => void = () => {};
+   onSettings: (s: Settings) => void = () => {};
+@@ -91,7 +93,7 @@ export class Screens {
+       const m = h('div', 'menu interactive', s);
+       m.style.minWidth = '460px';
+       h('div', 'title', m, 'Lobby').style.fontSize = '38px';
+-      h('div', 'subtitle', m, online ? 'Waiting for players. The host starts the match; empty slots are filled with bots.' : 'Solo match against bots');
++      h('div', 'subtitle', m, this.radio ? 'Over the radio with the stations in your WaveLink room. Everyone drops in together.' : online ? 'Waiting for players. The host starts the match; empty slots are filled with bots.' : 'Solo match against bots');
+       this.lobbyList = h('div', 'lobby-list', m);
+       this.lobbyCtl = h('div', 'row', m);
+       this.countdownEl = h('div', 'countdown', m);
+@@ -188,9 +190,11 @@ export class Screens {
+     t.innerHTML = `<tr><th>#</th><th>Player</th><th>Kills</th><th>Damage</th><th>Headshots</th><th>Survived</th><th>Distance</th></tr>` +
+       stats.slice(0, 16).map((p) => `<tr class="${p.id === me ? 'me' : ''}"><td>${p.place}</td><td>${esc(p.name)}${p.bot ? ' <span class="tag">bot</span>' : ''}</td><td>${p.kills}</td><td>${Math.round(p.damage)}</td><td>${p.headshots}</td><td>${fmtTime(p.survival)}</td><td>${Math.round(p.distance)} m</td></tr>`).join('');
+     const row = h('div', 'row', m);
+-    const re = h('button', 'primary', row, online && !isHost ? 'Rematch (any player can start)' : 'Instant rematch');
+-    re.onclick = () => this.onCmd('rematch');
+-    h('button', '', row, 'Main menu').onclick = () => this.onLeave();
++    if (!this.radio) {
++      const re = h('button', 'primary', row, online && !isHost ? 'Rematch (any player can start)' : 'Instant rematch');
++      re.onclick = () => this.onCmd('rematch');
++    }
++    h('button', this.radio ? 'primary' : '', row, this.radio ? 'Back to WaveLink' : 'Main menu').onclick = () => this.onLeave();
+   }
+ }
+ 
+diff --git a/shared/src/index.ts b/shared/src/index.ts
+index c90c107..c9993f6 100644
+--- a/shared/src/index.ts
++++ b/shared/src/index.ts
+@@ -21,3 +21,4 @@ export * from './sim/loot';
+ export * from './sim/storm';
+ export * from './sim/bots';
+ export * from './sim/match';
++export * from './sim/radio';
+diff --git a/shared/src/sim/match.ts b/shared/src/sim/match.ts
+index dfbc92b..f8ca029 100644
+--- a/shared/src/sim/match.ts
++++ b/shared/src/sim/match.ts
+@@ -20,6 +20,7 @@ import { eyeHeight, MOVE_MODES, newMoveState, playerHeight, simulateMove, type M
+ import { Storm } from './storm';
+ import { Vehicle, VehicleSystem } from './vehicles';
+ import { botThink, newBrain, type Brain } from './bots';
++import type { RadioLink } from './radio';
+ 
+ export interface ClientConn {
+   sendJson(m: ServerMessage): void;
+@@ -171,12 +172,17 @@ export class Match {
+   results: PlayerStats[] = [];
+   convoyIds: number[] = [];
+   dt = 1 / 30;
++  /** separate random stream for the world (storm, airdrops, weather), untouched by shots, so radio replicas stay in step */
++  worldRng: () => number;
++  /** set for radio play (WaveLink): this replica simulates only its own player */
++  radio: RadioLink | null = null;
+   /** observer hook (tests, server logs): every global event of a tick */
+   onEvents?: (evs: GameEvent[]) => void;
+ 
+   constructor(cfg: Partial<MatchConfig> = {}) {
+     this.cfg = { ...DEFAULT_CONFIG, ...cfg };
+     this.rng = mulberry32(this.cfg.seed ^ 0x5bd1e995);
++    this.worldRng = mulberry32(this.cfg.seed ^ 0x2545f491);
+     this.resetWorld(this.cfg.seed);
+   }
+ 
+@@ -248,7 +254,7 @@ export class Match {
+         else if (m.c === 'removeBot' && this.phase === 'lobby' && p.id === this.hostId) {
+           const b = [...this.players.values()].reverse().find((q) => q.bot);
+           if (b) this.removePlayer(b.id);
+-        } else if (m.c === 'rematch' && this.phase === 'ended') this.rematch();
++        } else if (m.c === 'rematch' && this.phase === 'ended' && !this.radio) this.rematch();
+         else if (m.c === 'autopilot') {
+           p.autopilot = !p.autopilot; p.brain = p.autopilot ? newBrain() : null;
+           // bot frames advance lastSeq on their own counter; reset it so the player's own inputs are accepted again
+@@ -304,6 +310,7 @@ export class Match {
+     this.winner = 0;
+     this.results = [];
+     this.rng = mulberry32(this.cfg.seed ^ 0x9e3779b9);
++    this.worldRng = mulberry32(this.cfg.seed ^ 0x2545f491);
+     const layout = this.world.gen.layout;
+     const contestants = () => [...this.players.values()].filter((p) => p.contestant);
+     while (contestants().length < Math.max(2, this.cfg.fillBots) && this.players.size < this.cfg.maxPlayers) this.addBot();
+@@ -312,7 +319,7 @@ export class Match {
+     for (const s of layout.loot) {
+       if (this.rng() > 0.85 * this.cfg.lootDensity) continue;
+       const stacks = rollLoot(this.rng, s.tier);
+-      stacks.forEach((st, i) => this.spawnLoot(st, s.x + 0.5 + (i % 2) * 0.5 - 0.25, s.y + 0.3, s.z + 0.5 + Math.floor(i / 2) * 0.5 - 0.25));
++      stacks.forEach((st, i) => this.spawnLoot(st, s.x + 0.5 + (i % 2) * 0.5 - 0.25, s.y + 0.3, s.z + 0.5 + Math.floor(i / 2) * 0.5 - 0.25, this.nextObj++));
+     }
+     // vehicles
+     let vid = 1;
+@@ -329,10 +336,10 @@ export class Match {
+     }
+     if (this.cfg.convoy) this.spawnConvoy(vid++);
+ 
+-    this.storm = new Storm(this.rng, this.cfg.stormScale, (x, z) => this.world.gen.base.natural(x, z).h > WATER_LEVEL + 1);
++    this.storm = new Storm(this.worldRng, this.cfg.stormScale, (x, z) => this.world.gen.base.natural(x, z).h > WATER_LEVEL + 1);
+     this.airdropTimer = this.cfg.airdropInterval * Math.max(0.15, this.cfg.stormScale) * 0.6;
+     this.weatherTimer = this.cfg.weatherInterval * Math.max(0.2, this.cfg.stormScale);
+-    this.dayStart = 0.26 + this.rng() * 0.2;
++    this.dayStart = 0.26 + this.worldRng() * 0.2;
+     this.setWeather('clear');
+ 
+     // aerial drop-in: contestants start gliding, spread over land
+@@ -471,6 +478,7 @@ export class Match {
+       }
+       return;
+     }
++    if (this.radio?.isRemote(p.id)) { this.radio.updatePuppet(p, dt); return; }
+     p.boost = Math.max(0, p.boost - dt);
+     p.flash = Math.max(0, p.flash - dt);
+     if (p.boost > 0) p.health = Math.min(PLAYER.maxHealth, p.health + dt * 1.2);
+@@ -559,7 +567,7 @@ export class Match {
+     const w = def.weapon;
+     if (!w || p.fireCd > 0 || p.reload > 0) return;
+     if (!w.auto && !(pressed & BTN.fire)) return;
+-    if (w.class === 'melee') { this.melee(p, def, f); p.fireCd = 60 / w.rpm; return; }
++    if (w.class === 'melee') { this.melee(p, def, f); p.fireCd = 60 / w.rpm; if (this.radio?.isLocal(p.id)) this.radio.acts++; return; }
+     if ((held.ammo ?? 0) <= 0) {
+       if (pressed & BTN.fire) { this.startReload(p); if (p.reload <= 0) p.personal.push({ t: 'dry' }); }
+       return;
+@@ -568,6 +576,7 @@ export class Match {
+     held.ammo = (held.ammo ?? 1) - 1;
+     p.firing = true;
+     this.fireWeapon(p, held, def, f);
++    if (this.radio?.isLocal(p.id)) this.radio.acts++;
+   }
+ 
+   private startReload(p: SPlayer): void {
+@@ -595,7 +604,7 @@ export class Match {
+     p.invDirty = true;
+   }
+ 
+-  private fireWeapon(p: SPlayer, held: ItemStack, def: ItemDef, f: InputFrame): void {
++  fireWeapon(p: SPlayer, held: ItemStack, def: ItemDef, f: InputFrame): void {
+     const w = def.weapon!;
+     const mods = weaponMods(held);
+     const aim = !!(f.buttons & BTN.aim);
+@@ -674,11 +683,13 @@ export class Match {
+     o.timer = def.throwable!.fuse || 8;
+     o.owner = p.id;
+     this.events.push({ t: 'throw', id: p.id, x: ex, y: ey, z: ez });
++    this.radio?.thrown(p, o);
+   }
+ 
+   // ---------------------------------------------------------------- damage
+   damage(p: SPlayer, amount: number, attacker: number, cause: string, head: boolean, dir: [number, number] | null, armorApplies = true): void {
+     if (!p.alive || amount <= 0 || this.phase !== 'playing') return;
++    if (this.radio && !this.radio.allowDamage(p, amount, attacker, cause, head, dir, armorApplies && cause !== 'fall' && cause !== 'drown' && cause !== 'storm' && cause !== 'fire')) return;
+     const a = this.players.get(attacker);
+     if (a && a.npc && p.npc) return; // factions don't fight each other
+     if (armorApplies && cause !== 'fall' && cause !== 'drown' && cause !== 'storm' && cause !== 'fire') {
+@@ -706,8 +717,10 @@ export class Match {
+     if (p.health <= 0) this.kill(p, attacker || p.lastHitBy, cause, head);
+   }
+ 
+-  kill(p: SPlayer, killer: number, cause: string, head: boolean): void {
++  kill(p: SPlayer, killer: number, cause: string, head: boolean, crateId?: number): void {
+     if (!p.alive) return;
++    // a player on another station dies only when that station says so
++    if (this.radio?.isRemote(p.id) && !this.radio.applying) return;
+     const aliveBefore = this.aliveContestants().length;
+     p.alive = false;
+     p.health = 0;
+@@ -726,10 +739,12 @@ export class Match {
+     stacks.push(...p.inv.bag);
+     p.inv = newInventory();
+     p.invDirty = true;
+-    if (stacks.length) {
+-      const o = this.newObject(OBJ.deathcrate, stacks, p.ms.x, p.ms.y + 0.2, p.ms.z, '');
+-      o.title = `${p.name}'s crate`;
++    let crate: WObject | null = null;
++    if (stacks.length && !(crateId !== undefined && this.objects.has(crateId))) {
++      crate = this.newObject(OBJ.deathcrate, stacks, p.ms.x, p.ms.y + 0.2, p.ms.z, '', crateId);
++      crate.title = `${p.name}'s crate`;
+     }
++    this.radio?.localDeath(p, crate, killer, cause, head);
+     const k = this.players.get(killer);
+     if (k && k !== p) {
+       k.kills++;
+@@ -778,15 +793,17 @@ export class Match {
+     })).sort((a, b) => a.place - b.place);
+     const msg: ServerMessage = { t: 'end', winner: this.winner, winnerName: winner?.name ?? 'Nobody', stats: this.results };
+     for (const p of this.players.values()) p.conn?.sendJson(msg);
++    this.radio?.localEnd();
+   }
+ 
+   // ---------------------------------------------------------------- items & inventory
+-  spawnLoot(s: ItemStack, x: number, y: number, z: number): WObject {
+-    return this.newObject(OBJ.loot, [s], x, y, z, s.item);
++  spawnLoot(s: ItemStack, x: number, y: number, z: number, id?: number): WObject {
++    return this.newObject(OBJ.loot, [s], x, y, z, s.item, id);
+   }
+ 
+-  newObject(kind: number, stacks: ItemStack[], x: number, y: number, z: number, item: string): WObject {
+-    const o: WObject = { id: this.nextObj++, kind, stacks, x, y, z, vx: 0, vy: 0, vz: 0, timer: 0, owner: 0, item, extra: 0 };
++  /** In radio play, objects made during the match by one station get ids from that station's own range. */
++  newObject(kind: number, stacks: ItemStack[], x: number, y: number, z: number, item: string, id?: number): WObject {
++    const o: WObject = { id: id ?? (this.radio ? this.radio.objId() : this.nextObj++), kind, stacks, x, y, z, vx: 0, vy: 0, vz: 0, timer: 0, owner: 0, item, extra: 0 };
+     this.objects.set(o.id, o);
+     return o;
+   }
+@@ -814,7 +831,8 @@ export class Match {
+ 
+   dropStack(p: SPlayer, s: ItemStack): void {
+     const d = forward(p.ms.yaw, 0);
+-    this.spawnLoot(s, p.ms.x + d[0] * 0.8, p.ms.y + 0.5, p.ms.z + d[2] * 0.8);
++    const o = this.spawnLoot(s, p.ms.x + d[0] * 0.8, p.ms.y + 0.5, p.ms.z + d[2] * 0.8);
++    this.radio?.dropped(p, o, s);
+   }
+ 
+   interact(p: SPlayer, kind: 'loot' | 'vehicle' | 'container', id: number): void {
+@@ -832,14 +850,14 @@ export class Match {
+     if (Math.hypot(o.x - ex, o.y - ey, o.z - ez) > 4) return;
+     if (kind === 'loot' && o.kind === OBJ.loot) {
+       const s = o.stacks[0];
+-      if (s && this.pickup(p, s)) this.objects.delete(o.id);
++      if (s && this.pickup(p, s)) { this.objects.delete(o.id); this.radio?.taken(p, o); }
+     } else if (kind === 'container' && (o.kind === OBJ.deathcrate || o.kind === OBJ.airdrop)) {
+       p.openContainer = o.id;
+       this.sendContainer(p, o);
+     }
+   }
+ 
+-  private sendContainer(p: SPlayer, o: WObject): void {
++  sendContainer(p: SPlayer, o: WObject): void {
+     p.conn?.sendJson({ t: 'container', id: o.id, items: o.stacks, title: o.title ?? 'Supply Crate' });
+   }
+ 
+@@ -849,7 +867,7 @@ export class Match {
+     if (Math.hypot(o.x - p.ms.x, o.y - p.ms.y, o.z - p.ms.z) > 4.5) return;
+     const s = o.stacks[idx];
+     if (!s) return;
+-    if (this.pickup(p, s)) o.stacks.splice(idx, 1);
++    if (this.pickup(p, s)) { o.stacks.splice(idx, 1); this.radio?.takenFrom(p, o, idx, s); }
+     for (const q of this.players.values()) if (q.openContainer === o.id) this.sendContainer(q, o);
+     if (!o.stacks.length && o.kind === OBJ.deathcrate) this.objects.delete(o.id);
+   }
+@@ -899,7 +917,7 @@ export class Match {
+         const o = this.objects.get(l.id);
+         if (!o || Math.hypot(o.x - p.ms.x, o.y - p.ms.y, o.z - p.ms.z) > 4.5) return null;
+         if (!this.canCarry(p, s)) { p.personal.push({ t: 'full' }); return null; }
+-        if (o.kind === OBJ.loot) this.objects.delete(o.id); else { o.stacks.splice(l.idx ?? 0, 1); for (const q of this.players.values()) if (q.openContainer === o.id) this.sendContainer(q, o); }
++        if (o.kind === OBJ.loot) { this.objects.delete(o.id); this.radio?.taken(p, o); } else { o.stacks.splice(l.idx ?? 0, 1); this.radio?.takenFrom(p, o, l.idx ?? 0, s); for (const q of this.players.values()) if (q.openContainer === o.id) this.sendContainer(q, o); }
+         break;
+       }
+     }
+@@ -1005,8 +1023,18 @@ export class Match {
+     if (!countItem(p.inv, 'deploy_barricade') || p.vehicle) return;
+     const f = forward(p.ms.yaw, 0);
+     const cx = p.ms.x + f[0] * 2.2, cz = p.ms.z + f[2] * 2.2;
+-    const rx = -f[2], rz = f[0];
+     const y0 = Math.floor(p.ms.y);
++    if (!this.placeBarricade(cx, y0, cz, f[0], f[2])) return;
++    this.radio?.barricade(p, cx, y0, cz, f[0], f[2]);
++    takeItem(p.inv, 'deploy_barricade', 1);
++    p.invDirty = true;
++    p.addXp(T_ENGINEERING, 10);
++    this.events.push({ t: 'build', x: cx, y: y0 + 1, z: cz });
++  }
++
++  /** A barricade wall at (cx, y0, cz) facing (fx, fz); returns how many blocks went in. */
++  placeBarricade(cx: number, y0: number, cz: number, fx: number, fz: number): number {
++    const rx = -fz, rz = fx;
+     let placed = 0;
+     for (let i = -1; i <= 1; i++) for (let h = 0; h < 2; h++) {
+       const x = Math.floor(cx + rx * i), z = Math.floor(cz + rz * i), y = y0 + h;
+@@ -1015,11 +1043,7 @@ export class Match {
+       this.world.setBlock(x, y, z, B.barricade);
+       placed++;
+     }
+-    if (!placed) return;
+-    takeItem(p.inv, 'deploy_barricade', 1);
+-    p.invDirty = true;
+-    p.addXp(T_ENGINEERING, 10);
+-    this.events.push({ t: 'build', x: cx, y: y0 + 1, z: cz });
++    return placed;
+   }
+ 
+   private playerAt(x: number, y: number, z: number): boolean {
+@@ -1089,6 +1113,7 @@ export class Match {
+   }
+ 
+   private vehicleImpact(v: Vehicle, dv: number): void {
++    if (v.remote) return;   // the driver's station decides crashes
+     const dmg = (dv - 7) * (v.def.mass / 300 + 4);
+     this.damageVehicle(v, dmg, v.driver, 'crash');
+     if (dv > 13) for (const id of v.seats) { const q = this.players.get(id); if (q) this.damage(q, (dv - 13) * 4, 0, 'crash', false, null, false); }
+@@ -1097,12 +1122,13 @@ export class Match {
+ 
+   damageVehicle(v: Vehicle, amount: number, attacker: number, cause: string): void {
+     if (v.destroyed) return;
++    if (this.radio && !this.radio.allowVehicleDamage(v, amount, attacker, cause)) return;
+     v.hull -= amount;
+     if (attacker) v.lastDamager = attacker;
+     if (v.hull <= 0) this.destroyVehicle(v, cause);
+   }
+ 
+-  private destroyVehicle(v: Vehicle, cause: string): void {
++  destroyVehicle(v: Vehicle, cause: string): void {
+     v.hull = 0;
+     v.destroyed = true;
+     v.wreckTimer = 60;
+@@ -1126,6 +1152,7 @@ export class Match {
+     for (const v of this.vs.list.values()) {
+       if (v.route && v.driver) this.convoyDrive(v, dt);
+       if (v.driver === 0 && !v.route) v.input = { throttle: 0, steer: 0, handbrake: true, up: false, down: false };
++      if (v.remote && !this.radio?.isRemote(v.driver)) v.remote = null;
+     }
+     this.vs.step(dt);
+     for (const v of [...this.vs.list.values()]) {
+@@ -1135,7 +1162,7 @@ export class Match {
+         continue;
+       }
+       if (v.burning) this.damageVehicle(v, v.def.hull * 0.04 * dt, v.lastDamager, 'fire');
+-      if (v.pose.y < -10) this.destroyVehicle(v, 'crash');
++      if (v.pose.y < -10 && !v.remote) this.destroyVehicle(v, 'crash');
+       // occupants ride along
+       for (let s = 0; s < v.seats.length; s++) {
+         const q = this.players.get(v.seats[s]!);
+@@ -1460,13 +1487,13 @@ export class Match {
+   private updateWorldEvents(dt: number): void {
+     this.airdropTimer -= dt;
+     if (this.airdropTimer <= 0) {
+-      this.airdropTimer = this.cfg.airdropInterval * Math.max(0.15, this.cfg.stormScale) * (0.8 + this.rng() * 0.4);
++      this.airdropTimer = this.cfg.airdropInterval * Math.max(0.15, this.cfg.stormScale) * (0.8 + this.worldRng() * 0.4);
+       this.spawnAirdrop();
+     }
+     this.weatherTimer -= dt;
+     if (this.weatherTimer <= 0) {
+-      this.weatherTimer = this.cfg.weatherInterval * Math.max(0.2, this.cfg.stormScale) * (0.7 + this.rng() * 0.6);
+-      const r = this.rng();
++      this.weatherTimer = this.cfg.weatherInterval * Math.max(0.2, this.cfg.stormScale) * (0.7 + this.worldRng() * 0.6);
++      const r = this.worldRng();
+       this.setWeather(r < 0.3 ? 'clear' : r < 0.5 ? 'cloudy' : r < 0.72 ? 'rain' : r < 0.88 ? 'fog' : 'storm');
+     }
+     // NPC convoy guards jump out once their truck is dead
+@@ -1483,12 +1510,12 @@ export class Match {
+     const s = this.storm;
+     let x = s.tx, z = s.tz;
+     for (let i = 0; i < 12; i++) {
+-      const a = this.rng() * Math.PI * 2, d = Math.sqrt(this.rng()) * Math.max(10, s.tr * 0.8);
++      const a = this.worldRng() * Math.PI * 2, d = Math.sqrt(this.worldRng()) * Math.max(10, s.tr * 0.8);
+       x = s.tx + Math.cos(a) * d; z = s.tz + Math.sin(a) * d;
+       if (this.world.gen.base.natural(x, z).h > WATER_LEVEL + 1) break;
+     }
+     x = clamp(x, -MAP_HALF + 20, MAP_HALF - 20); z = clamp(z, -MAP_HALF + 20, MAP_HALF - 20);
+-    const o = this.newObject(OBJ.airdrop, rollCache(this.rng), x, 124, z, '');
++    const o = this.newObject(OBJ.airdrop, rollCache(this.worldRng), x, 124, z, '', this.nextObj++);
+     o.title = 'Airdrop';
+     this.events.push({ t: 'airdrop', x, z, id: o.id });
+     this.events.push({ t: 'notice', msg: 'An airdrop is falling. Look for the red smoke!' });
+@@ -1497,8 +1524,8 @@ export class Match {
+   setWeather(w: Weather): void {
+     this.weather = w;
+     const strength = { clear: 2, cloudy: 4, rain: 7, fog: 1.5, storm: 13 }[w];
+-    const a = this.rng() * Math.PI * 2;
+-    const s = strength * (0.6 + this.rng() * 0.6);
++    const a = this.worldRng() * Math.PI * 2;
++    const s = strength * (0.6 + this.worldRng() * 0.6);
+     this.wind = { x: Math.cos(a) * s, z: Math.sin(a) * s };
+     this.weatherIntensity = w === 'clear' ? 0 : w === 'cloudy' ? 0.3 : w === 'rain' ? 0.7 : w === 'fog' ? 0.6 : 1;
+     this.fog = w === 'fog' ? 0.85 : w === 'storm' ? 0.45 : w === 'rain' ? 0.3 : w === 'cloudy' ? 0.1 : 0;
+diff --git a/shared/src/sim/radio.ts b/shared/src/sim/radio.ts
+new file mode 100644
+index 0000000..5d1df34
+--- /dev/null
++++ b/shared/src/sim/radio.ts
+@@ -0,0 +1,556 @@
++/**
++ * Radio play (WaveLink): every station runs its own replica of the match from the shared seed.
++ *
++ * WaveLink has no server and very little air: each station gets one small update per TD-CDMA
++ * cycle (about 59 bytes, Walsh code 5, beside its slot header), like Slot Rush's cars. So:
++ *  - the world (loot, vehicles, the storm circles, airdrops, weather) comes from the seed and the
++ *    shared match clock, the same on every station;
++ *  - your own player is simulated only on your station; the others are puppets driven by their
++ *    radio updates (position, aim, held item, vehicle) and their shots are replayed for show;
++ *  - whoever hits someone reports the damage as an event, and the victim's station applies it,
++ *    so armour, healing and death stay with the player who owns them;
++ *  - world changes (pickups, drops, grenades, barricades, vehicle hits) go out as short events;
++ *  - a death (with the crate's contents) and the result go as reliable messages.
++ */
++import { MOVE_MODES } from './player';
++import { newInventory, newStack, type ItemStack } from './inventory';
++import { BTN, OBJ } from '../net/protocol';
++import { ITEMS, ITEM_INDEX, itemDef, HOTBAR } from '../data/items';
++import { Match, type ClientConn, type MatchConfig, type SPlayer, type WObject } from './match';
++import type { Vehicle } from './vehicles';
++import { clamp } from '../math';
++
++/** event kinds (1..31, the station checks the range) */
++export const REV = { hit: 1, take: 2, ctake: 3, drop: 4, throw: 5, vhit: 6, barricade: 7 } as const;
++export const RADIO_BODY_MAX = 31;
++export const RADIO_EVENT_PAYLOAD = 10;
++const SPECIAL_CAUSES = ['vehicle', 'explosion', 'fire', 'crash', 'fall', 'drown', 'storm', 'disconnect', 'melee'];
++const NO_ITEM = 255;
++/** object ids made by one station: 0x800000 + seat * 0x40000 + n (world objects stay below 0x800000) */
++const LOCAL_OBJ_BASE = 0x800000, LOCAL_OBJ_SPAN = 0x40000;
++const HIT_HOLD = 0.25;        // s: hits on one victim are added up this long before they go out
++const EXTRAPOLATE = 0.3;      // s: how far a puppet runs on after its last update
++
++export interface RadioEvent { k: number; id: number; p: Uint8Array }
++export interface RadioMsg { k: string; [key: string]: unknown }
++export interface RadioSeat { name: string }
++
++export interface RadioOptions {
++  seats: RadioSeat[];
++  me: number;
++  /** the shared match clock (host clock), seconds */
++  now: () => number;
++  /** a message every other station must get (deaths, the result) */
++  send: (m: RadioMsg) => void;
++}
++
++interface RemoteState {
++  t: number;              // when it was made (shared clock, s)
++  x: number; y: number; z: number; vx: number; vy: number; vz: number;
++  yaw: number; pitch: number; hp: number; mode: number; flags: number; held: number;
++  veh: number; seat: number; vest: number; helmet: number; acts: number;
++  car: { qx: number; qy: number; qz: number; qw: number; vx: number; vy: number; vz: number; hull: number; fuel: number; tyres: number; steer: number } | null;
++}
++
++const SF = { aim: 1, firing: 2, reload: 4, using: 8, sprint: 16, crouch: 32, ground: 64 };
++
++const causeCode = (c: string): number => {
++  const i = ITEM_INDEX[c];
++  if (i !== undefined && i < 200) return i;
++  const s = SPECIAL_CAUSES.indexOf(c);
++  return s >= 0 ? 200 + s : 255;
++};
++const causeName = (n: number): string => (n < 200 ? ITEMS[n]?.id : SPECIAL_CAUSES[n - 200]) ?? 'unknown';
++
++const i8 = (v: number) => clamp(Math.round(v), -127, 127);
++const u8 = (v: number) => clamp(Math.round(v), 0, 255);
++
++/** compact stacks for the death message: [item, count, ammo, dur, att...] */
++export function packStacks(stacks: ItemStack[]): unknown[] {
++  return stacks.map((s) => [s.item, s.count, s.ammo ?? -1, s.dur === undefined ? -1 : Math.round(s.dur), ...Object.values(s.att ?? {})]);
++}
++export function unpackStacks(raw: unknown): ItemStack[] {
++  if (!Array.isArray(raw)) return [];
++  const out: ItemStack[] = [];
++  for (const r of raw) {
++    if (!Array.isArray(r) || typeof r[0] !== 'string' || ITEM_INDEX[r[0]] === undefined) continue;
++    const s = newStack(r[0], Math.max(1, Number(r[1]) | 0));
++    if (Number(r[2]) >= 0 && s.ammo !== undefined) s.ammo = Number(r[2]) | 0;
++    if (Number(r[3]) >= 0 && s.dur !== undefined) s.dur = Number(r[3]);
++    for (const a of r.slice(4)) {
++      const d = typeof a === 'string' && ITEM_INDEX[a] !== undefined ? itemDef(a) : null;
++      if (d?.attachment) (s.att ??= {})[d.attachment.slot] = a as string;
++    }
++    out.push(s);
++  }
++  return out;
++}
++
++export class RadioLink {
++  readonly me: number;
++  /** seat -> player id (players are added in seat order) */
++  readonly ids: number[] = [];
++  readonly seatOf = new Map<number, number>();
++  /** true while another station's report on our player (a hit, a death) is being applied */
++  applying = false;
++  /** true while another station's vehicle hit is being applied */
++  applyingVehicle = false;
++  /** true while a change another station already decided is replayed here (a wreck it reported) */
++  muted = false;
++  /** shots and swings of our player (wrapping counter, replayed by the others) */
++  acts = 0;
++  private states = new Map<number, RemoteState>();
++  private lastActs = new Map<number, number>();
++  private out: RadioEvent[] = [];
++  private hits = new Map<string, { seat: number; amount: number; cause: number; flags: number; dx: number; dz: number; t: number }>();
++  private evId = 0;
++  private objN = 0;
++  private gone = new Set<number>();
++  private ended = false;
++  /** seats whose death we know (seat -> shared clock time) */
++  readonly deaths = new Map<number, number>();
++
++  constructor(readonly match: Match, readonly opt: RadioOptions) {
++    this.me = opt.me;
++  }
++
++  get myId(): number { return this.ids[this.me] ?? 0; }
++  bind(seat: number, id: number): void { this.ids[seat] = id; this.seatOf.set(id, seat); }
++  isRemote(id: number): boolean { const s = this.seatOf.get(id); return s !== undefined && s !== this.me; }
++  isLocal(id: number): boolean { return id !== 0 && id === this.myId; }
++  remoteDriven(v: Vehicle): boolean { return this.isRemote(v.driver); }
++
++  /** a new object id in our own range (drops, crates, grenades, smoke) */
++  objId(): number { return LOCAL_OBJ_BASE + this.me * LOCAL_OBJ_SPAN + (this.objN++ % LOCAL_OBJ_SPAN); }
++
++  private event(k: number, bytes: number[]): void {
++    this.out.push({ k, id: (this.evId++) & 0xff, p: Uint8Array.from(bytes.map((b) => b & 0xff)) });
++  }
++  private static u24(n: number): number[] { return [(n >> 16) & 0xff, (n >> 8) & 0xff, n & 0xff]; }
++  private static u16(n: number): number[] { return [(n >> 8) & 0xff, n & 0xff]; }
++
++  // ------------------------------------------------------------------ hooks called by the match
++  /** Should this damage be applied here?  Hits by our player on others are reported instead. */
++  allowDamage(p: SPlayer, amount: number, attacker: number, cause: string, head: boolean, dir: [number, number] | null, armor: boolean): boolean {
++    if (this.applying) return true;
++    if (this.muted) return this.isLocal(p.id) && !this.isRemote(attacker);
++    if (this.isRemote(p.id)) {
++      if (this.isLocal(attacker)) {
++        const seat = this.seatOf.get(p.id)!;
++        const c = causeCode(cause);
++        const key = `${seat}:${c}:${head ? 1 : 0}:${armor ? 1 : 0}`;
++        const h = this.hits.get(key);
++        if (h) { h.amount += amount; if (dir) { h.dx = dir[0]; h.dz = dir[1]; } }
++        else this.hits.set(key, { seat, amount, cause: c, flags: (head ? 1 : 0) | (armor ? 2 : 0), dx: dir?.[0] ?? 0, dz: dir?.[1] ?? 0, t: this.opt.now() });
++        const a = this.match.players.get(attacker);
++        if (a) { a.damage += amount; a.personal.push({ t: 'hitm', head, kill: false }); if (head) a.headshots++; }
++      }
++      return false;   // the victim's own station decides
++    }
++    // our player: only what our own replica caused, or what another station reported
++    return !this.isRemote(attacker);
++  }
++
++  allowVehicleDamage(v: Vehicle, amount: number, attacker: number, cause: string): boolean {
++    if (this.applying || this.applyingVehicle || this.muted) return !this.remoteDriven(v);
++    if (cause === 'fire' || cause === 'crash') return !this.remoteDriven(v);
++    if (this.isRemote(attacker)) return false;            // its station reports it
++    if (this.isLocal(attacker) && amount > 0) {
++      this.event(REV.vhit, [v.id, ...RadioLink.u16(Math.min(65535, Math.round(amount * 10))), causeCode(cause)]);
++    }
++    return !this.remoteDriven(v);
++  }
++
++  /** our player died: tell everyone, with what's in the crate */
++  localDeath(p: SPlayer, crate: WObject | null, killer: number, cause: string, head: boolean): void {
++    if (!this.isLocal(p.id)) return;
++    this.deaths.set(this.me, this.opt.now());
++    this.opt.send({
++      k: 'dead', i: crate?.id ?? 0, s: packStacks(crate?.stacks ?? []), kl: this.seatOf.get(killer) ?? -1, c: cause, h: head ? 1 : 0,
++      x: Math.round(p.ms.x * 10) / 10, y: Math.round(p.ms.y * 10) / 10, z: Math.round(p.ms.z * 10) / 10, t: Math.round(this.opt.now() * 1000),
++    });
++  }
++
++  taken(p: SPlayer, o: WObject): void {
++    if (this.isLocal(p.id)) this.event(REV.take, RadioLink.u24(o.id));
++  }
++  takenFrom(p: SPlayer, o: WObject, idx: number, s: ItemStack): void {
++    if (this.isLocal(p.id)) this.event(REV.ctake, [...RadioLink.u24(o.id), idx, ITEM_INDEX[s.item] ?? NO_ITEM]);
++  }
++  dropped(p: SPlayer, o: WObject, s: ItemStack): void {
++    if (!this.isLocal(p.id)) return;
++    const att = Object.values(s.att ?? {}).map((a) => ITEM_INDEX[a as string] ?? NO_ITEM);
++    const dur = s.dur === undefined ? 255 : u8((s.dur / (itemDef(s.item).armor?.durability || 1)) * 254);
++    this.event(REV.drop, [...RadioLink.u24(o.id), ITEM_INDEX[s.item] ?? NO_ITEM, ...RadioLink.u16(Math.min(65535, s.count)),
++      s.ammo === undefined ? 255 : u8(Math.min(254, s.ammo)), dur, att[0] ?? NO_ITEM, att[1] ?? NO_ITEM]);
++  }
++  thrown(p: SPlayer, o: WObject): void {
++    if (!this.isLocal(p.id)) return;
++    this.event(REV.throw, [...RadioLink.u24(o.id), ITEM_INDEX[o.item] ?? NO_ITEM, i8(o.vx * 5), i8(o.vy * 5), i8(o.vz * 5)]);
++  }
++  barricade(p: SPlayer, cx: number, y0: number, cz: number, fx: number, fz: number): void {
++    if (!this.isLocal(p.id)) return;
++    const x = clamp(Math.round(cx * 16), -32767, 32767), z = clamp(Math.round(cz * 16), -32767, 32767);
++    this.event(REV.barricade, [...RadioLink.u16(x & 0xffff), u8(y0), ...RadioLink.u16(z & 0xffff), i8(fx * 127), i8(fz * 127)]);
++  }
++
++  // ------------------------------------------------------------------ our update (20 per second)
++  /** our player's state (19 bytes on foot, 30 driving) and the events waiting to go out */
++  build(): { b: Uint8Array; ev: RadioEvent[] } {
++    const now = this.opt.now();
++    for (const [key, h] of this.hits) {
++      if (now - h.t < HIT_HOLD) continue;
++      this.hits.delete(key);
++      this.event(REV.hit, [h.seat, ...RadioLink.u16(Math.min(65535, Math.round(h.amount * 10))), h.cause, h.flags, i8(h.dx * 127), i8(h.dz * 127)]);
++    }
++    const ev = this.out; this.out = [];
++    const p = this.match.players.get(this.myId);
++    const b = new Uint8Array(RADIO_BODY_MAX);
++    const dv = new DataView(b.buffer);
++    let n = 19;
++    if (p) {
++      const v = p.vehicle && p.seat === 0 ? this.match.vs.list.get(p.vehicle) : undefined;
++      const pos = v ? v.pose : p.ms;
++      dv.setInt16(0, clamp(Math.round(pos.x * 16), -32767, 32767));
++      dv.setInt16(2, clamp(Math.round(pos.y * 32), -32767, 32767));
++      dv.setInt16(4, clamp(Math.round(pos.z * 16), -32767, 32767));
++      dv.setUint16(6, Math.round((((p.ms.yaw % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2)) / (Math.PI * 2) * 65536) & 0xffff);
++      dv.setInt8(8, i8(p.ms.pitch / (Math.PI / 2) * 127));
++      const vel = v ? v.vel : { x: p.ms.vx, y: p.ms.vy, z: p.ms.vz };
++      dv.setInt8(9, i8(vel.x * 2)); dv.setInt8(10, i8(vel.y * 2)); dv.setInt8(11, i8(vel.z * 2));
++      b[12] = u8(p.health);
++      b[13] = (MOVE_MODES.indexOf(p.ms.mode) & 7) | (v ? 0x80 : 0);
++      let f = 0;
++      if (p.last.buttons & BTN.aim) f |= SF.aim;
++      if (p.firing) f |= SF.firing;
++      if (p.reload > 0) f |= SF.reload;
++      if (p.use) f |= SF.using;
++      if (p.last.buttons & BTN.sprint) f |= SF.sprint;
++      if (p.ms.crouch) f |= SF.crouch;
++      if (p.ms.onGround) f |= SF.ground;
++      b[14] = f;
++      const held = p.held();
++      b[15] = held ? ITEM_INDEX[held.item] ?? NO_ITEM : NO_ITEM;
++      b[16] = p.vehicle & 0xff;
++      const lv = (s: ItemStack | null) => (s ? Number(s.item.slice(-1)) & 3 : 0);
++      b[17] = (p.seat & 15) | (lv(p.inv.vest) << 4) | (lv(p.inv.helmet) << 6);
++      b[18] = this.acts & 0xff;
++      if (v) {
++        dv.setInt8(19, i8(v.pose.qx * 127)); dv.setInt8(20, i8(v.pose.qy * 127)); dv.setInt8(21, i8(v.pose.qz * 127)); dv.setInt8(22, i8(v.pose.qw * 127));
++        b[23] = u8((v.hull / v.def.hull) * 255);
++        b[24] = u8((v.fuel / (v.def.fuelCapacity || 1)) * 255);
++        b[25] = v.tyres & 15;
++        dv.setInt8(26, i8((v.steer / (v.def.steerAngle || 1)) * 127));
++        dv.setInt8(27, i8((v.input.throttle || 0) * 127));
++        n = 28;
++      }
++    }
++    return { b: b.slice(0, n), ev };
++  }
++
++  // ------------------------------------------------------------------ what the others sent
++  onState(seat: number, b: Uint8Array, t: number): void {
++    if (seat === this.me || b.length < 19) return;
++    const dv = new DataView(b.buffer, b.byteOffset, b.byteLength);
++    const prev = this.states.get(seat);
++    if (prev && t < prev.t) return;
++    const car = b[13]! & 0x80 && b.length >= 28 ? {
++      qx: dv.getInt8(19) / 127, qy: dv.getInt8(20) / 127, qz: dv.getInt8(21) / 127, qw: dv.getInt8(22) / 127,
++      vx: dv.getInt8(9) / 2, vy: dv.getInt8(10) / 2, vz: dv.getInt8(11) / 2,
++      hull: b[23]! / 255, fuel: b[24]! / 255, tyres: b[25]! & 15, steer: dv.getInt8(26) / 127,
++    } : null;
++    if (car) { const l = Math.hypot(car.qx, car.qy, car.qz, car.qw) || 1; car.qx /= l; car.qy /= l; car.qz /= l; car.qw /= l; }
++    this.states.set(seat, {
++      t, x: dv.getInt16(0) / 16, y: dv.getInt16(2) / 32, z: dv.getInt16(4) / 16,
++      vx: dv.getInt8(9) / 2, vy: dv.getInt8(10) / 2, vz: dv.getInt8(11) / 2,
++      yaw: dv.getUint16(6) / 65536 * Math.PI * 2, pitch: dv.getInt8(8) / 127 * (Math.PI / 2),
++      hp: b[12]!, mode: b[13]! & 7, flags: b[14]!, held: b[15]!, veh: b[16]!, seat: b[17]! & 15,
++      vest: (b[17]! >> 4) & 3, helmet: (b[17]! >> 6) & 3, acts: b[18]!, car,
++    });
++  }
++
++  onEvent(seat: number, k: number, p: Uint8Array): void {
++    if (seat === this.me || this.match.phase !== 'playing') return;
++    const m = this.match;
++    const from = m.players.get(this.ids[seat] ?? 0);
++    const u24 = (i: number) => (p[i]! << 16) | (p[i + 1]! << 8) | p[i + 2]!;
++    const u16 = (i: number) => (p[i]! << 8) | p[i + 1]!;
++    const s8 = (i: number) => (p[i]! << 24) >> 24;
++    this.applying = k === REV.hit;
++    this.applyingVehicle = k === REV.vhit;
++    try {
++      switch (k) {
++        case REV.hit: {
++          if (p[0] !== this.me || !from) break;
++          const me = m.players.get(this.myId);
++          if (!me) break;
++          const dir: [number, number] = [s8(5) / 127, s8(6) / 127];
++          m.damage(me, u16(1) / 10, from.id, causeName(p[3]!), !!(p[4]! & 1), dir, !!(p[4]! & 2));
++          break;
++        }
++        case REV.take: {
++          const o = m.objects.get(u24(0));
++          if (o && o.kind === OBJ.loot) m.objects.delete(o.id);
++          break;
++        }
++        case REV.ctake: {
++          const o = m.objects.get(u24(0));
++          if (!o || o.kind === OBJ.loot) break;
++          const item = ITEMS[p[4]!]?.id;
++          let i = o.stacks[p[3]!]?.item === item ? p[3]! : o.stacks.findIndex((s) => s.item === item);
++          if (i < 0) break;
++          o.stacks.splice(i, 1);
++          if (!o.stacks.length && o.kind === OBJ.deathcrate) m.objects.delete(o.id);
++          for (const q of m.players.values()) if (q.openContainer === o.id) m.sendContainer(q, o);
++          break;
++        }
++        case REV.drop: {
++          const id = u24(0), item = ITEMS[p[3]!]?.id;
++          if (!from || !item || m.objects.has(id)) break;
++          const s = newStack(item, Math.max(1, u16(4)));
++          if (p[6] !== 255 && s.ammo !== undefined) s.ammo = p[6]!;
++          if (p[7] !== 255 && s.dur !== undefined) s.dur = (p[7]! / 254) * (itemDef(item).armor?.durability ?? 0);
++          for (const a of [p[8]!, p[9]!]) {
++            const d = a !== NO_ITEM ? ITEMS[a] : undefined;
++            if (d?.attachment) (s.att ??= {})[d.attachment.slot] = d.id;
++          }
++          const fx = -Math.sin(from.ms.yaw), fz = -Math.cos(from.ms.yaw);
++          m.spawnLoot(s, from.ms.x + fx * 0.8, from.ms.y + 0.5, from.ms.z + fz * 0.8, id);
++          break;
++        }
++        case REV.throw: {
++          const id = u24(0), item = ITEMS[p[3]!]?.id;
++          if (!from || !item || m.objects.has(id) || !itemDef(item).throwable) break;
++          const [ex, ey, ez] = from.eye();
++          const vx = s8(4) / 5, vy = s8(5) / 5, vz = s8(6) / 5, sp = Math.hypot(vx, vy, vz) || 1;
++          const o = m.newObject(OBJ.grenade, [], ex + vx / sp * 0.6, ey + vy / sp * 0.6, ez + vz / sp * 0.6, item, id);
++          o.vx = vx; o.vy = vy; o.vz = vz;
++          o.timer = itemDef(item).throwable!.fuse || 8;
++          o.owner = from.id;
++          m.events.push({ t: 'throw', id: from.id, x: ex, y: ey, z: ez });
++          break;
++        }
++        case REV.vhit: {
++          const v = m.vs.list.get(p[0]!);
++          if (v && from && (v.driver === this.myId || v.driver === 0)) m.damageVehicle(v, u16(1) / 10, from.id, causeName(p[3]!));
++          break;
++        }
++        case REV.barricade: {
++          const x = ((u16(0) << 16) >> 16) / 16, z = ((u16(3) << 16) >> 16) / 16;
++          m.placeBarricade(x, p[2]!, z, s8(5) / 127, s8(6) / 127);
++          if (from) m.events.push({ t: 'build', x, y: p[2]! + 1, z });
++          break;
++        }
++        default: break;
++      }
++    } finally { this.applying = false; this.applyingVehicle = false; }
++  }
++
++  onMessage(seat: number, msg: RadioMsg): void {
++    if (seat === this.me) return;
++    if (msg.k === 'dead') this.applyDeath(seat, msg);
++    else if (msg.k === 'end') this.onResult(msg.res);
++  }
++
++  private applyDeath(seat: number, msg: RadioMsg): void {
++    const m = this.match;
++    const p = m.players.get(this.ids[seat] ?? 0);
++    if (!p || this.deaths.has(seat)) return;
++    this.deaths.set(seat, typeof msg.t === 'number' ? msg.t / 1000 : this.opt.now());
++    if (!p.alive || m.phase !== 'playing') return;
++    if (typeof msg.x === 'number' && typeof msg.y === 'number' && typeof msg.z === 'number') { p.ms.x = msg.x; p.ms.y = msg.y; p.ms.z = msg.z; }
++    p.inv = newInventory();
++    p.inv.bag = unpackStacks(msg.s);
++    const killer = typeof msg.kl === 'number' && msg.kl >= 0 ? this.ids[msg.kl] ?? 0 : 0;
++    this.applying = true;
++    try {
++      m.kill(p, killer, typeof msg.c === 'string' ? msg.c : 'unknown', !!msg.h, typeof msg.i === 'number' && msg.i > 0 ? msg.i : undefined);
++    } finally { this.applying = false; }
++  }
++
++  /** a station left the room in the middle of the match */
++  setGone(seat: number): void {
++    if (seat === this.me || this.gone.has(seat)) return;
++    this.gone.add(seat);
++    const p = this.match.players.get(this.ids[seat] ?? 0);
++    if (!p || !p.alive || this.match.phase !== 'playing' || this.deaths.has(seat)) return;
++    this.deaths.set(seat, this.opt.now());
++    p.inv = newInventory();
++    this.applying = true;
++    try { this.match.kill(p, 0, 'disconnect', false); } finally { this.applying = false; }
++  }
++
++  /** the host closed the match (every station reaches the same result; the first one counts) */
++  onResult(res: unknown): void {
++    const m = this.match;
++    if (m.phase !== 'playing' || !Array.isArray(res)) return;
++    const first = res.find((r) => r && typeof r === 'object' && (r as { place?: number }).place === 1) as { s?: number } | undefined;
++    this.ended = true;
++    // the shared result wins over our copy, which may not have heard the last death yet
++    for (const r of res as { s?: unknown; place?: unknown; kills?: unknown }[]) {
++      const p = r && typeof r.s === 'number' ? m.players.get(this.ids[r.s] ?? 0) : undefined;
++      if (!p) continue;
++      if (typeof r.place === 'number' && r.place > 0) p.place = r.place;
++      if (typeof r.kills === 'number' && r.kills >= 0) p.kills = Math.max(p.kills, Math.min(999, r.kills | 0));
++    }
++    m.endMatch(m.players.get(this.ids[first?.s ?? -1] ?? 0) ?? null);
++  }
++
++  /** our replica reached the end: report the places (the host keeps the first report) */
++  localEnd(): void {
++    if (this.ended) return;
++    this.ended = true;
++    const res = this.ids.map((id, s) => {
++      const p = this.match.players.get(id);
++      return { s, place: p?.place || 1, kills: p?.kills ?? 0 };
++    });
++    this.opt.send({ k: 'end', res });
++  }
++
++  // ------------------------------------------------------------------ puppets
++  /** Every tick, instead of simulating a remote player: follow its radio updates. */
++  updatePuppet(p: SPlayer, dt: number): void {
++    const seat = this.seatOf.get(p.id)!;
++    const s = this.states.get(seat);
++    if (!s || !p.alive) return;
++    const m = this.match;
++    const age = clamp(this.opt.now() - s.t, 0, EXTRAPOLATE);
++    const mode = MOVE_MODES[s.mode] ?? 'walk';
++    if (mode === 'dead' || mode === 'spectate') return;     // (its death message is on the way)
++
++    // vehicle seat
++    if (p.vehicle !== s.veh || (s.veh && p.seat !== s.seat)) {
++      if (p.vehicle) { const v = m.vs.list.get(p.vehicle); if (v && v.remote && v.driver === p.id) v.remote = null; m.leaveVehicle(p); }
++      const v = s.veh ? m.vs.list.get(s.veh) : undefined;
++      if (v && !v.destroyed) {
++        const holder = v.seats[s.seat];
++        if (holder && this.isLocal(holder) && seat < this.me) m.leaveVehicle(m.players.get(holder)!);   // lower seat number keeps it
++        if (!v.seats[s.seat]) m.enterVehicle(p, v, s.seat);
++      }
++    }
++    const v = p.vehicle ? m.vs.list.get(p.vehicle) : undefined;
++    if (v && p.seat === 0 && s.car) {
++      v.remote = {
++        pose: { x: s.x + s.car.vx * age, y: s.y + s.car.vy * age, z: s.z + s.car.vz * age, qx: s.car.qx, qy: s.car.qy, qz: s.car.qz, qw: s.car.qw },
++        vel: { x: s.car.vx, y: s.car.vy, z: s.car.vz },
++      };
++      v.steer = s.car.steer * (v.def.steerAngle || 1);
++      v.input = { throttle: 0, steer: s.car.steer, handbrake: false, up: false, down: false };
++      v.fuel = s.car.fuel * v.def.fuelCapacity;
++      v.tyres = s.car.tyres;
++      if (!v.destroyed) {
++        v.hull = s.car.hull * v.def.hull;
++        if (s.car.hull <= 0) { this.muted = true; try { m.destroyVehicle(v, 'crash'); } finally { this.muted = false; } }
++      }
++    } else if (!v) {
++      p.ms.x = s.x + s.vx * age; p.ms.y = s.y + s.vy * age; p.ms.z = s.z + s.vz * age;
++      p.ms.vx = s.vx; p.ms.vy = s.vy; p.ms.vz = s.vz;
++      p.ms.mode = mode === 'vehicle' ? 'walk' : mode;
++    }
++    p.ms.yaw = s.yaw; p.ms.pitch = s.pitch;
++    p.ms.crouch = !!(s.flags & SF.crouch);
++    p.ms.onGround = !!(s.flags & SF.ground);
++    p.health = s.hp;
++    p.firing = !!(s.flags & SF.firing);
++    p.reload = s.flags & SF.reload ? 1 : 0; p.reloadTotal = 1;
++    p.use = s.flags & SF.using ? { kind: 'med', item: 'med_bandage', t: 0, total: 1 } : null;
++    p.last = { ...p.last, yaw: s.yaw, pitch: s.pitch, buttons: (s.flags & SF.aim ? BTN.aim : 0) | (s.flags & SF.sprint ? BTN.sprint : 0) };
++    // what it holds and wears (for the model and its shots)
++    const item = s.held !== NO_ITEM ? ITEMS[s.held]?.id : undefined;
++    if ((p.inv.hotbar[p.slot]?.item) !== item) {
++      p.inv = newInventory();
++      p.slot = Math.max(0, HOTBAR.indexOf(item ? (itemDef(item).kind === 'throwable' ? 'throwable' : itemDef(item).weapon?.class === 'melee' ? 'melee' : 'primary') : 'primary'));
++      if (item) p.inv.hotbar[p.slot] = newStack(item);
++    }
++    p.inv.vest = s.vest ? (p.inv.vest?.item === `vest_${s.vest}` ? p.inv.vest : newStack(`vest_${s.vest}`)) : null;
++    p.inv.helmet = s.helmet ? (p.inv.helmet?.item === `helmet_${s.helmet}` ? p.inv.helmet : newStack(`helmet_${s.helmet}`)) : null;
++
++    // shots and swings since the last update, replayed for show (no damage: the shooter's station reports hits)
++    const last = this.lastActs.get(seat);
++    this.lastActs.set(seat, s.acts);
++    if (last === undefined) return;
++    const n = Math.min(3, (s.acts - last) & 0xff);
++    const held = p.held();
++    const def = held ? itemDef(held.item) : null;
++    for (let i = 0; i < n && held && def?.weapon; i++) {
++      if (def.weapon.class === 'melee') { const [ex, ey, ez] = p.eye(); m.events.push({ t: 'melee', id: p.id, x: ex, y: ey, z: ez }); }
++      else m.fireWeapon(p, held, def, { ...p.last, yaw: s.yaw, pitch: s.pitch });
++    }
++    void dt;
++  }
++}
++
++// ==================================================================== one station's match
++export interface RadioInit {
++  seed: number;
++  /** the room's players in seat order */
++  seats: RadioSeat[];
++  /** our seat */
++  me: number;
++}
++
++/** Match settings for radio play: up to four stations, no bots, a smaller island ring and quicker storm. */
++export const RADIO_CONFIG: Partial<MatchConfig> = {
++  fillBots: 0, guards: false, convoy: false, countdown: 8, autoRematch: 0, dropRadius: 300, stormScale: 0.6,
++};
++
++/**
++ * One station's replica, driven by the shared match clock (seconds since the drop, negative during the
++ * countdown).  Used by the game frame in WaveLink and headless by the tests.
++ */
++export class RadioSession {
++  readonly match: Match;
++  readonly link: RadioLink;
++  readonly player: SPlayer;
++
++  constructor(init: RadioInit, conn: ClientConn | null, readonly clock: () => number, send: (m: RadioMsg) => void, cfg: Partial<MatchConfig> = {}) {
++    this.match = new Match({ ...RADIO_CONFIG, ...cfg, seed: init.seed, maxPlayers: Math.max(2, init.seats.length) });
++    this.link = new RadioLink(this.match, { seats: init.seats, me: init.me, now: clock, send });
++    this.match.radio = this.link;
++    let mine: SPlayer | null = null;
++    init.seats.forEach((s, i) => {
++      const p = this.match.addPlayer(s.name, i === init.me ? conn : null);
++      this.link.bind(i, p.id);
++      if (i === init.me) mine = p;
++    });
++    this.player = mine!;
++    this.match.beginCountdown();
++  }
++
++  /** Run the match up to the shared clock (at most maxSteps ticks per call). */
++  advance(maxSteps = 12): number {
++    const m = this.match, c = this.clock();
++    let n = 0;
++    if (m.phase === 'countdown') {
++      m.countdown = -c + m.dt;          // step() takes dt off and drops everyone in once it reaches 0
++      m.step();
++      n++;
++      if ((m.phase as string) !== 'playing') return n;
++    }
++    while ((m.phase === 'playing' || m.phase === 'ended') && m.time + m.dt <= c && n < maxSteps) { m.step(); n++; }
++    return n;
++  }
++
++  /** What goes to the hub: our state (with the shared clock time) and new events, or null before the drop. */
++  post(): { t: number; b: string; ev: { k: number; id: number; p: string }[] } | null {
++    if (this.match.phase !== 'playing' && this.match.phase !== 'ended') return null;
++    const { b, ev } = this.link.build();
++    return { t: Math.max(0, Math.round(this.clock() * 1000)), b: hex(b), ev: ev.map((e) => ({ k: e.k, id: e.id, p: hex(e.p) })) };
++  }
++
++  onState(seat: number, tMs: number, b: string, ev: { k: number; id: number; p: string }[] = []): void {
++    this.link.onState(seat, unhex(b), tMs / 1000);
++    for (const e of ev) this.link.onEvent(seat, e.k, unhex(e.p));
++  }
++  onMessage(seat: number, m: RadioMsg): void { this.link.onMessage(seat, m); }
++  onOver(res: unknown): void { this.link.onResult(res); }
++  onGone(seat: number): void { this.link.setGone(seat); }
++  close(): void { this.match.vs.rw.free(); }
++}
++
++export const hex = (b: Uint8Array): string => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
++export const unhex = (s: string): Uint8Array => {
++  const out = new Uint8Array(s.length >> 1);
++  for (let i = 0; i < out.length; i++) out[i] = parseInt(s.substr(i * 2, 2), 16) || 0;
++  return out;
++};
+diff --git a/shared/src/sim/vehicles.ts b/shared/src/sim/vehicles.ts
+index 4bfbd9c..e233799 100644
+--- a/shared/src/sim/vehicles.ts
++++ b/shared/src/sim/vehicles.ts
+@@ -41,6 +41,8 @@ export class Vehicle {
+   route: number[] | null = null;
+   routeIdx = 0;
+   idleTime = 0;
++  /** radio play: driven on another station; its pose comes from that station's updates */
++  remote: { pose: Pose; vel: { x: number; y: number; z: number } } | null = null;
+   constructor(readonly id: number, readonly type: VehicleType, x: number, y: number, z: number, yaw: number) {
+     this.def = VEHICLES[type];
+     this.seats = this.def.seats.map(() => 0);
+@@ -183,14 +185,25 @@ export class VehicleSystem {
+   step(dt: number): void {
+     const steps = Math.max(1, Math.round(dt / PHYSICS.fixedStep));
+     const h = dt / steps;
++    for (const v of this.list.values()) {
++      if (!v.remote) continue;
++      if (!v.body) this.activate(v);
++      const r = v.remote;
++      // follow the driver's station: a kinematic-like body that still collides with the rest
++      v.body?.setTranslation({ x: r.pose.x, y: r.pose.y, z: r.pose.z }, true);
++      v.body?.setRotation({ x: r.pose.qx, y: r.pose.qy, z: r.pose.qz, w: r.pose.qw }, true);
++      v.body?.setLinvel(r.vel, true);
++      v.body?.setAngvel({ x: 0, y: 0, z: 0 }, true);
++    }
+     for (let s = 0; s < steps; s++) {
+-      for (const v of this.list.values()) if (v.body) this.applyControls(v, h);
++      for (const v of this.list.values()) if (v.body && !v.remote) this.applyControls(v, h);
+       this.rw.timestep = h;
+       this.rw.step();
+     }
+     for (const v of this.list.values()) {
+       if (!v.body) continue;
+       const prev = v.vel;
++      if (v.remote) { v.pose = { ...v.remote.pose }; v.vel = { ...v.remote.vel }; continue; }
+       this.syncPose(v);
+       const dv = Math.hypot(v.vel.x - prev.x, v.vel.y - prev.y, v.vel.z - prev.z);
+       if (dv > 7 * dt * 30 / 30 && dv > 7) this.onImpact?.(v, dv);
+diff --git a/tests/radio.test.ts b/tests/radio.test.ts
+new file mode 100644
+index 0000000..4b48e17
+--- /dev/null
++++ b/tests/radio.test.ts
+@@ -0,0 +1,146 @@
++import { expect, it } from 'vitest';
++import { addToBag, initPhysics, newStack, OBJ, RadioSession, unhex, type RadioMsg } from '../shared/src/index';
++
++/**
++ * Three stations play one match over a simulated WaveLink link: every station runs its own replica,
++ * and only what the radio carries passes between them. The link is modelled on the hub: one packet per
++ * station per TD-CDMA cycle (85.75 ms) with the newest player state and as many queued events as fit in a
++ * game-mode slot (each event goes in 4 packets), 10 % of packets lost per receiver, and deaths and the
++ * result as reliable messages. The players are on autopilot, so they loot, fight and die.
++ */
++it('three radio stations play one match to the same winner', async () => {
++  await initPhysics();
++  const N = 3, CYCLE = 0.08575, LOSS = 0.1, SLOT_BYTES = 59, HEAD = 10, LAT = 5, EV = 12, REPEATS = 3;
++  let rnd = 12345;
++  const rand = () => ((rnd = (rnd * 1103515245 + 12345) & 0x7fffffff) / 0x7fffffff);
++  let clock = -8.5;
++  const seats = Array.from({ length: N }, (_, i) => ({ name: `Station ${i + 1}` }));
++  const inbox: { at: number; to: number; f: () => void }[] = [];
++  const later = (to: number, delay: number, f: () => void) => inbox.push({ at: clock + delay, to, f });
++  let result: unknown = null;
++  const msgs: RadioMsg[] = [];
++  const sessions: RadioSession[] = [];
++  for (let i = 0; i < N; i++) {
++    const send = (m: RadioMsg) => {
++      msgs.push(m);
++      for (let j = 0; j < N; j++) if (j !== i) later(j, 0.3, () => sessions[j]!.onMessage(i, JSON.parse(JSON.stringify(m)) as RadioMsg));
++      // the host (seat 0) keeps the first result and tells everyone
++      if (m.k === 'end' && result === null) { result = m.res; for (let j = 0; j < N; j++) later(j, 0.4, () => sessions[j]!.onOver(m.res)); }
++    };
++    sessions.push(new RadioSession({ seed: 777, seats, me: i }, null, () => clock, send, { stormScale: Number(process.env.RADIO_STORM ?? 0.15), dropRadius: Number(process.env.RADIO_DROP ?? 300) }));
++  }
++  for (const s of sessions) s.match.handleMessage(s.player, { t: 'cmd', c: 'autopilot' });
++
++  // the hub's side: newest posted state and queued events per station
++  const posted: ({ t: number; b: string } | null)[] = Array(N).fill(null);
++  const queues: { e: { k: number; id: number; p: string }; left: number }[][] = Array.from({ length: N }, () => []);
++  const seen: Map<string, number>[] = Array.from({ length: N * N }, () => new Map());
++  let nextCycle = 0, nextPost = 0;
++  let maxBody = 0, sentEvents = 0, packets = 0, maxQueue = 0;
++  const posErr: number[] = [];
++  let storms = 0;
++
++  const dt = 1 / 30;
++  for (let frame = 0; frame < 30 * 60 * 30; frame++) {
++    clock += dt;
++    for (const s of sessions) {
++      const was = s.match.phase;
++      s.advance();
++      // each player lands with a rifle, ammo, a vest and grenades (on its own station only: the others see them over the radio)
++      if (was === 'countdown' && s.match.phase === 'playing') {
++        const inv = s.player.inv;
++        inv.hotbar[0] = newStack('ar_ranger');
++        inv.hotbar[4] = newStack('throw_frag', 2);
++        inv.vest = newStack('vest_2');
++        addToBag(inv, newStack('ammo_556', 120));
++        s.player.slot = 0;
++      }
++    }
++    // the game frames post 20 times a second
++    if (clock >= nextPost) {
++      nextPost = clock + 0.05;
++      sessions.forEach((s, i) => {
++        const p = s.post();
++        if (!p) return;
++        maxBody = Math.max(maxBody, unhex(p.b).length);
++        posted[i] = { t: p.t, b: p.b };
++        for (const e of p.ev) queues[i]!.push({ e, left: REPEATS + 1 });
++        maxQueue = Math.max(maxQueue, queues[i]!.length);
++      });
++    }
++    // one packet per station per cycle
++    if (clock >= nextCycle) {
++      nextCycle = clock + CYCLE;
++      for (let i = 0; i < N; i++) {
++        const st = posted[i];
++        if (!st) continue;
++        const n = Math.max(0, Math.floor((SLOT_BYTES - HEAD - st.b.length / 2 - LAT) / EV));
++        const items = [...queues[i]!].sort((a, b) => b.left - a.left).slice(0, n);
++        for (const it of items) it.left--;
++        queues[i] = queues[i]!.filter((it) => it.left > 0);
++        packets++;
++        sentEvents += items.length;
++        for (let j = 0; j < N; j++) {
++          if (j === i || rand() < LOSS) continue;
++          const evs = items.map((it) => it.e).filter((e) => {
++            const key = `${e.k}:${e.id}:${e.p}`, m = seen[i * N + j]!;
++            const t = m.get(key);
++            if (t !== undefined && clock - t < 5) return false;
++            m.set(key, clock);
++            return true;
++          });
++          const copy = { ...st };
++          later(j, CYCLE * (1 + rand()), () => sessions[j]!.onState(i, copy.t, copy.b, evs));
++        }
++      }
++    }
++    // deliver what is due
++    for (let k = 0; k < inbox.length;) {
++      const x = inbox[k]!;
++      if (x.at <= clock) { inbox.splice(k, 1); x.f(); } else k++;
++    }
++    // every station sees the same island and storm
++    if (frame % 300 === 0 && sessions[0]!.match.phase === 'playing') {
++      const a = sessions[0]!.match.storm;
++      for (const s of sessions) expect([s.match.storm.tx, s.match.storm.tz, s.match.storm.tr]).toEqual([a.tx, a.tz, a.tr]);
++      storms++;
++      // the copies of each player follow where that player really is
++      for (let i = 0; i < N; i++) {
++        const real = sessions[i]!.player;
++        if (!real.alive || real.vehicle) continue;
++        for (let j = 0; j < N; j++) {
++          if (j === i) continue;
++          const copy = sessions[j]!.match.players.get(real.id)!;
++          if (copy.alive) posErr.push(Math.hypot(copy.ms.x - real.ms.x, copy.ms.z - real.ms.z));
++        }
++      }
++    }
++    if (sessions.every((s) => s.match.phase === 'ended')) break;
++  }
++
++  // the same world: start loot has the same ids everywhere
++  const lootIds = (s: RadioSession) => [...s.match.objects.values()].filter((o) => o.id < 0x800000 && o.kind === OBJ.loot).length;
++  expect(lootIds(sessions[1]!)).toBeGreaterThan(0);
++
++  expect(sessions.every((s) => s.match.phase === 'ended')).toBe(true);
++  const winners = sessions.map((s) => s.match.winner);
++  expect(new Set(winners).size).toBe(1);
++  expect(winners[0]).toBeGreaterThan(0);
++  // the two other players died on their own stations and every station heard
++  const deaths = msgs.filter((m) => m.k === 'dead');
++  expect(deaths.length).toBe(N - 1);
++  for (const s of sessions) expect(s.match.aliveContestants().length).toBeLessThanOrEqual(1);
++  expect(maxBody).toBeLessThanOrEqual(31);
++  expect(sentEvents).toBeGreaterThan(0);
++  // the shooters' kills agree with the deaths their victims reported
++  const kills = sessions.map((s) => s.player.kills);
++  for (let i = 0; i < N; i++) expect(kills[i]).toBe(deaths.filter((d) => d.kl === i).length);
++  posErr.sort((a, b) => a - b);
++  const median = posErr[Math.floor(posErr.length / 2)] ?? 0;
++  console.log(JSON.stringify(deaths.map((d) => ({ c: d.c, kl: d.kl, t: d.t, n: (d.s as unknown[]).length }))));
++  console.log(`radio test: ${packets} packets, ${sentEvents} event copies, longest queue ${maxQueue}, ` +
++    `${storms} storm checks, copy position error median ${median.toFixed(2)} m, 90% ${(posErr[Math.floor(posErr.length * 0.9)] ?? 0).toFixed(2)} m, ` +
++    `match time ${sessions[0]!.match.time.toFixed(0)} s, kills ${sessions.map((s) => s.player.kills).join('/')}`);
++  expect(median).toBeLessThan(2.5);
++  for (const s of sessions) s.close();
++}, 600_000);
+-- 
+2.43.0
+

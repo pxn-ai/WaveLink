@@ -787,7 +787,7 @@ or press **←** and **→** to browse. Select the centre game or press **Enter*
 
 For WaveLink games, choose up to three online stations in **Game Lobby** and press **Send invites**.
 In chat or the lobby, choose **Join** or **Not now** on an invitation, or **Watch** on a live match.
-Code Lyoko and Element Pals also offer **Play solo** when no stations are selected.
+Code Lyoko, Element Pals and Last One Standing also offer **Play solo** when no stations are selected.
 
 | Game | Players | How to start |
 |---|---|---|
@@ -795,7 +795,7 @@ Code Lyoko and Element Pals also offer **Play solo** when no stations are select
 | **Slot Rush** | 2–4 | The host chooses a location and 2, 3 or 5 laps. |
 | **Code Lyoko** | 1–4 | Choose a sector and **PvP**, **XANA** or **Arena**, then choose a warrior. PvP needs at least two players. |
 | **Element Pals** | 1–4 | Each player chooses a pal. The host picks one of eight levels. |
-| **Last One Standing** | 1–24 | **Open game** goes to the original menu for solo play against bots or an online match. |
+| **Last One Standing** | 1–4 | Invite up to three stations to play over the radio, or press **Play solo** for a match against bots. |
 
 **Code Lyoko** uses mode 0 for PvP, 1 for XANA and 2 for Arena. XANA keeps its mission rules
 and one use per warrior. Arena uses the December 8 co-op expedition. Unlock checkpoints, clear the
@@ -808,19 +808,27 @@ jump and **E** for a power. In solo play, press **Q** to swap between your two p
 restart or switch levels from **Levels**. Slot Rush, Code Lyoko and Element Pals synchronise
 station clocks before multiplayer games.
 
-**Last One Standing** runs in an isolated frame. Solo matches work offline. Online play uses the
-original WebSocket server independently of WaveLink radio rooms. To host, run `npm ci` and
-`npm start -w server` in [last-one-standing](https://github.com/pxn-ai/last-one-standing).
-Enter the host address in the game menu, for example `ws://192.168.1.20:8787`.
+**Last One Standing** runs in an isolated frame. Solo matches against bots run in the browser alone.
+Radio matches need no server and no network: every station runs its own copy of the match from the
+room's seed, on the host's clock, and simulates only its own player. Like a Slot Rush car, each
+station sends its player in its game-mode slot on Walsh code 5 (`wavelink/games/los.py`): position,
+aim, health, what it holds and what it is doing in 19 bytes (28 while driving), plus up to two small
+events (one while driving) such as a hit on another player, loot taken, an item dropped or thrown,
+a hit on a vehicle or a barricade. Each event goes out in four slots. Deaths, with the dead player's
+crate contents, and the result go to every player as reliable messages, and the host keeps the first
+result. The frame talks only to the page around it (`static/last-one-standing.js`), which posts to
+`/api/gc/los` and passes the hub's `los`, `losmsg` and `losover` events back in. A host who leaves
+mid-match only closes the game, because the host's station carries the room until it ends.
 
-The [build workflow](https://github.com/pxn-ai/last-one-standing/actions/workflows/wavelink-client.yml)
-builds each push to `main`, tests a solo match in Chromium and publishes the client to
-`wavelink-client`. WaveLink ships a tested build in `wavelink/web/last-one-standing.zip`.
-Opening the game starts a background check at most once every five minutes per station process.
-WaveLink verifies both files against the GitHub commit, then replaces `build/last-one-standing.zip`
-atomically. A successful update takes effect the next time you return to the picker and open the game.
-If the update fails, the installed game stays available. Set `WAVELINK_LOS_OFFLINE=1` before starting
-WaveLink to skip update checks.
+WaveLink ships the built game in `wavelink/web/last-one-standing.zip`: the upstream
+[last-one-standing](https://github.com/pxn-ai/last-one-standing) at the commit named in
+`tools/games/los/build_los.py`, with `tools/games/los/radio.patch` applied. To rebuild it after
+changing the patch (needs git, Node 22, npm and the network), run
+`python3 tools/games/los/build_los.py`, or add `--src PATH` to use a local clone. It type-checks the
+game, plays three stations to a winner over a simulated lossy slot link, builds the client and
+inlines it into one page for the sandboxed frame. The upstream `wavelink-client` branch has no radio
+play yet, so WaveLink no longer replaces the bundled game with it. Set `WAVELINK_LOS_UPDATE=1`
+before starting WaveLink to check that branch for a newer build anyway, as before.
 
 The menu code lives in `wavelink/web/static/`. `games.js` routes room events, `game-picker.js` builds the
 screens, and `game-picker.css` styles them. `game-preview.js` uses the shell and tunnel meshes from

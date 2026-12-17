@@ -1,4 +1,8 @@
-"""Serve the upstream browser build offline. Never replace a running game."""
+"""Serve the bundled browser build offline. Never replace a running game.
+
+The bundled build carries WaveLink's radio play (built by tools/games/los/build_los.py from the
+upstream game and radio.patch).  The upstream wavelink-client branch has no radio play yet, so
+checking it for updates is opt-in: set WAVELINK_LOS_UPDATE=1 to use the newest upstream build."""
 
 from __future__ import annotations
 
@@ -87,6 +91,11 @@ def _refresh(current: str, target: Path) -> str:
     return revision
 
 
+def updates() -> bool:
+    """Whether to look for (and use) a newer upstream build.  Off by default: it has no radio play."""
+    return os.environ.get("WAVELINK_LOS_UPDATE") == "1" and os.environ.get("WAVELINK_LOS_OFFLINE") != "1"
+
+
 class Client:
     def __init__(self, bundled=BUNDLED, cache=CACHE):
         self.bundled = bundled
@@ -97,14 +106,14 @@ class Client:
 
     def read(self):
         try:
-            if self.cache.is_file() and self.cache.stat().st_mtime >= self.bundled.stat().st_mtime:
+            if updates() and self.cache.is_file() and self.cache.stat().st_mtime >= self.bundled.stat().st_mtime:
                 return _bundle(self.cache)
         except (OSError, BadZipFile, KeyError, ValueError):
             pass
         return _bundle(self.bundled)
 
     def check(self, current):
-        if os.environ.get("WAVELINK_LOS_OFFLINE") == "1":
+        if not updates():
             return
         with self.lock:
             if self.checking or time.monotonic() < self.next_check:
