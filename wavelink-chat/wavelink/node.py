@@ -775,7 +775,7 @@ class Node:
             self._group_src[uid] = (meta, body, prio)
             if direct:
                 payload = self._envelope(meta, body, BROADCAST_ADDR)
-                m = self.mac.send(BROADCAST_ADDR, payload, prio, members=direct,
+                m = self.mac.send(BROADCAST_ADDR, payload, prio, members=direct, game=kind == "game",
                                   on_event=lambda ev, m, uid=uid: self._on_group_event(uid, ev, m))
                 outs.append((BROADCAST_ADDR, m))
             for d in dsts:
@@ -843,9 +843,10 @@ class Node:
             self._send_ctl(retry, {"a": "cancel", "m": m.msg_id})   # (what it got of the broadcast: drop it)
         self.publish("msg", r)
 
-    def send_gc(self, dst: int, obj: dict, prio: int = PRIO_HIGH):
+    def send_gc(self, dst: int, obj: dict, prio: int = PRIO_HIGH, members=None):
         """Game center message: reliable, high priority (overtakes chat and file traffic),
-        not stored in the history."""
+        not stored in the history.  members (dst = BROADCAST_ADDR, TD-CDMA): only these stations
+        acknowledge the broadcast (default: every station with a slot)."""
         body = json.dumps(obj, separators=(",", ":")).encode()
         meta = {"k": "gc", "u": uuid.uuid4().hex[:12]}
         z = zlib.compress(body, 6)
@@ -854,11 +855,12 @@ class Node:
             body = z
         # (not held for a player who leaves: the game center has its own away/return handling and
         # sends a fresh view when the player is back - an old one arriving late would be stale)
-        return self.mac.send(dst, self._envelope(meta, body, dst), prio, hold=False)
+        return self.mac.send(dst, self._envelope(meta, body, dst), prio, members=members, hold=False, game=True)
 
     def send_datagram(self, dst: int, payload: bytes, urgent: bool = True, at: float | None = None,
                       latest: float | None = None):
-        return self.mac.send_datagram(dst, self.crypto.seal(payload, self.addr, dst), urgent, at, latest)
+        # The node's datagram service belongs to GameHub (states and clock sync).
+        return self.mac.send_datagram(dst, self.crypto.seal(payload, self.addr, dst), urgent, at, latest, game=True)
 
     def _on_datagram(self, src: int, dst: int, blob: bytes, frame):
         try:

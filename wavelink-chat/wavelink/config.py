@@ -77,7 +77,7 @@ class PhyConfig:
 
     def summary(self) -> dict:
         d = asdict(self)
-        d.update(sf=self.sf, chip_rate=self.chip_rate, bit_rate=self.symbol_rate,
+        d.update(sf=self.sf, chip_rate=self.chip_rate, bit_rate=self.symbol_rate, game_code=GAME_CODE,
                  processing_gain_db=round(10 * __import__("math").log10(self.sf), 2),
                  max_node_id=self.max_node_id)
         return d
@@ -95,18 +95,20 @@ PROFILES = {
 
 CODE_FAMILIES = ("walsh", "gold")
 BROADCAST_ADDR = 0xFF
-BROADCAST_CODE = 0          # code index used for broadcast / beacons
+BROADCAST_CODE = 0          # slot headers, beacons and ordinary group messages
 MAX_NODE_ID = 30            # node id N uses code index N (1..30)
-GAME_CODE = 5               # TD-CDMA game mode: car updates go on this code beside the slot header (codes are
-                            # numbered best first; no station of a network of up to 4 owns it, and the lead
-                            # doesn't use it while one with address 5 is in the plan)
+GAME_CODE = 5               # all game broadcasts, independent of Slot Rush's shorter slot plan
 
 
-def code_index_for(addr: int) -> int:
-    """Receiver-based code assignment: a frame is spread with the code of the
-    station it is addressed to.  Broadcasts use the common code 0."""
+def code_index_for(addr: int, *, game: bool = False) -> int:
+    """Select a spreading code without changing the MAC destination or encryption address."""
     if addr == BROADCAST_ADDR:
-        return BROADCAST_CODE
+        return GAME_CODE if game else BROADCAST_CODE
     if not 1 <= addr <= MAX_NODE_ID:
         raise ValueError(f"node address must be 1..{MAX_NODE_ID}, got {addr}")
     return addr
+
+
+def receive_codes_for(addr: int) -> list[int]:
+    """Listen for the first game announcement even before joining a room or a race."""
+    return list(dict.fromkeys((code_index_for(addr), BROADCAST_CODE, GAME_CODE)))

@@ -4,9 +4,9 @@
 
 The match: three stations on the simulated air (TD-CDMA).  A stand-in for each station's game frame posts
 its player's packed state 20 times a second and a few events a second (hits, loot taken), the way the game
-does.  Checked: game mode comes on with every update beside the slot header on Walsh code 5, each player is
-heard about once per cycle, every event reaches every other station exactly once, a death message arrives,
-and the result ends the match on every station.
+does.  Checked: game mode comes on, each player is heard about once per cycle, every event reaches every
+other station exactly once, a death message arrives, the result ends the match on every station, and every
+game broadcast (player updates, deaths, the result) went out on Walsh code 5.
 """
 import collections
 import os
@@ -17,6 +17,7 @@ import time
 import unittest
 
 from wavelink.games import los as LS
+from wavelink.mac import T_DATA, T_DGRAM
 from wavelink.games import race as R
 
 
@@ -84,6 +85,27 @@ class MatchTest(unittest.TestCase):
 
         for nd in nodes:
             nd.hub.listeners.append(listener_for(nd))
+
+        # every frame each station transmits: (kind, MAC destination, spreading code)
+        from wavelink.mac import HDR, check_crc
+        aired = collections.Counter()
+
+        def recorder(fn):
+            def send(code, frame, *a, **kw):
+                try:
+                    body = check_crc(frame)
+                    if body is not None:
+                        kind, _, dst, _, _ = HDR.unpack_from(body)
+                        with lock:
+                            aired[(kind, dst, code)] += 1
+                except Exception:
+                    pass
+                return fn(code, frame, *a, **kw)
+            return send
+        for nd in nodes:
+            for name in ("send_at", "send"):
+                if callable(getattr(nd.radio, name, None)):
+                    setattr(nd.radio, name, recorder(getattr(nd.radio, name)))
         sent = collections.defaultdict(set)
         stop = threading.Event()
 
@@ -113,10 +135,9 @@ class MatchTest(unittest.TestCase):
         self.addCleanup(stop.set)
         lead = next(nd for nd in nodes if nd.mac.tdma.role == "lead")
         ok = wait(lambda: all(nd.mac.tdma.status()["game"] for nd in nodes)
-                  and all(nd.mac.tdma.game_code_on for nd in nodes)
                   and all(0 < (nd.mac.tdma.cycle_ms() or 0) < 90 for nd in nodes), 40)
         cyc = max(nd.mac.tdma.cycle_ms() or 0 for nd in nodes)
-        self.assertTrue(ok, f"game mode with updates beside the header on code 5 (cycle {cyc} ms)")
+        self.assertTrue(ok, f"game mode (cycle {cyc} ms)")
 
         def heard():
             return {nd.addr: sum(v["seqs"] for v in nd.hub.race_stats(rid)["rx"].values()) for nd in nodes}
@@ -129,11 +150,16 @@ class MatchTest(unittest.TestCase):
               f"(one per cycle is {want:.1f})")
         self.assertTrue(all(r >= 0.8 * want for r in per_player.values()), per_player)
 
-        # a death goes to every player as a reliable message
+        # a death goes to every player as one reliable broadcast on code 5
+        with lock:
+            data0 = sum(c for (kind, dst, code), c in aired.items() if kind == T_DATA and dst == 255)
         nodes[1].hub.los_msg(rid, dict(k="dead", by=0, crate=[[3, 1, 30]]))
         self.assertTrue(wait(lambda: nodes[0].addr in msgs and nodes[2].addr in msgs, 20))
         self.assertEqual(msgs[nodes[2].addr]["m"]["k"], "dead")
         self.assertEqual(msgs[nodes[2].addr]["s"], seats[nodes[1].addr])
+        with lock:
+            data1 = sum(c for (kind, dst, code), c in aired.items() if kind == T_DATA and dst == 255)
+        self.assertGreater(data1, data0, "the death went out as a broadcast")
 
         time.sleep(3)
         stop.set()
@@ -169,6 +195,16 @@ class MatchTest(unittest.TestCase):
         self.assertTrue(wait(lambda: len(over) == 3, 10), over)
         self.assertTrue(wait(lambda: not any(nd.mac.tdma.status()["game"] for nd in nodes), 30),
                         "game mode off after the match")
+
+        # every game broadcast (player updates, deaths, the result, the lobby) went on Walsh code 5;
+        # only slot headers and beacons stay on code 0
+        with lock:
+            by = dict(aired)
+        dgram5 = sum(c for (kind, dst, code), c in by.items() if kind == T_DGRAM and dst == 255 and code == 5)
+        print(f"  frames on the air (kind, destination, code): {sorted(by.items())}")
+        self.assertGreater(dgram5, 100, "player updates on code 5")
+        wrong = {k: c for k, c in by.items() if k[1] == 255 and k[0] in (T_DATA, T_DGRAM) and k[2] != 5}
+        self.assertFalse(wrong, "game broadcasts off code 5")
 
 
 if __name__ == "__main__":

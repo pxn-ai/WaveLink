@@ -2,8 +2,8 @@
 
 Like Slot Rush, every station runs the match itself (the same seed, so the same island, loot
 and storm) and is the authority on its own player.  In each of its time slots it broadcasts
-its player's newest state as one unacknowledged datagram on the broadcast code (Walsh code 5
-in TD-CDMA's game mode).  Events (a hit on another player, loot taken, an item dropped or
+its player's newest state as one unacknowledged datagram on the game broadcast code (Walsh
+code 5, GAME_CODE), like every game's broadcasts.  Events (a hit on another player, loot taken, an item dropped or
 thrown, a vehicle hit, a barricade) ride in the same packets and are repeated in the next
 REPEATS packets, so one lost packet loses nothing.
 

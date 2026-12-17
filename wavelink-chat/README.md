@@ -148,7 +148,7 @@ RX  PlutoSDR Source (ANTSDR RX1) ─► FFT Filter (RRC matched filter) ─► C
 | LDPC Encoder | Embedded Python | 5G NR LDPC encoding of frame + CRC-32, rate matching to the requested rate, 5G bit interleaver (section 2.2) |
 | CDMA PHY Framer | Embedded Python | Builds the burst as constellation **indices**: preamble, Golay-coded header, coded payload bits → symbol numbers in `sym_table` (0–1 BPSK, 2–5 QPSK, 6–21 16-QAM, 22–85 64-QAM) |
 | CDMA Burst Combiner | Embedded Python | Adds the 5 code lanes chip by chip (several stations served at once) and sends zeros between bursts, so the ANTSDR always has samples. A burst tagged with `at` starts exactly on that chip (time slots); one that arrives after its chip is dropped and counted |
-| CDMA Despreader | Embedded Python | Synchronisation: preamble correlation on this node's code and the broadcast code (with TD-CDMA only where the slot plan says bursts can start), CFO estimate, fractional-delay despreading with DLL timing, Golay header decode, carrier tracking. Outputs the corrected payload symbols with the burst's receive sample index |
+| CDMA Despreader | Embedded Python | Synchronisation: preamble correlation on this node's code and both broadcast codes (with TD-CDMA only where the slot plan says bursts can start), CFO estimate, fractional-delay despreading with DLL timing, Golay header decode, carrier tracking. Outputs the corrected payload symbols with the burst's receive sample index |
 | LDPC Decoder | Embedded Python | Undoes interleaving and rate matching, layered normalised min-sum decoding with early stop; uncoded frames get hard decisions |
 | Everything else | Stock GNU Radio | CRC-32, spreading (Repeat × code), Chunks to Symbols, pulse shaping, ANTSDR sink/source, matched filter, **Constellation Soft Decoder** with `variable_constellation` objects (soft bits for the LDPC decoder), length-tag handling |
 
@@ -240,10 +240,23 @@ BPSK/QPSK/16-QAM/64-QAM only). ACKs use QPSK ½: the airtime of uncoded BPSK wit
 Low-SNR limit: coded QPSK ½ could decode at ~1.5 dB, but burst detection needs ~4 dB (detector threshold 0.6 plus
 a second, coherent preamble check that rejects noise and other codes' data). A longer preamble would extend this.
 
-**Code assignment (receiver-based CDMA).** Station *N* listens on code #*N* and on the broadcast code #0. A frame
-for station *N* is spread with code #*N*. Three consequences:
+**Code assignment (receiver-based CDMA).** Station *N* listens on its own code #*N*, general broadcast
+code #0 and game broadcast code #5. The radio dashboard lists the configured game code.
 
-- A station never even despreads traffic meant for someone else.
+| Traffic | Spreading code | MAC destination |
+|---|---|---|
+| Slot headers, beacons and ordinary group chat | #0 | Broadcast (255) |
+| Slot Rush cars, Code Lyoko players and monster sync, Element Pals players and world sync, Last One Standing players | #5 | Broadcast (255) |
+| Last One Standing deaths and results (acknowledged by each player) | #5 | Broadcast (255) |
+| Public UNO tables, Live Now announcements and other public game updates | #5 | Broadcast (255) |
+| Invitations, private hands, clock sync and replies to individual spectators | Receiver's code | Receiver's station ID |
+
+All stations should run the updated app so spectators can hear the first announcement. The default TD-CDMA
+configuration uses Walsh codes. Spread ALOHA uses the same indices with Gold codes.
+
+- In a simulation with station 5, that station listens on #5 once. TD-CDMA sends game broadcasts and
+  unicast traffic for station 5 sequentially on the same code. All receivers can demodulate that code.
+  The MAC checks the destination before handing direct messages to the app.
 - One transmitter can talk to several stations at the same instant by summing bursts on different codes
   (`TxMixer`). An image to Bob and a text to Carol go out together; with Walsh codes, starting together, they don't
   interfere at all.
@@ -402,9 +415,10 @@ Two ways to share the air, chosen with `--mac` (every station must use the same 
  └──────────────┴───────────────────────────────────┴──────────────┴───────────┘
    every slot starts with its owner's slot header on the broadcast code (QPSK ½, 4.7–9.9 ms);
    at the same instant the owner's bursts for each destination start on that destination's code:
-     code 0  │header│race state│beacon│group data ...│
+     code 0  │header│beacon│group data ...│
      code 1  │frame for Alice│frame for Alice│frame for Alice│
      code 3  │frame for Carol│frame for Carol│
+     code 5  │game state│public game update ...│
    0.5 ms guard between slots; the plan is counted in ticks of 0.25 ms
 ```
 
@@ -438,10 +452,12 @@ Two ways to share the air, chosen with `--mac` (every station must use the same 
   plays Code Lyoko or Element Pals, whose packets are bigger), every racer's slot is its header plus one car update and everybody
   else's just a header, and the cycle is not padded to 100 ms: each car updates once per cycle. Racers say so in a
   *game* section of their headers (older stations skip it), and the lead knows its own races' players at once.
-  - *A second code.* The car update goes out on code 5 (`GAME_CODE`) *at the same time* as the header on code 0,
-    so a racer's slot is as long as the longer of the two instead of both. Every station says in its header that
-    its receiver also searches code 5 (it does so only while game mode puts cars there); as long as one doesn't,
-    the car follows the header on code 0 as before. Two codes in a slot need no power back-off.
+  - *Game broadcasts.* A car update starts on code #5 (`GAME_CODE`) alongside the header on #0. The
+    longer burst sets the minimum slot length. Code #5 stays active during startup, with station 5
+    present, when other games run and with `--game-mode off`. The switch controls the shorter race plan.
+    On GNU Radio, timed broadcasts use the existing `grc_phy.LateTx` path into the combiner or native
+    engine. Untimed broadcasts use the same encoder and the combiner queue. The five fixed flowgraph
+    lanes still handle codes #0–4.
   - *Built at the last moment.* The slot keeps room for the car update, and the station asks the game for the
     car's newest state only just before the transmit chain gets to it: `grc_phy.LateTx` encodes it in numpy
     exactly as the flowgraph would (CRC-32, LDPC, framer, symbols × code) and puts the chips straight into the Burst
@@ -451,14 +467,14 @@ Two ways to share the air, chosen with `--mac` (every station must use the same 
   - *16-QAM on strong links.* While every station hears the racer well enough for 16-QAM ⅔ (kept while 16-QAM ½
     holds), its car updates go at 16-QAM ½: about half the airtime of QPSK ½.
   - *Short messages still go.* A slot whose owner has short messages queued (up to 2 fragments: the race's live
-    announcement, the lobby, chat) gets 12 ms more until they are out; files and beacons wait for the race to end.
+    announcement, the lobby, chat) gets at least 12 ms more. A public update may need more time to fit
+    after the car on #5 at low rates.
   - *Shorter encryption.* With `--key`, car updates are sealed with an 8-byte nonce and an 8-byte tag (AES-256-GCM;
     everything else keeps 12 + 16 bytes): 12 bytes and ~1.5 ms of airtime less per update.
   - A car update carries at most 2 events, newest first (each still goes out in 1 + 4 updates). In a game-mode
     header the ACK records come before the optional sections; a member repeats the lead's plan (for a station that
-    can't hear the lead) only if it fits, and a lead that doesn't race has room for the next plan too (a racing
-    lead's car update makes way for it while a station joins or leaves).
-  - Measured cycles (simulator): 3 stations without a key 52.25 ms (19 updates per car per second, 10 before game
+    can't hear the lead) when it fits. The lead reserves header space for both the current and next plans.
+  - Earlier measurements before the broadcast routing change (simulator): 3 stations without a key 52.25 ms (19 updates per car per second, 10 before game
     mode), with `--key` and 16-QAM 45.75 ms (22); 2 stations with `--key` on the fake ANTSDRs 43.4 ms (23).
 - **Leaving.** A station whose headers stop for 6 cycles and 1.5 s loses its slot (another member reporting that
   it hears the station counts too); back on the air, it asks for a slot in every join slot and has one at the next
@@ -496,11 +512,11 @@ the PC's clock and its buffering jitter (tens of milliseconds) never enter it.
   header that doesn't come back, makes the receiver search everywhere for 1.5 s to find it again.
 - **Quiet probes while D is unknown or in doubt.** A newcomer doesn't know D before it has heard itself, and a guess
   is tens of ms off on the radios (their RX buffers can't be seen), which would put its first join request over the
-  next slot. So its first transmissions are probes: its header on its own code (no other station despreads it), 20
+  next slot. So its first transmissions are probes: its header on its own code, 20
   dB down (a station that never hears them joins on the guess). Likewise a member whose TX stream underran, or whose
   own header turned up somewhere new, sends only probes until it has measured D again, in at most 4 of its slots (a
   PC too busy to hear itself then sends by the D it has rather than lose its slot). The probes overlap other slots,
-  but 20 dB down on a code nobody listens to. (Found with fake ANTSDRs: section 7.)
+  but other stations ignore these probes. (Found with fake ANTSDRs: section 7.)
 - **If a station can't hear itself**, the others steer it: every header lists, for each station heard, how many
   samples off its header arrived against where the plan puts it (timing feedback), and a station whose own headers
   don't come back moves D by 0.7 × the median report until they agree.
@@ -536,8 +552,9 @@ nothing here needs it.
 
 **What goes into a slot.** The header first, on the broadcast code at QPSK ½; at the same instant, on each
 destination's code, the frames for that station (datagrams, frames passed on as a relay, then messages by priority).
-After the header on the broadcast code: the newest race state, a beacon every 5 s, group data. Every burst follows
-the previous one on its code with no gap, and everything in the slot goes at **one power, equal on every code**:
+Beacons and group chat follow the header on #0. Game broadcasts use #5, starting alongside the header.
+Receivers also check the end of the reserved car time for a following update, since a car with fewer
+events may finish early. Everything in the slot goes at **one power, equal on every code**:
 what the station that needs most power needs (everybody must decode the header), and with more than two codes in the
 slot 10·log10(codes / 2) dB less, so the sum stays at the level of two full-power codes (RMS 0.35 of DAC full scale,
 9 dB of headroom for the peaks; the numpy PHY counts clipped samples). No near-far problem is left: the codes from
@@ -815,8 +832,9 @@ station sends its player in its game-mode slot on Walsh code 5 (`wavelink/games/
 aim, health, what it holds and what it is doing in 19 bytes (28 while driving), plus up to two small
 events (one while driving) such as a hit on another player, loot taken, an item dropped or thrown,
 a hit on a vehicle or a barricade. Each event goes out in four slots. Deaths, with the dead player's
-crate contents, and the result go to every player as reliable messages, and the host keeps the first
-result. The frame talks only to the page around it (`static/last-one-standing.js`), which posts to
+crate contents, and the result go out as one reliable broadcast on code 5 that every player
+acknowledges (a player reached only through a relay, or any player with spread ALOHA, gets its own
+copy), and the host keeps the first result. The frame talks only to the page around it (`static/last-one-standing.js`), which posts to
 `/api/gc/los` and passes the hub's `los`, `losmsg` and `losover` events back in. A host who leaves
 mid-match only closes the game, because the host's station carries the room until it ends.
 
@@ -839,15 +857,15 @@ live in `sectors/`. The lobby shows each warrior in the model’s original pose.
 |---|---|---|
 | Game | The card game, standard rules (no house rules) | A top-down race across 5 procedural RF-themed biomes (+ Random), 2, 3 or 5 laps, with RF combat pickups |
 | Who decides | The host's station: it shuffles, deals, keeps every hand and checks every move (and rejects non-seated intents) | Each station drives its own car. A hit is decided by the station of the car that was hit |
-| On the air | Reliable game messages (ARQ), one view per player per move; sanitized public state (`uno_pub`) for spectators | One unacknowledged 28-byte datagram per car per cycle (+13 B/event), in its station's slot, on the broadcast code; spectators listen passively with zero extra RF airtime |
+| On the air | Reliable game messages (ARQ), one view per player per move; sanitized public state (`uno_pub`) for spectators | One unacknowledged 28-byte datagram per car per cycle (+13 B/event), in its station's slot, on code #5. Spectators listen passively with zero extra RF airtime |
 | Look | Plum velvet table with brass trim, original card faces set in Lilita One | 5 static 512 px-tiled biomes (`Neon Rain City`, `PCB Speedway`, `AWGN Desert`, `Carrier Peak`, `Sunset Coast`), custom per-biome vehicles, Chakra Petch HUD |
 
 **Rooms, Live Now & Spectator Mode.** Players who have yet to answer an invitation stay out when the host starts.
 Invitations, answers, the lobby, the start and the end go as `gc` messages:
 reliable, sent at high priority so they overtake chat and file traffic, and not stored in the chat history. A player
-who leaves is announced and the game goes on without them. When a game is active, the host broadcasts compact public `gc` `live` announcements on broadcast code 0 (on start, host handover, rematch, every ~5 s, and in reply to a lightweight `spectate_req`; stale entries expire locally after ~10 s), populating a **Live Now** list with a one-click **Watch** button on any non-seated station:
-- **Slot Rush spectators** read the existing code-0 `DGRAM` stream directly—adding **zero extra steady-state RF airtime**, never transmitting car datagrams or running local hit detection, and never affecting finish timers or rematches. The spectator view starts in **Bird's-Eye** mode framing the whole track, with scroll/pinch zoom and drag/touch pan, `Full Track` (`F`), click/tap-to-follow on any car or leaderboard row, and an `Auto-Chase` (`V`) toggle.
-- **UNO spectators** receive code-0 `uno_pub` updates containing only public table state (card counts, discard top, active colour/direction, turn, scores, away status)—strictly stripped of all player hands, deck order, and the hidden host-handover copy. On the host, `hub.py` enforces seat-membership checks so any move or action intent from a non-seated address is rejected and ignored. Leaving spectator mode is local and never disrupts active players.
+who leaves is announced and the game goes on without them. When a game is active, the host broadcasts compact public `gc` `live` announcements on code #5 at the start, on host handover or rematch and about every 5 seconds (a `spectate_req` receives a direct reply and stale entries expire locally after about 10 seconds), populating a **Live Now** list with a one-click **Watch** button on any non-seated station:
+- **Slot Rush spectators** read the existing code #5 `DGRAM` stream directly—adding **zero extra steady-state RF airtime**, never transmitting car datagrams or running local hit detection, and never affecting finish timers or rematches. The spectator view starts in **Bird's-Eye** mode framing the whole track, with scroll/pinch zoom and drag/touch pan, `Full Track` (`F`), click/tap-to-follow on any car or leaderboard row, and an `Auto-Chase` (`V`) toggle.
+- **UNO spectators** receive code #5 `uno_pub` updates containing only public table state (card counts, discard top, active colour/direction, turn, scores, away status)—strictly stripped of all player hands, deck order, and the hidden host-handover copy. On the host, `hub.py` enforces seat-membership checks so any move or action intent from a non-seated address is rejected and ignored. Leaving spectator mode is local and never disrupts active players.
 **Chat** in the lobby or in-game top bar (with the number of
 unread messages) opens a panel at the side: pick a chat, read, and send, while the game or spectator view goes on behind it. Keys typed
 in the panel never reach the game or spectator camera (so typing "d" or "v" doesn't draw a UNO card or toggle follow); in the race your car rolls on without
@@ -903,13 +921,13 @@ know yet are recognised as older and it steps down.
   An event id counts as seen for 10 s only, so ids that wrap at 256 or restart after a reload still get through.
 - **On the air.** The station puts the newest state on the air as a 28-byte datagram (+13 bytes per event; with one
   event a 52-byte frame, 8.2 ms at QPSK ½ with Walsh codes, 7.9 ms with Gold codes). With TD-CDMA it rides in the
-  station's own slot, right after the slot header: one fresh state per car per cycle, 10 a second while nothing else
-  is going on (a 100 ms cycle) and fewer while file transfers stretch the cycle (4.1 a second at 242 ms with two
+  station's own slot on code #5 alongside the header. Each car sends one fresh state per cycle. With the
+  normal plan that means 10 per second at 100 ms and fewer while file transfers stretch the cycle (4.1 a second at 242 ms with two
   stations all sending, 2.1 at 472 ms with four). With spread ALOHA the race makes
-  time slots of its own on the broadcast code: seat *k* of *N* transmits at *S₀ + k·P/N + m·P* on the host's radio
+  time slots of its own on code #5: seat *k* of *N* transmits at *S₀ + k·P/N + m·P* on the host's radio
   clock, with *P* = max(1/15 s, *N* × airtime × 1.7), so the cars' bursts never overlap and no station is
   transmitting (deaf) while another car's update is on the air: 15 updates a second with 2, 3 or 4 cars (with
-  `--key` the frame is 80 bytes, 11.4 ms: still 15 a second for 2–3 cars, 12.9 for four). Spectators read the existing code-0 `DGRAM` broadcasts passively without transmitting anything.
+  `--key` the frame is 80 bytes, 11.4 ms: still 15 a second for 2–3 cars, 12.9 for four). Spectators read the existing code #5 `DGRAM` broadcasts passively without transmitting anything.
 - **Clocks.** The countdown, the timestamps and finish times use the host's clock. Each other player measures its
   offset with datagram pings, keeping the sample with the shortest round trip; the host can only start the race once
   every player is synchronised. With TD-CDMA the pings and pongs are built at the last moment and carry the times
@@ -1183,7 +1201,7 @@ Useful flags:
 | `--codes` | `walsh` (`gold` with `--mac aloha`) | Spreading codes (flowgraph parameter *Codes*): `walsh` = 32-chip Walsh codes × one scrambling sequence, orthogonal inside a time slot; `gold` = 31-chip Gold codes. Spread ALOHA needs Gold codes. Every station must use the same |
 | `--relay` | `on` | TD-CDMA: pass on messages for stations that can't hear each other, and use relays (section 3.2); also a switch on the dashboard |
 | `--tx-buffer` | 65536 | ANTSDR TX buffer in samples (16 ms; no underruns measured in the GNU Radio simulator). Raise it if the dashboard shows TX underruns; it only changes the TX → RX offset, which TD-CDMA measures |
-| `--game-mode` | `on` | TD-CDMA, while a Slot Rush race is on: slots of a header + one car update on code 5 beside it, no 100 ms minimum cycle (section 3.1). `off` keeps the normal plan; it is the lead's setting |
+| `--game-mode` | `on` | TD-CDMA, while a Slot Rush race is on: slots of a header + one car update on code 5 beside it, no 100 ms minimum cycle (section 3.1). `off` keeps the normal plan. Both settings use code #5 for all game broadcasts |
 | `--native-io` | off | The native radio engine (section 2.3): small device buffers and car updates straight into the next one (car updates ~60 % younger on the fake ANTSDRs). Build it first: `python3 -m wavelink build-native` |
 | `--native-kbuf`, `--native-tx-buffer` | 3, 8192 | `--native-io`: TX device buffers queued, and samples per buffer (2 ms). Raise `--native-kbuf` to 4 or 5 if the dashboard shows TX underruns |
 | `--native-ahead` | 30 ms | `--native-io`: how far the flowgraph may run ahead of the device to start with (it follows the flowgraph's stalls by itself) |
@@ -1391,6 +1409,8 @@ python3 -m tests.radio.test_tdma_phy     # the time slots' timing base: bursts o
                                    # the TX -> RX offset under clock drift, TX underruns and lost RX buffers
 python3 -m tests.networking.test_edge         # TD-CDMA edge cases on the simulated air (30-50 min; --quick is shorter;
                                    # or pick some: test_edge 3 9 12). Table below
+python3 -m unittest tests.games.test_game_broadcast  # Code #5, mixed traffic and the direct GNU Radio path
+python3 -m tests.games.test_game_mode    # Check received codes with and without shorter race slots
 python3 -m unittest tests.games.test_game_picker  # Arena, game assets, offline client and sync checks
 python3 -m tests.games.test_pals         # Element Pals game messages, rooms and spectators
 node tests/games/pals_core_test.js       # Element Pals levels, physics and puzzle rules
@@ -1638,9 +1658,8 @@ on a physical E200 yet, so expect to tune gains in the first lab session.
   asks for up to four stations). More stations need more lanes (copy a lane, set its code variable and PDU Filter).
 - **Game center.** When the host goes off the air the next player carries on from the last copy of the table it
   got, so a move the old host took but never sent out is lost. The copy of the UNO table in every view stays in the
-  station, but a player who digs into their station's memory could read the other hands. With spread ALOHA, race datagrams share the broadcast code with beacons and
-  occasionally collide with them, and on the GNU Radio PHY a game message can't overtake file frames already in its
-  code lane (up to 0.6 s); with TD-CDMA neither happens. While file transfers stretch the TD-CDMA cycle, every
+  station, but a player who digs into their station's memory could read the other hands. With spread ALOHA, transmissions from different players on #5 can still collide.
+  TD-CDMA separates those transmissions by station. While file transfers stretch the TD-CDMA cycle, every
   car is heard less often (4.1 updates a second at 242 ms, 2.1 at 472 ms, against 10 when idle). There are no
   computer players (live read-only spectating is supported for both UNO and Slot Rush). Not yet tested on `grc-sim` or the ANTSDRs.
 - **Message order.** The clock-offset estimate includes the shortest delivery time (tens of milliseconds, up to

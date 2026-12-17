@@ -33,7 +33,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from .config import PhyConfig, BROADCAST_CODE, code_index_for
+from .config import PhyConfig, GAME_CODE, receive_codes_for
 from . import ldpc
 from .modem import (Modulator, Demodulator, BITS_PER_SYM, SYMBOL_TABLE, frame_symbols, split_mcs)
 from .codes import spreading_codes
@@ -549,7 +549,7 @@ class DespreaderCore:
     """Matched-filtered samples -> despread, phase-corrected payload symbols per frame.
 
     Code acquisition (code-specific preamble correlators for this node's code and
-    the broadcast code), CFO estimate, timing tracking (DLL) and carrier tracking
+    both broadcast codes), CFO estimate, timing tracking (DLL) and carrier tracking
     run in a worker thread so the GNU Radio scheduler never waits for Python DSP.
     Each detected frame is published with its modulation and code rate, so the
     flowgraph can route it to the matching stock Constellation Soft Decoder and the
@@ -559,7 +559,7 @@ class DespreaderCore:
         self.cfg = cfg
         self.node_id = int(node_id)
         self.publish = publish                         # callable(frame)
-        codes = [code_index_for(self.node_id), BROADCAST_CODE]
+        codes = receive_codes_for(self.node_id)
         # decode=False: the LDPC Decoder block downstream does the decoding
         self.demod = Demodulator(cfg, codes, on_frame=self._frame, matched_filter=False, decode=False)
         self.q: collections.deque = collections.deque()
@@ -885,7 +885,12 @@ class GrcPhyRadio:
             start = max(now, self.busy_until[code_idx])
             self.busy_until[code_idx] = start + air
             done = start + air
-        if gain_db and self.supports_tx_gain:
+        if code_idx == GAME_CODE:
+            # Spread ALOHA has no slot clock. Use the same encoder as Slot Rush and
+            # queue the chips directly, bypassing the flowgraph's fixed lanes 0..4.
+            chips = self._game_encoder().encode(payload, code_idx, mod)
+            self.reg["combiner"].push(code_idx, chips, gain_db)
+        elif gain_db and self.supports_tx_gain:
             self.reg["mac_tx"].submit(payload, int(code_idx), mod, gain_db=float(gain_db))
         else:
             self.reg["mac_tx"].submit(payload, int(code_idx), mod)
@@ -1002,6 +1007,11 @@ class GrcPhyRadio:
         Returns the sample after its end.  Whether it made it in time shows in late_bursts()."""
         b = self._b
         chip = (int(start) - b.tx_off) // self.cfg.sps
+        if code_idx == GAME_CODE:
+            # Ready-made game frames (including reliable fragments) take the same
+            # combiner/native path as the car states built at the last moment.
+            self.send_late(code_idx, mod, start, gain_db, lambda tx_now: (payload, None))
+            return (chip + self._burst_chips(len(payload), mod)) * self.cfg.sps + b.tx_off
         kw = {"at": chip}
         if gain_db and self.supports_tx_gain:
             kw["gain_db"] = float(gain_db)
@@ -1020,13 +1030,18 @@ class GrcPhyRadio:
         return self._late_base + self._b.reg["combiner"].mixer.late
 
     def set_extra_rx_codes(self, codes):
-        """Search these codes too, besides ours and the broadcast code (game mode: GAME_CODE)."""
+        """Search additional codes alongside the station and both broadcast codes."""
         self._rx_extra = [int(c) for c in codes]
         self._apply_rx_codes(self._b)
 
     def _apply_rx_codes(self, b):
-        base = [code_index_for(self.addr), BROADCAST_CODE]
+        base = receive_codes_for(self.addr)
         b.reg["despreader"].demod.set_codes(base + [c for c in getattr(self, "_rx_extra", ()) if c not in base])
+
+    def _game_encoder(self) -> LateTx:
+        if self._late is None:
+            self._late = LateTx(self)
+        return self._late
 
     def send_late(self, code_idx: int, mod: str, start: int, gain_db: float, build):
         """A burst to start at transmit sample `start` whose bytes are made at the last moment (LateTx):
@@ -1034,9 +1049,7 @@ class GrcPhyRadio:
         its chip (LateTx counts it), and on_sent tells when it made it."""
         b = self._b
         chip = (int(start) - b.tx_off) // self.cfg.sps
-        if self._late is None:
-            self._late = LateTx(self)
-        self._late.add(chip, int(code_idx), mod, float(gain_db), build)
+        self._game_encoder().add(chip, int(code_idx), mod, float(gain_db), build)
 
     def blank_rx(self, start: int, end: int):
         b = self._b

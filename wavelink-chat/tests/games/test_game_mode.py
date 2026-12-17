@@ -8,6 +8,7 @@ import threading
 import time
 
 from tests.games.test_games import make_stations, run_race, wait
+from wavelink.config import BROADCAST_ADDR
 
 results = []
 
@@ -31,6 +32,13 @@ def main():
     lead = next(nd for nd in nodes if nd.mac.tdma.role == "lead")
     print(f"three stations on the simulated air, the lead is station {lead.addr}")
     out = {}
+    received = {nd.addr: set() for nd in nodes}
+    for nd in nodes:
+        def capture(src, dst, blob, frame, addr=nd.addr, handle=nd.mac.on_datagram):
+            if dst == BROADCAST_ADDR:
+                received[addr].add(frame.code_idx)
+            handle(src, dst, blob, frame)
+        nd.mac.on_datagram = capture
     try:
         c0 = cycles(nodes)
         check("before the race: the normal cycle (padded to 100 ms)", all(99 <= c <= 101 for c in c0.values()), f"{c0} ms")
@@ -42,7 +50,7 @@ def main():
         rid = next(r for r, room in nodes[0].hub.rooms.items() if room["g"] == "race")
         ok = wait(lambda: all(nd.mac.tdma.status()["game"] for nd in nodes)
                   and all(0 < c < 90 for c in cycles(nodes).values())
-                  and all(nd.mac.tdma.game_code_on for nd in nodes), 30)
+                  and all(codes == {5} for codes in received.values()), 30)
         cyc = cycles(nodes)
         racing = lead.mac.tdma.status()["racing"]
         check("in the race: game mode on every station, car updates beside the header on code 5, a shorter cycle",
@@ -65,9 +73,7 @@ def main():
         ok = wait(lambda: nodes[1].messages[rec["uid"]]["status"] in ("delivered", "read"), 30)
         check("a short message during the race is delivered", ok, nodes[1].messages[rec["uid"]]["status"])
 
-        # a station that must repeat the lead's plan (for one that can't hear the lead): its car update
-        # comes first - beside the header on the game code there is room for both, after the header
-        # (no game code) the plan is left out
+        # A relay can repeat the plan beside its car update.
         relay = nodes[2].mac.tdma
         relay._relay_sync_needed = lambda now: True
         a0, h0 = lead.radio.now(), heard(nodes, rid)
@@ -78,10 +84,9 @@ def main():
         per_car = {a: round((h1[a] - h0[a]) / 2 / (a1 - a0), 1) for a in h0}
         relayed = relay.stats.get("plan_relayed", 0) - r0
         skipped = relay.stats.get("plan_relay_skipped", 0) - s0
-        code_on = relay.game_code_on
         check("a station that must repeat the lead's plan still sends its car every cycle",
-              all(r >= 0.85 * want for r in per_car.values()) and (relayed > 0 if code_on else skipped > 0),
-              f"car updates {'beside' if code_on else 'after'} the header: plan repeated {relayed} times, "
+              all(r >= 0.85 * want for r in per_car.values()) and relayed > 0,
+              f"car updates beside the header: plan repeated {relayed} times, "
               f"left out {skipped}; per car, at each station: {per_car}/s")
 
         # --game-mode off (the lead's switch): the normal plan comes back while the race goes on
@@ -89,6 +94,10 @@ def main():
         ok = wait(lambda: all(99 <= c <= 101 for c in cycles(nodes).values())
                   and not any(nd.mac.tdma.status()["game"] for nd in nodes), 20)
         check("--game-mode off: back to the 100 ms cycle during the race", ok, f"{cycles(nodes)} ms")
+        for codes in received.values():
+            codes.clear()
+        check("every receiver still hears cars only on code 5 with game mode off",
+              wait(lambda: all(codes == {5} for codes in received.values()), 3), str(received))
         lead.mac.tdma.allow_game_mode = True
         ok = wait(lambda: all(0 < c < 90 for c in cycles(nodes).values()), 20)
         check("... and on again", ok, f"{cycles(nodes)} ms")
@@ -97,6 +106,7 @@ def main():
         check("the race: every event reached every station, none twice",
               out and not out.get("missing") and not out.get("dups"),
               f"{out.get('events')} events, missing {len(out.get('missing') or [])}, duplicates {out.get('dups')}")
+        check("no car update used the ordinary broadcast code", all(v == {5} for v in received.values()))
         ok = wait(lambda: all(99 <= c <= 101 for c in cycles(nodes).values())
                   and not any(nd.mac.tdma.status()["game"] for nd in nodes), 30)
         check("after the race: game mode off, the normal cycle again", ok, f"{cycles(nodes)} ms")
