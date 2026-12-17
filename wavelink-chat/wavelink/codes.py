@@ -1,7 +1,7 @@
 """Spreading codes (Walsh x scrambling, or Gold) and code-specific preamble patterns.
 
-Every station owns one code (index = node address) and listens on it plus on the broadcast code
-(index 0).  Two families (PhyConfig.codes):
+Each station listens on its own code (index = node address), general broadcast code 0
+and game broadcast code 5. Two families (PhyConfig.codes):
 
 walsh (default): 2^n-chip rows of a Hadamard matrix, every one multiplied by the same scrambling
     sequence.  Sent together, chip- and symbol-synchronously, they are exactly orthogonal: in a
@@ -96,7 +96,7 @@ def gold_codes(n: int) -> np.ndarray:
 
 
 # Walsh x scrambling, 32 chips: the scrambling sequence, and the Hadamard rows of codes 0..4
-# (tools/radio/walsh_search.py).  Further codes (node ids above 4, numpy PHY only) take the other rows.
+# (tools/radio/walsh_search.py).  Code 5 and higher indices take the other rows.
 WALSH_SCRAMBLE_32 = "++--++++++----+--+++-++++---+-+-"
 WALSH_ROWS_32 = (24, 20, 21, 16, 17)
 

@@ -2,7 +2,7 @@
 
 Every station drives its own car (physics runs in the browser at 120 steps/s) and, in
 its own time slot, broadcasts the car's newest state as one unacknowledged datagram on
-the broadcast code.  Events (missile fired, mine dropped, EMP, hit, finish) ride in the
+the game broadcast code (#5). Events (missile fired, mine dropped, EMP, hit, finish) ride in the
 same packets and are repeated in the next 4 packets, so one lost packet loses nothing.
 
 State packet (28 bytes + 13 bytes per event, big-endian)::

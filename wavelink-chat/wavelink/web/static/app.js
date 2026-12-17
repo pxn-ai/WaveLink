@@ -841,6 +841,7 @@ function renderDash() {
   const rows = { "carrier": `${(p.center_freq / 1e9).toFixed(4)} GHz`, "sample rate": `${p.samp_rate / 1e6} MS/s`, "chip rate": `${p.chip_rate / 1e6} Mchip/s`,
     "profile": p.profile,
     "spreading": p.codes === "walsh" ? `${p.sf}-chip Walsh × scrambling (orthogonal in a slot)` : `${p.sf}-chip Gold (deg ${p.gold_degree})`,
+    "game broadcasts": `${codeFamily(p)} code #${p.game_code}`,
     "processing gain": `${p.processing_gain_db} dB`,
     "BPSK / QPSK / 16-QAM / 64-QAM": `${(p.bit_rate / 1e3).toFixed(1)} / ${(2 * p.bit_rate / 1e3).toFixed(1)} / ${(4 * p.bit_rate / 1e3).toFixed(1)} / ${(6 * p.bit_rate / 1e3).toFixed(1)} kb/s uncoded`,
     "FEC": "LDPC, 5G NR base graph 1, rate ½ ⅔ ¾ ⅚ (adaptive)",

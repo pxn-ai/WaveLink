@@ -6,8 +6,8 @@ stations in two ways:
 * `gc` messages: the chat's reliable messages (selective-repeat ARQ), sent at high
   priority and kept out of the chat history.  Everything that must arrive: invitations
   and answers, the lobby, the start, UNO moves and views, race finish times, results.
-* datagrams: one unacknowledged frame, sent at once at the most robust modulation and
-  coding.  Clock-sync pings (unicast) and race car states (broadcast code, in time slots).
+* datagrams: one unacknowledged frame. Clock sync uses unicast, while real-time
+  states and public game messages use GAME_CODE, including outside race mode.
 
 Rooms.  The station that invites is the room's *host*.  Invitees answer; the host starts
 with everyone who has joined, sending each player a `start` with the seed (the race
@@ -23,13 +23,12 @@ new one carries the events of both.
 Race.  Each station drives its own car in the browser and posts its state to this hub 20
 times a second.  The hub broadcasts the newest state in its own time slot:
 seat k of N transmits at S0 + k*P/N + m*P (host's radio clock), so the cars' bursts never
-overlap on the broadcast code and no station is deaf (transmitting) while another car's
+overlap on GAME_CODE and no station is deaf (transmitting) while another car's
 update is on the air.
 
 With the TD-CDMA link layer (the default) the race needs no time slots of its own: every
 station already owns one.  The hub gives the link layer a source that is asked for the newest
-car state each time one of the station's slots is built, so exactly one fresh state (QPSK 1/2,
-the most robust rate) goes out per cycle and a stale one is never sent.
+car state for each slot. The lead can enable 16-QAM 1/2 for car updates on strong links.
 
 Leaving and coming back.  A player whose station goes off the air (no slot headers for 3 s
 with TD-CDMA) is 'away' for up to 60 s: UNO pauses with a countdown and the host keeps the
@@ -63,7 +62,7 @@ import struct
 import threading
 import time
 
-from ..config import BROADCAST_ADDR, BROADCAST_CODE, MAX_NODE_ID
+from ..config import BROADCAST_ADDR, GAME_CODE, MAX_NODE_ID
 from ..tdma import LateDgram
 from .uno import Uno, UnoError, CARDS as UNO_CARDS
 from . import race as R
@@ -304,7 +303,7 @@ class GameHub:
         self.lock = threading.RLock()
         self.rooms: dict[str, dict] = {}          # rid -> room (what the UI shows)
         self.rt: dict[str, dict] = {}             # rid -> runtime state (not shown)
-        self.live: dict[str, dict] = {}           # rid -> public live table discovered on code 0
+        self.live: dict[str, dict] = {}           # rid -> public live table discovered on GAME_CODE
         self.spec_rt: dict[str, dict] = {}        # rid -> read-only spectator runtime (race/uno)
         self.spectating: str | None = None        # rid currently watched by local UI
         self.clocks: dict[int, Clock] = {}        # host addr -> Clock
@@ -325,7 +324,7 @@ class GameHub:
     def start(self):
         self._running = True
         if self.tdcdma:
-            self.node.mac.add_slot_source(self._slot_datagrams)
+            self.node.mac.add_slot_source(self._slot_datagrams, game=True)
             td = getattr(self.node.mac, "tdma", None)
             if td is not None:                       # game mode: what we play, how long a car update is
                 td.game_hook, td.car_bytes, td.race_peers = self._game_flags, self._car_bytes, self._race_peers
@@ -376,7 +375,7 @@ class GameHub:
             return None
 
     def _bcast_gc(self, obj: dict):
-        """Send a compact public game-center broadcast on code 0 (and unicast to relayed peers)."""
+        """Broadcast public state on GAME_CODE and unicast copies to relayed peers."""
         m = None
         try:
             m = self.node.send_gc(BROADCAST_ADDR, obj)
@@ -1853,7 +1852,6 @@ class GameHub:
         events' repeat counts and the sequence number advance only if the packet goes out (commit)."""
         out = self._timed_dgrams() if self._timed_q else []
         now = self.mono()
-        lead_s = self._slot_lead()
         for rid, rt in list(self.rt.items()):
             room = self.rooms.get(rid)
             if not room or rt.get("seat") is None or "plock" not in rt:
@@ -2023,21 +2021,6 @@ class GameHub:
         from ..mac import HDR
         return HDR.size + self._car_payload_len()
 
-    def _slot_lead(self) -> float | None:
-        """For the slot being built: how long its first burst on the broadcast code takes to leave the
-        antenna (the time until the combiner makes it, plus the transmit chain's buffers), or None."""
-        ctx = getattr(getattr(self.node.mac, "tdma", None), "slot_ctx", None)
-        if not ctx:
-            return None
-        lead = (ctx["k"] - ctx["tx_now"]) / ctx["fs"]
-        tb = getattr(self.node.radio, "tx_buffered_s", None)
-        if tb is not None:
-            try:
-                lead += tb()
-            except Exception:
-                pass
-        return max(0.0, lead)
-
     def _rx_delay(self, frame) -> float | None:
         """Our part of a received state's age: from its burst reaching our receive chain until now (the
         samples received since its preamble, plus those still waiting for the despreader), or None."""
@@ -2106,7 +2089,7 @@ class GameHub:
             st = rt["state"]
             if st is None or now - rt["state_at"] > 1.5:
                 continue                                     # browser not posting (tab closed?)
-            if not timed and radio.tx_backlog(BROADCAST_CODE) > 0.5 * P / n:
+            if not timed and radio.tx_backlog(GAME_CODE) > 0.5 * P / n:
                 rt["skipped"] += 1                           # something else still on the air
                 continue
             with rt["plock"]:
@@ -2655,7 +2638,7 @@ class GameHub:
                     rt["next_slot"] += P
                 rt["skipped"] += missed
                 continue
-            if not timed and radio.tx_backlog(BROADCAST_CODE) > 0.5 * P / n:
+            if not timed and radio.tx_backlog(GAME_CODE) > 0.5 * P / n:
                 rt["skipped"] += 1
                 continue
             clock = (self.host_now(rid) - room["t0"]) if "t0" in room else 0.0
@@ -3081,7 +3064,7 @@ class GameHub:
                     rt["next_slot"] += P
                 rt["skipped"] += missed
                 continue
-            if not timed and radio.tx_backlog(BROADCAST_CODE) > 0.5 * P / n:
+            if not timed and radio.tx_backlog(GAME_CODE) > 0.5 * P / n:
                 rt["skipped"] += 1
                 continue
             with rt["plock"]:

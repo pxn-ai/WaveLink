@@ -23,7 +23,7 @@ import threading
 import time
 import numpy as np
 
-from .config import PhyConfig, BROADCAST_CODE, code_index_for
+from .config import PhyConfig, receive_codes_for
 from .modem import Modulator, Demodulator, RxFrame
 
 
@@ -203,8 +203,8 @@ class RadioBase:
         self.mixer = TxMixer(cfg)
         self.on_frame = lambda f: None
         self.on_reject = lambda reason, code: None
-        self._rx_base = [code_index_for(node_addr), BROADCAST_CODE]
-        self.demod = Demodulator(cfg, [code_index_for(node_addr), BROADCAST_CODE],
+        self._rx_base = receive_codes_for(node_addr)
+        self.demod = Demodulator(cfg, self._rx_base,
                                  on_frame=self._frame, on_reject=self._reject)
         self._spec_lock = threading.Lock()
         self._spec_snap = np.zeros(0, dtype=np.complex64)
@@ -297,7 +297,7 @@ class RadioBase:
         self.demod.detect_filter = fn
 
     def set_extra_rx_codes(self, codes):
-        """Search these codes too, besides ours and the broadcast code (game mode: GAME_CODE)."""
+        """Search additional codes alongside the station and both broadcast codes."""
         self.demod.set_codes(self._rx_base + [int(c) for c in codes if int(c) not in self._rx_base])
 
     def set_search_windows(self, windows, until: int = 0):

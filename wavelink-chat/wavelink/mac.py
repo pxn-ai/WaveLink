@@ -97,7 +97,7 @@ import time
 import zlib
 from dataclasses import dataclass, field
 
-from .config import BROADCAST_ADDR, code_index_for
+from .config import BROADCAST_ADDR, BROADCAST_CODE, code_index_for
 
 T_DATA, T_ACK, T_BEACON, T_DGRAM = 1, 2, 3, 4
 T_SLOT, T_FWD = 5, 6                   # TD-CDMA slot header; a data frame passed on by a relay
@@ -252,6 +252,7 @@ class OutMsg:
     ev_member: int | None = None                     # the member an event is about
     may_hold: bool = True                            # (unicast) wait for a receiver that has left the network
     held_since: float | None = None                  # ... held since then (radio time): nothing is sent
+    game: bool = False                               # keep game broadcasts on their code across retries
 
     @property
     def progress(self) -> float:
@@ -577,7 +578,7 @@ class LinkLayer:
         return self.max_frag * MAX_FRAGS
 
     def send(self, dst: int, data: bytes, prio: int = PRIO_NORMAL, on_event=None, members=None,
-             hold: bool = True) -> OutMsg:
+             hold: bool = True, *, game: bool = False) -> OutMsg:
         """Queue a reliable message.  dst = BROADCAST_ADDR: a group message; with TD-CDMA it goes
         out once on the broadcast code and every one of `members` acknowledges it (default: every
         station with a slot); with ALOHA it is sent once, unacknowledged.  hold (TD-CDMA, one
@@ -589,7 +590,7 @@ class LinkLayer:
             raise ValueError(f"message too large ({len(data)} > {self.max_message_bytes()} bytes)")
         frags = [data[i:i + self.max_frag] for i in range(0, max(len(data), 1), self.max_frag)] or [b""]
         with self.lock:
-            m = OutMsg(self._alloc_id(), dst, data, prio, frags, self.radio.now(), on_event)
+            m = OutMsg(self._alloc_id(), dst, data, prio, frags, self.radio.now(), on_event, game=game)
             m.may_hold = bool(hold)
             if self.tdma is not None:
                 if dst == BROADCAST_ADDR:
@@ -640,16 +641,17 @@ class LinkLayer:
         return self.radio.cfg.max_phy_payload - HDR.size - CRC_LEN
 
     def send_datagram(self, dst: int, payload: bytes, urgent: bool = True, at: float | None = None,
-                      latest: float | None = None):
+                      latest: float | None = None, *, game: bool = False):
         """One unacknowledged frame, handed to the PHY now (it bypasses the ARQ queues; with
         urgent=True it also goes ahead of frames already waiting on that code) at the most
         robust modulation and coding.  at: start it at this radio-clock time, if the radio can
         (time slots).  Returns when it should have left the antenna, None if 'at' had passed."""
         if len(payload) > self.max_datagram_bytes():
             raise ValueError(f"datagram too large ({len(payload)} > {self.max_datagram_bytes()} bytes)")
+        code = code_index_for(dst, game=game)
         if self.tdma is not None:                       # in our next slot
             with self.lock:
-                q = self.tdma.dgrams[dst]
+                q = self.tdma.dgrams[dst, code]
                 q.append(bytes(payload))
                 while len(q) > 16:
                     q.popleft()
@@ -658,22 +660,21 @@ class LinkLayer:
         bo = self.backoff_for(dst)
         body = HDR.pack(T_DGRAM, PRIO_CONTROL | (bo << BO_SHIFT), dst, self.addr, 0) + payload
         kw = {"at": at, "latest": latest} if at is not None and getattr(self.radio, "timed_tx", False) else {}
-        done = self._send(code_index_for(dst), body, bo, urgent=urgent, mod=self.control_mcs(), **kw)
+        done = self._send(code, body, bo, urgent=urgent, mod=self.control_mcs(), **kw)
         self.stats["dgram_tx" if done is not None else "dgram_late"] += 1
         return done
 
-    def add_slot_source(self, fn):
+    def add_slot_source(self, fn, *, game: bool = False):
         """TD-CDMA: fn() -> [(dst, payload)] is asked for datagrams each time one of our slots is
         built (the newest game state goes out once per slot, never a stale one)."""
         if self.tdma is not None:
             with self.lock:
-                self.tdma.sources.append(fn)
+                self.tdma.sources[fn] = game
 
     def remove_slot_source(self, fn):
         if self.tdma is not None:
             with self.lock:
-                if fn in self.tdma.sources:
-                    self.tdma.sources.remove(fn)
+                self.tdma.sources.pop(fn, None)
 
     def datagram_airtime(self, n_payload: int) -> float:
         """Seconds on air of a datagram carrying n_payload bytes."""
@@ -781,7 +782,7 @@ class LinkLayer:
         self.stats["data_tx"] += 1
         self.stats["data_tx_" + mod] += 1
         urgent = m.prio >= PRIO_HIGH and self._urgent_ok and m.dst != BROADCAST_ADDR
-        return self._send(code_index_for(m.dst), body, bo, urgent=urgent, mod=mod)
+        return self._send(code_index_for(m.dst, game=m.game), body, bo, urgent=urgent, mod=mod)
 
     # ================================================================ scheduler
     def start(self):
@@ -1301,6 +1302,10 @@ class LinkLayer:
         rest = body[HDR.size:]
         tx = src                                         # the station that transmitted this frame
         if ftype == T_SLOT and self.tdma is not None:
+            # A calibration probe uses the sender's own code. Other stations can
+            # now hear station 5's probes, but only code 0 carries public headers.
+            if src != self.addr and getattr(f, "code_idx", BROADCAST_CODE) != BROADCAST_CODE:
+                return
             if src != self.addr:
                 self._note_link(src, flags, f)
             with self.lock:
