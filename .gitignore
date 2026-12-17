@@ -16,3 +16,8 @@
 !/docs/final_report/source/figures/*.png
 !/docs/final_report/source/README.txt
 ~$*
+
+# Keep the README's own pictures.
+!/docs/readme/screens/*.jpg
+!/docs/readme/team/*.jpg
+!/docs/readme/charts/*.png
